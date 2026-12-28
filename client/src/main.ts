@@ -6,9 +6,11 @@ import { installNoContextMenu } from "./lib/no-context-menu";
 import { installRipple } from "./lib/ripple";
 import { syncMicrophoneLanguage } from "./lib/microphone";
 import { installTooltips } from "./lib/tooltip";
+import { installTouchPress } from "./lib/touch-press";
 
 installRipple();
 installTooltips();
+installTouchPress();
 syncMicrophoneLanguage();
 installNoContextMenu();
 

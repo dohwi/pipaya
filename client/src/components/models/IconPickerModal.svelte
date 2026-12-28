@@ -129,7 +129,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.cell:active { background: var(--bg-hover); }
+	.cell:is(:active, :global([data-touch-press])):enabled { background: var(--bg-press); }
 	.cell:focus-visible {
 		outline-offset: -2px; /* inside the cell, like the other picker rows: the grid fills its scroll box edge to edge */
 		background: var(--bg-hover);

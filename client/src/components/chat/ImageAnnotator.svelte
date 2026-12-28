@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import { on } from "svelte/events";
+	import { topLayer } from "../../lib/dialog";
 	import { t } from "../../lib/i18n";
 	import { shortcutTitle } from "../../lib/keys";
 	import {
@@ -463,7 +464,7 @@
 	}
 
 	function keyboard(node: HTMLElement) {
-		const offDown = on(node, "keydown", (e) => {
+		function keydown(e: KeyboardEvent) {
 			const typing = e.target === textField;
 			if (typing && (composing || e.isComposing || e.keyCode === 229)) {
 				// Leave the IME's confirm/cancel default alone; only stop a legacy key from dismissing the viewer.
@@ -530,12 +531,19 @@
 					selectTool(next);
 				}
 			}
-		});
+		}
+		const offDown = on(node, "keydown", keydown);
+		// WebKit can leave focus on the page or viewer after clicking a tool. Only reclaim unowned keys.
+		const offFallback = on(window, "keydown", (e) => {
+			const layer = topLayer();
+			if (!layer?.contains(node) || (e.target !== document.body && e.target !== layer) || e.defaultPrevented) return;
+			keydown(e);
+		}, { capture: true });
 		const offUp = on(window, "keyup", (e) => {
 			if (e.key === " ") spaceHeld = false;
 		});
 		const offBlur = on(window, "blur", () => (spaceHeld = false));
-		return { destroy: () => { offDown(); offUp(); offBlur(); } };
+		return { destroy: () => { offDown(); offFallback(); offUp(); offBlur(); } };
 	}
 
 	function done() {

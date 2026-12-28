@@ -446,7 +446,7 @@
 		{:else}
 			{#if chips.length > 1}
 				<div class="target" class:external={server && !server.local}>
-					<Select centered size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
+					<Select size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
 						indicator={attention ? { tone: app.issueCount(attention.id) ? "danger" : "ok", label: `${app.serverLabel(attention)} · ${serverHint(attention.id)}` } : undefined}
 						leadingIcon={scopeIcon} options={serverOptions} />
 				</div>
@@ -458,7 +458,7 @@
 	</div>
 {/snippet}
 
-<Modal blurBackdrop onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
+<Modal onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
 	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? title : t("설정")} onclose={close} onback={detailPhone ? back : undefined}>
 		{#snippet actions()}
 			{#if server && chips.length > 1 && current.server && !listing && !words.length}

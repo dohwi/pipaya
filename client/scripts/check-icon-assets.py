@@ -72,7 +72,12 @@ def validate(channel):
         badge = Image.open(icons / 'android' / f'drawable-{density}' / 'ic_stat_pipaya.png')
         assert badge.size == (round(24 * scale),) * 2
         assert all(c.getextrema() == (255, 255) for c in badge.convert('RGB').split())
-        assert alpha(badge).getpixel((0, 0)) == 0 and alpha(badge).getbbox()
+        mask = badge.getchannel('A')
+        assert mask.getpixel((0, 0)) == 0 and mask.getbbox()
+        # Keep the alpha-weighted center within half a physical pixel of the status bar center.
+        rows = [sum(mask.crop((0, y, mask.width, y + 1)).tobytes()) for y in range(mask.height)]
+        center = sum((y + .5) * weight for y, weight in enumerate(rows)) / sum(rows)
+        assert abs(center - mask.height / 2) <= .5, (channel, density, center)
     if channel == 'stable':
         for name, size, inset in (('16', 16, 0), ('20', 20, 0), ('24', 24, 0), ('32', 32, 0), ('mac', 44, 4)):
             glyph = Image.open(icons / 'tray' / f'{name}.png')

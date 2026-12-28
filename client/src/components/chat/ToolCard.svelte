@@ -759,8 +759,8 @@
 			color: var(--text-dim);
 		}
 	}
-	.head:active:not(:disabled) {
-		background-color: var(--bg-active);
+	.head:is(:active, :global([data-touch-press])):not(:disabled) {
+		background-color: var(--bg-press);
 	}
 	.kind,
 	.chev {

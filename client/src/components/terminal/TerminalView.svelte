@@ -558,8 +558,8 @@
 			color: var(--text);
 		}
 	}
-	.jump:active {
-		background: var(--bg-active);
+	.jump:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 	}
 	.jump :global(svg) {
 		width: 18px;

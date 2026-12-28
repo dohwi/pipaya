@@ -230,7 +230,7 @@ export function settingsOps({ itemIcons, configuration: config, acpProfiles, sys
 				return { ...acpProfiles.compaction(), supports: Object.fromEntries(acpAgentList().map((a) => [a.id, a.compaction])), set: "{claude|codex: {auto?, thresholdPercent?, tokenLimit?}}; applies to CLIs started from now on" };
 			case "failover":
 				if (values) { failover.set(parse(AcpFailoverBody, values)); changed("acp"); }
-				return { ...failover.get(), set: "{claude|codex|agy|copilot: {enabled?, onSignedOut?, distribute?, roundRobin?}}" };
+				return { ...failover.get(), set: "{claude|codex|agy|copilot|opencode|pi: {enabled?, onSignedOut?, distribute?, roundRobin?}}" };
 			case "guard":
 				if (values) {
 					const patch = parse(GuardUpdateSchema, values);

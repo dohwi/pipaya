@@ -2,7 +2,7 @@
  * Voice input, client side: the server's settings, the connection test, and the recorder. One small store so the
  * composer button and Settings > Voice read the same state, and a change in Settings shows the button at once.
  *
- * The microphone is offered only when voice input is on and the last connection test passed (`voiceState`). The test
+ * The microphone is enabled only when voice input is configured, usable and no test failed (`voiceState`). The test
  * runs on the server and its result is stored there, so a phone, a desktop and a browser on the same server agree on
  * whether the microphone works; a configuration failure (a rejected key, a wrong path) turns it off again until the
  * user fixes it and tests, and a passing network hiccup leaves it on, so a lost packet does not hide the button.
@@ -113,7 +113,7 @@ export class VoiceRemote {
 		});
 	}
 
-	/** Why the microphone cannot be used, or null when it is fine. The button's tooltip and the settings row say it. */
+	/** Why the microphone cannot be used, or null when it is fine. Shown in voice settings. */
 	get blockedReason(): string | null {
 		if (this.availability) return t(AVAILABILITY_TEXT[this.availability]);
 		if (!this.settings.enabled) return null;
@@ -150,7 +150,7 @@ export class VoiceRemote {
 			const result = await this.api.testVoice();
 			// An empty transcript is a pass: silence has nothing to say, and the answer was well formed.
 			this.tested = { at: Date.now(), ok: true };
-			return { ok: true, message: result.text ? t("연결되었습니다: {text}", { text: result.text }) : t("연결되었습니다. 입력창에 마이크가 나타납니다.") };
+			return { ok: true, message: result.text ? t("연결되었습니다: {text}", { text: result.text }) : t("연결되었습니다. 입력창에서 마이크를 사용할 수 있습니다.") };
 		} catch (cause) {
 			const failure = cause instanceof ApiError ? serverFailure(cause.code) : "network";
 			this.tested = { at: Date.now(), ok: false, reason: failure };
@@ -232,11 +232,6 @@ class VoiceStore extends VoiceRemote {
 	/** Recording, or the microphone is still being opened for a recording. */
 	get busy() {
 		return this.recording || this.opening;
-	}
-
-	/** The button in the composer: shown whenever voice input is on, disabled while it cannot record. */
-	get visible() {
-		return this.state !== "off";
 	}
 
 	/** The button records right now (on, configured and this browser can open a microphone). */

@@ -711,7 +711,7 @@
 				: undefined,
 		});
 		trackAnchor(null);
-		rowMenu?.openAt(pt, id, items);
+		rowMenu?.openAt(pt, id, items, path);
 		return () => menuId === id && rowMenu?.close();
 	}
 	/** The project or folder whose icon is being chosen. */
@@ -779,7 +779,7 @@
 			copyPath: copyTarget ? () => void copyText(copyTarget).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")) : undefined,
 		});
 		trackAnchor(null);
-		rowMenu?.openAt(pt, id, items);
+		rowMenu?.openAt(pt, id, items, copyTarget ?? "");
 		return () => menuId === id && rowMenu?.close();
 	}
 	const projectRename = new InlineRename();
@@ -869,13 +869,13 @@
 	let graphWidth = $state(0);
 	let scheduleWidth = $state(0);
 	let settingsWidth = $state(0);
-	let badgeWidth = $state(0);
-	// Equal cells need room for the widest translation, 16px icon, 8px gap, 4px inner and 12px outer padding.
+	let countWidth = $state(0);
+	// Each cell reserves a 16px icon and 4px inner padding. Outer edges use the work row’s 12px inset.
 	const navNeed = $derived(
-		(schedulesShown ? 3 : 2) * (24 + Math.max(
-			graphWidth + 16, settingsWidth + 16,
-			schedulesShown ? 8 + scheduleWidth + (scheduled.count ? badgeWidth + 4 : 0) : 0,
-		)) + 2, // rounding allowance
+		(schedulesShown ? 3 : 2) * (28 + Math.max(
+			graphWidth + 8, settingsWidth + 8,
+			schedulesShown ? scheduleWidth + (scheduled.count ? countWidth + 4 : 0) : 0,
+		)) + (schedulesShown ? 16 : 8) + 2, // gaps and rounding allowance
 	);
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const schedulesLabel = $derived([t("예약 작업"), scheduled.count || ""].filter(Boolean).join(" "));
@@ -941,7 +941,7 @@
 			{#if schedulesShown}
 				<button class="navbtn part wide" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} data-tip={schedulesTip} aria-label={schedulesLabel}>
 					<span class="sico"><Icon name="clock" /></span><span class="nname" bind:offsetWidth={scheduleWidth}>{tc("nav", "예약")}</span>
-					{#if scheduled.count}<span class="cbadge" bind:offsetWidth={badgeWidth}>{scheduled.count > 99 ? "99+" : scheduled.count}</span>{/if}
+					{#if scheduled.count}<span class="navcount" bind:offsetWidth={countWidth}>{scheduled.count > 99 ? "99+" : scheduled.count}</span>{/if}
 				</button>
 			{/if}
 			<!-- the phone drawer steps aside for the sheet (like the graph view does): it was left open behind it, two layers deep -->
@@ -1143,6 +1143,11 @@
 		}
 	}
 	/* one lead column: the model's logo, or the terminal / split icon */
+	/* Centre a 16px tile on the same column as a 14px line icon without moving the name. */
+	:global(.side .dicon:has(> :is(.pmark, .tile))) {
+		width: 16px;
+		margin-inline: -1px;
+	}
 	:global(:where(.side) .lead) {
 		display: grid;
 		place-items: center;
@@ -1264,37 +1269,40 @@
 		grid-auto-flow: column;
 		grid-auto-columns: minmax(0, 1fr);
 		align-items: center;
+		column-gap: 8px;
 	}
 	.navbtn.part {
 		position: relative;
 		min-width: 0;
 		justify-content: center;
+		gap: 4px;
 		padding: 0 4px;
 		font-size: var(--fs-sm);
 		outline-offset: -2px;
 	}
 	.navbtn.part:first-child {
 		justify-content: flex-start;
-		padding-left: 12px;
+		padding-inline-start: 12px;
 	}
 	.navbtn.part:last-child {
 		justify-content: flex-end;
-		padding-right: 12px;
+		padding-inline-end: 12px;
 	}
 	.navbtn.part + .navbtn.part::before {
 		content: "";
 		position: absolute;
-		inset-inline-start: 0;
+		inset-inline-start: -4px;
 		width: 1px;
 		height: 12px;
 		background: var(--border);
 		pointer-events: none;
 	}
 	.nname { flex: none; white-space: nowrap; }
-	.navbtn.part .cbadge {
-		min-width: 0;
-		padding-inline: 0;
-		margin-left: -4px; /* halve the 8px button gap to group the count with its label or clock */
+	.navcount {
+		flex: none;
+		color: var(--text-dim);
+		font-size: var(--fs-2xs);
+		font-variant-numeric: tabular-nums;
 	}
 	.navrow.compact { position: relative; overflow: clip; }
 	.compact .nname { position: absolute; visibility: hidden; }
@@ -1323,8 +1331,8 @@
 			color: var(--text);
 		}
 	}
-	.navbtn:active {
-		background: var(--bg-active);
+	.navbtn:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 		color: var(--text);
 	}
 	.navbtn.on {

@@ -2,7 +2,7 @@ import { afterLast } from "../rotation.ts";
 import { ACP_AGENT_KINDS } from "../shared/cli-kinds.ts";
 import type { Database } from "bun:sqlite";
 import { existsSync, lstatSync, mkdirSync, rmdirSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
@@ -30,7 +30,7 @@ import { selfAddressEnv } from "../self-address.ts";
 export const ACP_API = "acp";
 export { ACP_AGENT_KINDS };
 export type AcpAgentKind = (typeof ACP_AGENT_KINDS)[number];
-/** Each CLI is its own provider (`acp-claude`, `acp-codex`, `acp-agy`, `acp-copilot`), so the picker and settings keep them apart. */
+/** Each CLI is its own provider (`acp-claude`, `acp-codex`, `acp-agy`, `acp-copilot`, `acp-opencode`, `acp-pi`), so the picker and settings keep them apart. */
 export const acpProviderId = (agent: AcpAgentKind) => `acp-${agent}`;
 /** Sessions made before the split stored this one provider for every CLI; they are moved to their CLI's own on start. */
 const LEGACY_PROVIDER_ID = "acp";
@@ -42,7 +42,7 @@ const TurnLimit = Type.Optional(Type.Integer({ minimum: 1, maximum: 64, descript
 export const AcpProfileSchema = Type.Object({
 	id: Type.String({ pattern: PROFILE_ID, description: "Slug used in the model id acp/<id>" }),
 	label: Type.String({ minLength: 1, maxLength: 60 }),
-	agent: Type.Union([Type.Literal("claude"), Type.Literal("codex"), Type.Literal("agy"), Type.Literal("copilot")]),
+	agent: Type.Union([Type.Literal("claude"), Type.Literal("codex"), Type.Literal("agy"), Type.Literal("copilot"), Type.Literal("opencode"), Type.Literal("pi")]),
 	configDir: Type.Optional(Type.String({ maxLength: 1000, description: "Absolute folder holding this profile's login; default <data>/acp-profiles/<id>" })),
 	enabled: Type.Boolean(),
 	autoLabel: Type.Optional(Type.Boolean({ description: "The name follows the signed-in account (its email) until it is renamed; absent preserves the saved name" })),
@@ -85,11 +85,11 @@ const CompactionEntry = Type.Object({
 	tokenLimit: Nullable(Type.Integer({ minimum: ACP_COMPACT_MIN_TOKENS, maximum: ACP_COMPACT_MAX_TOKENS, description: "Compact once the context holds this many tokens (caps.tokens); null = the CLI's own" })),
 }, { additionalProperties: false });
 export type AcpCompactionEntry = Static<typeof CompactionEntry>;
-export const AcpCompactionSchema = Type.Object({ claude: CompactionEntry, codex: CompactionEntry, agy: CompactionEntry, copilot: CompactionEntry }, { additionalProperties: false });
+export const AcpCompactionSchema = Type.Object({ claude: CompactionEntry, codex: CompactionEntry, agy: CompactionEntry, copilot: CompactionEntry, opencode: CompactionEntry, pi: CompactionEntry }, { additionalProperties: false });
 export type AcpCompaction = Record<AcpAgentKind, AcpCompactionEntry>;
 const CompactionPatch = Type.Optional(Type.Partial(CompactionEntry));
 /** A save names only the CLIs it changes, and of those only the fields it changes. */
-export const AcpCompactionBody = Type.Object({ claude: CompactionPatch, codex: CompactionPatch, agy: CompactionPatch, copilot: CompactionPatch }, { additionalProperties: false });
+export const AcpCompactionBody = Type.Object({ claude: CompactionPatch, codex: CompactionPatch, agy: CompactionPatch, copilot: CompactionPatch, opencode: CompactionPatch, pi: CompactionPatch }, { additionalProperties: false });
 export type AcpCompactionPatch = Partial<Record<AcpAgentKind, Partial<AcpCompactionEntry>>>;
 const DEFAULT_ENTRY = (): AcpCompactionEntry => ({ auto: true, thresholdPercent: null, tokenLimit: null });
 export const DEFAULT_ACP_COMPACTION = (): AcpCompaction => Object.fromEntries(ACP_AGENT_KINDS.map((a) => [a, DEFAULT_ENTRY()])) as AcpCompaction;
@@ -158,7 +158,7 @@ export const AcpProfileView = Type.Object({
 		plan: Type.Optional(Type.String({ description: "The plan the CLI wrote last (max_20x, pro, plus …)" })),
 	}, { description: "Who the profile's folder is signed in as, read from the CLI's own files (never its tokens); null = not known" })),
 	sameAccountAs: Type.Array(Type.String(), { description: "Other profiles of the same CLI signed in as this account" }),
-	provider: Type.String({ description: "The CLI's provider id (acp-claude, acp-codex, acp-agy, acp-copilot)" }),
+	provider: Type.String({ description: "The CLI's provider id (acp-claude, acp-codex, acp-agy, acp-copilot, acp-opencode, acp-pi)" }),
 	model: Type.String({ description: "Model id that runs on the CLI's own default model: <provider>/<id>" }),
 	models: Type.Object({
 		defaultModel: Type.Optional(Type.Object({id: Type.String(), name: Type.String(), ...MODEL_CAPS})),
@@ -171,6 +171,7 @@ export const AcpProfileView = Type.Object({
 	binary: Type.Object({ found: Type.Boolean(), command: Type.String(), path: Type.Optional(Type.String()), install: Type.String() }),
 	loginCommand: Type.String({ description: "Run once in a terminal to log this profile in with the official CLI" }),
 	setup: Type.Object({
+		manual: Type.Optional(Type.Boolean()),
 		installed: Type.Boolean({ description: "The agent CLI can be started (installed by the server, or found on PATH)" }),
 		installing: Type.Boolean(),
 		installError: Type.Optional(Type.String()),
@@ -190,7 +191,7 @@ export const AcpProfilesResult = Type.Object({
 	agents: Type.Array(Type.Object({
 		id: Type.String(), name: Type.String(), provider: Type.String(),
 		icon: Type.String({ description: "The CLI's maker mark: what its models show when their id names no maker" }),
-		logo: Type.String({ description: "The CLI's own logo (antigravity, claude-code, codex, copilot), shown beside its name" }),
+		logo: Type.String({ description: "The CLI's own logo (antigravity, claude-code, codex, copilot, opencode, pi), shown beside its name" }),
 		compaction: AcpCompactionCaps,
 	})),
 });
@@ -198,6 +199,8 @@ export const AcpProfilesResult = Type.Object({
 export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon, logo: AGENT_SPECS[id].logo, compaction: AGENT_SPECS[id].compaction }));
 
 interface AgentSpec {
+	/** PATH installation and interactive provider setup outside pipaya. */
+	manual?: boolean;
 	name: string;
 	/** The provider's name in the model picker. */
 	provider: string;
@@ -222,6 +225,11 @@ interface AgentSpec {
 }
 
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+// Multi-provider CLIs discover credentials and endpoints under many unrelated names. Pass only runtime essentials.
+const runtimeOnly = /^(?!(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|TERM|TZ|USER|USERNAME|SHELL|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|ALL_PROXY|NO_PROXY)$)/;
+const isolatedHome = (dir: string) => ({ HOME: dir, USERPROFILE: dir });
+const terminalSetup = (dir: string, command: string) => `mkdir -p -m 700 ${q(dir)} && (cd ${q(dir)} && env -i PATH="$PATH" TERM="$TERM" HOME=${q(dir)} ${command})`;
 
 export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 	claude: {
@@ -257,6 +265,20 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		install: "npm i -g @agentclientprotocol/codex-acp @openai/codex",
 		compaction: { auto: false, percent: false, tokens: true },
 		login: (dir) => `CODEX_HOME=${q(dir)} codex login --device-auth`,
+	},
+	opencode: {
+		name: "OpenCode", provider: "OpenCode CLI", icon: "pipaya", logo: "opencode",
+		manual: true, command: "opencode", args: () => ["acp"], env: isolatedHome, scrubPattern: runtimeOnly,
+		install: "npm i -g opencode-ai",
+		login: (dir) => terminalSetup(dir, "opencode auth login"),
+		compaction: { auto: false, percent: false, tokens: false },
+	},
+	pi: {
+		name: "Pi Coding Agent", provider: "Pi Coding Agent CLI", icon: "pipaya", logo: "pi",
+		manual: true, command: "pi-acp", args: () => [], env: isolatedHome, scrubPattern: runtimeOnly,
+		install: "npm i -g @earendil-works/pi-coding-agent pi-acp",
+		login: (dir) => terminalSetup(dir, "pi"),
+		compaction: { auto: false, percent: false, tokens: false },
 	},
 	copilot: {
 		name: "Copilot CLI",
@@ -445,7 +467,7 @@ export class AcpProfiles {
 			const key = this.statusKey(p.agent, this.configDir(p));
 			const was = this.status.get(key)?.loggedIn;
 			this.forgetStatusOf(p);
-			this.status.set(key, { at: Date.now(), loggedIn: false, refused: p.agent === "agy" || p.agent === "copilot" });
+			this.status.set(key, { at: Date.now(), loggedIn: false, refused: AGENT_SPECS[p.agent].manual || p.agent === "agy" || p.agent === "copilot" });
 			const cleared = this.faults.delete(id);
 			if (was !== false || cleared) this.onHealth?.();
 			return;
@@ -697,7 +719,7 @@ export class AcpProfiles {
 		const used = (id: string) => taken.has(id) || lstatSync(this.configDir({ id }), { throwIfNoEntry: false }) !== undefined;
 		let n = 1;
 		while (used(`${agent}-${n}`) || taken.has(`${agent}${n}`)) n++;
-		const made: AcpProfile = { id: `${agent}-${n}`, label: defaultLabel(agent, n), agent, enabled: true, autoLabel: true, pendingSince: this.now() };
+		const made: AcpProfile = { id: `${agent}-${n}`, label: defaultLabel(agent, n), agent, enabled: true, autoLabel: true, ...(AGENT_SPECS[agent].manual ? {} : { pendingSince: this.now() }) };
 		const previous = new Map(list.map((p) => [p.id, p]));
 		previous.set(made.id, made);
 		return this.save([...list, made], previous).find((p) => p.id === made.id) ?? made;
@@ -789,6 +811,17 @@ export class AcpProfiles {
 	private resolve(agent: AcpAgentKind, dir: string): AcpLaunch | undefined {
 		const spec = AGENT_SPECS[agent];
 		const path = findBinary(spec.command, this.binDirs);
+		if (spec.manual) {
+			if (!path) return undefined;
+			const env = agentEnv(spec, dir);
+			if (agent === "pi") {
+				const pi = findBinary("pi", this.binDirs);
+				if (!pi) return undefined;
+				const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+				env[key] = [dirname(pi), env[key]].filter(Boolean).join(delimiter);
+			}
+			return { command: path, args: spec.args(dir), env };
+		}
 		if (this.binDirs.length && path) return { command: path, args: spec.args(dir), env: agentEnv(spec, dir) };
 		if (agent === "agy" || agent === "copilot") {
 			const own = (agent === "agy" ? this.tools.agyBinary() : this.tools.copilotBinary()) ?? path;
@@ -829,6 +862,7 @@ export class AcpProfiles {
 				if (!codex) throw badRequest("the Codex CLI is not installed yet");
 				return { command: codex, args: ["login", "--device-auth"], env: agentEnv(spec, dir) };
 			}
+			case "pi": case "opencode": throw badRequest("configure this CLI in a server terminal");
 			case "copilot": return { ...launch, args: ["login", "--device-code"] };
 			case "agy": return { ...launch, args: ["acp", "--login"] };
 		}
@@ -858,7 +892,7 @@ export class AcpProfiles {
 				if (!codex) return { error: "error", message: "the Codex CLI is not installed yet" };
 				return { agent: p.agent, cwd: dir, cmd: { command: codex, args: ["app-server"], env: agentEnv(AGENT_SPECS.codex, dir) } };
 			}
-			case "copilot": return { agent: p.agent, cwd: dir, cmd: launch };
+			case "pi": case "opencode": case "copilot": return { agent: p.agent, cwd: dir, cmd: launch };
 			case "agy": return { agent: p.agent, cwd: dir, cmd: { ...launch, args: ["usage", "--json"] } };
 		}
 	}
@@ -932,6 +966,7 @@ export class AcpProfiles {
 		// a status command that cannot run says nothing about the login: not known, and the CLI is shown as broken
 		let fault: string | undefined;
 		const check = (async (): Promise<boolean | null> => {
+			if (AGENT_SPECS[p.agent].manual) return null;
 			if (!existsSync(dir)) return false;
 			if (p.agent === "copilot") return existsSync(join(dir, LOGIN_MARK)) || null;
 			if (p.agent === "agy") return existsSync(join(dir, ".gemini", AGY_TOKEN_FILE)) || existsSync(join(dir, LOGIN_MARK)) ? true : null;
@@ -1003,6 +1038,7 @@ export class AcpProfiles {
 			binary: { found: Boolean(launch), command: spec.command, ...(launch ? { path: launch.command } : {}), install: spec.install },
 			loginCommand: spec.login(dir),
 			setup: {
+				...(spec.manual ? { manual: true } : {}),
 				installed: Boolean(launch), installing: this.tools.installing(p.agent),
 				...(installError ? { installError } : {}),
 				loggedIn: p.pendingSince !== undefined ? false : cached?.loggedIn ?? null,
@@ -1043,7 +1079,7 @@ export class AcpProfiles {
 		let launch: AcpLaunch;
 		try { launch = this.launch(id); } catch { return false; }
 		const dir = this.configDir(p);
-		void this.catalogs.probe(p.id, launch, dir, (h) => { if (!this.closed) this.report(p.id, h); }).then((c) => {
+		void this.catalogs.probe(p.id, launch, dir, (h) => { if (!this.closed) this.report(p.id, h); }, p.agent).then((c) => {
 			if (this.closed) return; // the server stopped while the CLI answered
 			if (c) this.onChange?.();
 			onDone();
@@ -1143,7 +1179,7 @@ export class AcpProfiles {
 		if (p.pendingSince !== undefined) throw badRequest("finish signing in to this account first");
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
-		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
+		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; see Settings → Models → CLI for installation instructions`);
 		if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
 		return { profile: p, ...launch, env: proxyEnv(p.proxy, compactionEnv(p.agent, this.compaction(), launch.env)) };
 	}

@@ -1,6 +1,6 @@
 /**
  * Voice input, the parts that do not touch the DOM: which browser format to record, how long a recording may be, how a
- * failure reads, and the three states the microphone button is shown in. Pure, so the state machine and the messages
+ * failure reads, and when to enable the microphone button. Pure, so the state machine and the messages
  * can be tested without a browser.
  */
 import { msg } from "./i18n";
@@ -117,18 +117,12 @@ export const AVAILABILITY_TEXT = {
 	unsupported: msg("이 브라우저는 녹음을 지원하지 않습니다."),
 } as const;
 
-/** The three states the composer button is shown in. */
+/** Voice input availability for settings and the composer. */
 export type VoiceState = "off" | "unusable" | "ready";
 
 /**
- * `off`: the user has not switched voice input on — no button at all. `unusable`: on, but not usable yet (no address,
- * no key, the last connection test failed, or the browser cannot record) — the button is shown **disabled**, with the
- * reason as its tooltip and a tap that opens Settings. `ready`: on and usable — the button records.
- *
- * Hiding the button on `unusable` was the bug: a configured setup that had not been tested (or whose test lived in
- * another device's storage) left the user staring at a composer with no microphone and no way to find out why. Showing
- * it disabled says "this exists, here is what it needs", and the reason is one hover (or one tap) away.
- *
+ * Only `ready` enables the microphone in the composer. Settings distinguishes `off` from
+ * `unusable` so an enabled but incomplete setup still shows what needs fixing.
  * A test that has not run yet is not a failure: the settings alone are enough to try a recording.
  */
 export function voiceState(o: { enabled: boolean; usable: boolean; failed: boolean; available: boolean }): VoiceState {

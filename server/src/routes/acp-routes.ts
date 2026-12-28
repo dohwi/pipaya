@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
-import { ACP_AGENT_KINDS, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { AGENT_SPECS, ACP_AGENT_KINDS, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { AcpFailoverBody, AcpFailoverSchema, DEFAULT_ACP_FAILOVER, type AcpFailover } from "../acp/failover.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
 import { checkProxy, normalizeProxyUrl, ALL_PROXY_SCHEMES, restoreProxyPassword } from "../proxy-url.ts";
@@ -39,7 +39,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 	const installMissing = () => {
 		const agents = new Set(profiles.list().filter((p) => p.enabled).map((p) => p.agent));
 		for (const agent of agents) {
-			if (profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
+			if (AGENT_SPECS[agent].manual || profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
 			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 		}
 	};
@@ -221,6 +221,10 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return { quotas: list };
 		},
 	});
+	const restartManual = (id: string) => {
+		profiles.catalogs.cancel(id);
+		restartProfile?.(id);
+	};
 	/**
 	 * The settings' "새로고침": every switched-on account (or only `id`) reads its model list and, when limits are read
 	 * here, its plan limits again now, in the background. The apps hear of new models (configuration_updated) and changed
@@ -236,7 +240,10 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			for (const p of profiles.list()) {
 				if ((id && p.id !== id) || !p.enabled) continue;
 				const v = profiles.view(p, undefined, false);
-				if (v.setup.loggedIn === false) continue;
+				if (v.setup.loggedIn === false && !v.setup.manual) continue;
+				// Terminal sign-in has no callback. A deliberate account refresh must also replace
+				// existing CLI processes: both adapters can retain the previous credentials in memory.
+				if (v.setup.manual && (id || v.setup.loggedIn === false)) restartManual(p.id);
 				profiles.refreshModels(p.id, changed);
 				if (quotas) { refresher?.noteInterest(); void quotas.read(p.id, true).catch(() => {}); }
 			}
@@ -249,6 +256,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			reply.header("cache-control", "no-store");
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
+			if (AGENT_SPECS[p.agent].manual && p.enabled) restartManual(p.id);
 			// the login check answers quickly; a model read that starts the CLI reports on its own when it ends
 			await Promise.race([profiles.recheck(p.id, changed), Bun.sleep(STATUS_WAIT_MS)]);
 			changed();
@@ -260,20 +268,24 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		handler: async (req) => {
 			const agent = req.params.agent as AcpAgentKind;
 			if (!ACP_AGENT_KINDS.includes(agent)) throw badRequest(`unknown agent ${agent}`);
+			if (AGENT_SPECS[agent].manual) throw badRequest("install this CLI on the server PATH");
 			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 			return view();
 		},
 	});
 	app.post("/acp/profiles/:id/login", {
-		schema: { params: Type.Object({ id: Type.String() }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
+		schema: { querystring: Type.Object({ plaintext: Type.Optional(Type.Literal("1")) }), params: Type.Object({ id: Type.String() }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
 		handler: async (req, reply) => {
 			reply.header("cache-control", "no-store");
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
+			const plaintext = req.query.plaintext === "1";
+			if (plaintext && (p.agent !== "copilot" || p.configDir)) throw badRequest("file storage requires a managed Copilot profile");
 			const active = logins.active(p.id);
+			if (active && plaintext) throw conflict("finish or cancel the current sign-in before changing storage");
 			if (active) return active;
 			profiles.touchPending(p.id);
-			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p));
+			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p), plaintext);
 			changed(); // A pane reopened while the start request was in flight can discover it on the next list refresh.
 			return state;
 		},

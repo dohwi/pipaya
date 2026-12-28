@@ -129,9 +129,12 @@
 		font-size: inherit;
 		line-height: 22px; /* the 22px row of the ✕ beside it (ROW in QueuedList) */
 		border-radius: var(--radius-xs);
+		--row-press: transparent;
 	}
-	.so:active {
-		background-color: transparent;
+	.so:is(:active, :global([data-touch-press])) .name {
+		color: var(--text);
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 	@media (hover: hover) {
 		.so:hover .name {
@@ -185,7 +188,7 @@
 		text-overflow: ellipsis;
 	}
 	.when {
-		color: var(--info);
+		color: var(--text);
 		font-weight: 500;
 		flex-shrink: 0;
 		max-width: 48%;

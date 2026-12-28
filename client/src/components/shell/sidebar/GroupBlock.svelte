@@ -7,7 +7,7 @@
 	import { drag, dragSource, dropTarget, type DropOpts } from "../../../lib/dnd.svelte";
 	import { t } from "../../../lib/i18n";
 	import { app } from "../../../lib/store.svelte";
-	import Icon from "../../ui/Icon.svelte";
+	import PinMark from "../../ui/PinMark.svelte";
 	import type { Tab } from "../../../lib/nav";
 	import type { Group, Session } from "../../../lib/types";
 	import GroupRow from "./GroupRow.svelte";
@@ -51,7 +51,7 @@
 				{#if railed}
 					<button class="grprail" onclick={() => app.sidebar.toggleFolded(groupKey(g.id))} aria-expanded="true" aria-label={name} data-tip={pinned ? `${name} · ${t("고정됨")}` : name} use:dropTarget={drop}>
 						<span class="tie" aria-hidden="true"></span>
-						{#if pinned}<span class="gpin" aria-hidden="true"><Icon name="pin" /></span>{/if}
+						{#if pinned}<PinMark />{/if}
 					</button>
 				{/if}
 				{#each members as m (m.id)}
@@ -123,21 +123,13 @@
 			border-color: var(--text-dim);
 		}
 	}
-	.gpin {
-		position: absolute;
-		left: 0;
-		top: calc(50% - 7px);
-		display: grid;
-		place-items: center;
-		width: 14px;
-		height: 14px;
-		background: var(--bg-side);
-		border-radius: 50%;
-		color: var(--pinned);
+	/* Centre the pin on the bracket's 1.5px vertical stroke, cutting the line rather than painting a plate. */
+	.grprail > :global(.pinmark) {
+		right: calc(50% - 4.5px);
+		bottom: calc(50% - 4.5px);
 	}
-	.gpin :global(svg) {
-		width: 10px;
-		height: 10px;
+	.tie {
+		--pinmark-position: -6.5px center;
 	}
 	@media (pointer: coarse) {
 		.tie {

@@ -852,8 +852,9 @@
 			color: var(--text);
 		}
 	}
-	.jump:active {
-		scale: 0.9;
+	.jump:is(:active, :global([data-touch-press])) {
+		scale: var(--press-scale, 0.96);
+		background-color: var(--bg-press);
 	}
 	.jump :global(svg) {
 		width: 18px;
@@ -867,6 +868,11 @@
 		gap: 8px;
 		padding: 60px 0;
 		color: var(--text-dim);
+	}
+	@media (max-height: 480px) {
+		/* Keep retry reachable even in the shallow body of a landscape peek. */
+		.loaderr { padding: 0; flex-flow: row wrap; justify-content: center; }
+		.loaderr p { overflow-wrap: anywhere; }
 	}
 	.loaderr :global(svg) {
 		width: 28px;

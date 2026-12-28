@@ -1034,6 +1034,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     return Math.abs(menu.right - bounds.right) < 1 && (!first || Math.abs(first.left - bounds.left) < 1)
                         && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
                 }"""), "only metrics may scroll, and the More button must stay clear of them"
+                assert setup.evaluate("""b => {
+                    const line = b.closest('.statusline'), metrics = line.querySelector('.metrics');
+                    const align = line.dataset.align;
+                    line.dataset.align = 'center';
+                    try {
+                        const row = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
+                        const first = metrics.firstElementChild?.getBoundingClientRect() ?? menu;
+                        return !b.textContent.trim() && Math.abs(first.left + menu.right - row.left - row.right) < 2
+                            && menu.right <= row.right + 1 && line.scrollWidth <= line.clientWidth + 1;
+                    } finally { line.dataset.align = align; }
+                }"""), "center the icon-only setup button together with the readings"
                 expect(role_count).to_have_count(0)
                 setup.click()
                 expect(role_count).to_be_visible()
@@ -1687,12 +1698,36 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             upload([("one.png", small), ("two.png", large), ("three.png", small)])
             first, middle, last = (src(name) for name in ("one.png", "two.png", "three.png"))
             assert middle.startswith("data:image/png;")
-            edit("two.png")
+            draft = page.locator("[data-composer]")
+            original = draft.get_attribute("data-value")
+            draft.focus()
+            # WebKit does not focus buttons on mouse click.
+            thumb("two.png").evaluate("el => el.addEventListener('mousedown', e => e.preventDefault(), {once:true})")
+            thumb("two.png").click()
+            expect(view).to_be_visible()
+            # A late composer focus request must not turn the viewer/editor shortcuts into draft text.
+            draft.evaluate("el => el.focus()")
+            page.keyboard.press("e")
+            expect(canvas).to_be_visible()
+            expect(done).to_be_enabled()
+            draft.evaluate("el => el.focus()")
+            page.keyboard.press("p")
+            expect(editor.get_by_role("button", name="펜", exact=True)).to_have_attribute("aria-pressed", "true")
+            editor.evaluate("el => el.focus()")
+            page.keyboard.press("a")
+            expect(editor.get_by_role("button", name="화살표", exact=True)).to_have_attribute("aria-pressed", "true")
+            page.evaluate("document.activeElement.blur()")
+            page.keyboard.press("r")
+            expect(editor.get_by_role("button", name="사각형", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(draft).to_have_attribute("data-value", original)
             expect(canvas).to_have_js_property("width", 1568)
             expect(canvas).to_have_js_property("height", 470)
             done.click()
             expect(view).to_be_visible()
             assert src("two.png") == middle
+            page.keyboard.press("Escape")
+            expect(thumb("two.png")).to_be_focused()
+            page.keyboard.press("Enter")
             edit()
             stroke(.22, .2, .64, .7)
             assert pixel(.4, .2) == [235, 38, 60, 255], "box should be in image coordinates"
@@ -1745,6 +1780,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.mouse.click(*pos(.15, .3))
             field = editor.get_by_role("textbox", name="이미지에 넣을 텍스트")
             expect(field).to_be_focused()
+            page.keyboard.type("epar")
+            expect(field).to_have_value("epar")
             field.fill("   ")
             field.press("Enter")
             expect(editor.get_by_role("button", name="추가")).to_be_disabled()
@@ -2695,7 +2732,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(first.get_by_role("listbox")).to_have_count(0)
             editor.press("Control+Shift+l")
             expect(first.get_by_role("button", name="잠금 해제", exact=True)).to_be_visible()
-            expect(second.get_by_role("button", name="입력창 잠금", exact=True)).to_be_visible()
+            expect(second.locator("[data-composer]")).to_be_editable()
+            expect(second.get_by_role("button", name=re.compile("입력창 잠금$")).first).to_be_enabled()
             page.keyboard.press("Control+1")
             page.keyboard.press("Control+Shift+3")
             expect(editor).to_have_attribute("data-value", "draft")
@@ -3010,10 +3048,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 {**seer["models"][0], "reasoning": True, "serviceTiers": ["priority"]}]})
             sid = api.call("POST", "/sessions", {"provider": "seer", "model": "seer-model", "thinkingLevel": "medium"})["id"]
 
+            configured = False
+
             def voice(route):
                 response = route.fetch()
                 view = response.json()
                 view["settings"]["enabled"] = True
+                if configured:
+                    view["settings"]["baseUrl"] = "https://voice.example.com"
+                    view.update(hasKey=True, endpoint="https://voice.example.com/v1/audio/transcriptions")
                 route.fulfill(response=response, json=view)
 
             pp.route(api_base + "/voice", voice)
@@ -3021,7 +3064,33 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             pp.goto(client_url + "/")
             pane = pp.locator(f'[data-pane="{sid}"]')
             bar = pane.locator('[data-part="composer.bar"]')
-            expect(bar.locator(".voice button")).to_be_visible()
+            # Enabled alone must not replace the empty send circle with a setup shortcut.
+            for width in (1280, 390):
+                pp.set_viewport_size({"width": width, "height": 800})
+                expect(bar.locator(".send-slot .slot:not(.folded) .send")).to_be_visible()
+                mic = bar.locator(".voice button")
+                expect(mic).to_be_visible()
+                expect(mic).to_be_disabled()
+                if width == 390:
+                    assert bar.evaluate("""b => {
+                        const attach = b.querySelector('.tools > button'), model = b.querySelector('.model-slot button');
+                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 4) < 1;
+                    }""")
+            tools = bar.get_by_role("button", name="첨부 및 입력창 잠금")
+            draft = pane.locator("[data-composer]")
+            draft.fill("잠금 전 초안")
+            tools.tap()
+            expect(pp.get_by_role("menuitem", name="파일 첨부", exact=True)).to_be_visible()
+            pp.get_by_role("menuitem", name="입력창 잠금").tap()
+            pane.get_by_role("button", name="잠금 해제").tap()
+            expect(tools).to_be_enabled()
+            expect(draft).to_have_attribute("data-value", "잠금 전 초안")
+            draft.fill("")
+            configured = True
+            pp.set_viewport_size({"width": 820, "height": 900})
+            pp.reload()
+            expect(bar.locator(".voice button")).to_be_enabled()
+            expect(bar.locator(".send-slot .slot.folded")).to_have_count(1)
             expect(bar.locator('[data-opt="level"]')).to_be_visible()
             expect(bar.locator('[data-opt="tier"]')).to_be_visible()
             editor = pane.locator("[data-composer]")
@@ -3039,15 +3108,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const box = bar.closest('[data-part="composer.box"]').getBoundingClientRect();
                     const buttons = [...bar.querySelectorAll('button')].filter(b => getComputedStyle(b).clipPath === 'none')
                         .map(b => b.getBoundingClientRect()).filter(r => r.width);
-                    return buttons.length === (innerWidth <= 420 ? 6 : 7) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
+                    return buttons.length === (innerWidth <= 420 ? 5 : 6) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
                         && r.right < box.right && r.width >= 30 && r.height >= 30)
                         && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
                             el.getBoundingClientRect().right <= el.closest('button').getBoundingClientRect().right);
                 }"""), f"composer controls do not fit at {width}px"
-                if width in (362, 390):
-                    expect(bar.locator('[data-opt="level"]')).to_be_visible()
-                if width == 390:
-                    expect(bar.locator('[data-opt="tier"]')).to_be_visible()
+                if width in (362, 390, 420):
+                    expect(bar.locator('[data-opt="level"]')).to_be_hidden()
+                    expect(bar.locator('[data-opt="tier"]')).to_be_hidden()
+                    assert bar.locator('.mname').evaluate("e => e.clientWidth >= Math.min(72, e.scrollWidth)")
 
             primary = bar.get_by_role("button", name="끼워 넣기", exact=True)
             queue = bar.get_by_role("button", name="대기열", exact=True)
@@ -3088,6 +3157,56 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             stop.tap()
             expect(stop).to_have_count(0)
             expect(editor).to_have_attribute("data-value", "일단은 지금")
+
+            # In landscape a long mixed draft must leave the editor and send bar above the home indicator.
+            pp.set_viewport_size({"width": 568, "height": 320})
+            pp.evaluate("document.documentElement.style.setProperty('--sab', '34px')")
+            def mixed_draft(pane):
+                editor = pane.locator('[data-composer]')
+                bar = pane.locator('[data-part="composer.bar"]')
+                editor.fill("긴 초안\n" * 14)
+                bar.locator('input[type="file"][multiple]').set_input_files([str(work / "dot.png"), str(work / "note.txt")])
+                # Neither strip may push the other out of view or overlap the editable lines.
+                strips = pane.locator(".draft-media .strip")
+                expect(strips).to_have_count(2)
+                for group in strips.all():
+                    expect(group).to_be_in_viewport(ratio=1)
+                strips.evaluate_all("els => Promise.all(els.flatMap(e => e.getAnimations()).map(a => a.finished))")
+                assert strips.evaluate_all("""rows => {
+                    const [a,b] = rows.map(el => el.getBoundingClientRect());
+                    const editor = rows[0].closest('.draft-content').querySelector('.editor').getBoundingClientRect();
+                    return a.top === b.top && a.right <= b.left && Math.max(a.bottom,b.bottom) <= editor.top
+                        && editor.height >= 56 && rows.every(el => el.scrollHeight <= el.clientHeight);
+                }""")
+                for name in ("dot.png 제거", "note.txt 제거"):
+                    remove = pane.get_by_role("button", name=name)
+                    remove.scroll_into_view_if_needed()
+                    expect(remove).to_be_in_viewport(ratio=1)
+                expect(editor).to_be_in_viewport(ratio=1)
+                expect(bar).to_be_in_viewport(ratio=1)
+                assert bar.evaluate("el => el.getBoundingClientRect().bottom <= innerHeight - 34")
+
+            mixed_draft(pane)
+            # Start without the existing session so the welcome row also competes for height.
+            fresh_ctx = browser.new_context(viewport={"width": 568, "height": 320}, is_mobile=True, has_touch=True,
+                                            storage_state=state["phone"].context.storage_state())
+            try:
+                api.default_model("seer", "seer-model")
+                guest = fresh_ctx.new_page()
+                guest.on("pageerror", lambda e: errors.append(f"pageerror(fresh): {scrub(str(e))[:300]}"))
+                guest.add_init_script("localStorage.removeItem('pipaya.active.smoke')")
+                guest.goto(client_url + "/")
+                guest.evaluate("document.documentElement.style.setProperty('--sab', '34px')")
+                fresh = guest.locator('.pane.centered:has([data-part="welcome"])')
+                expect(fresh.locator('.where')).to_be_visible()
+                expect(guest.locator('[data-part="tabbar"]:not(.empty)')).to_be_visible()
+                expect(fresh.get_by_role("button", name=re.compile("Seer")).first).to_be_visible()
+                mixed_draft(fresh)
+                expect(fresh.locator('.where')).to_be_in_viewport(ratio=1)
+                expect(fresh.locator('.send-slot .send').first).to_be_in_viewport(ratio=1)
+            finally:
+                fresh_ctx.close()
+                api.default_model("echo", "echo-model")
 
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]

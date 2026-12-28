@@ -396,32 +396,31 @@ describe("modals mounted by their parent animate", () => {
 	const read = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 	const markup = (src: string) => src.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "");
 
-	test("settings blurs only the scrim unless reduced transparency is requested", () => {
-		const modal = read("components/ui/Modal.svelte");
-		expect(markup(read("components/settings/Settings.svelte"))).toMatch(/<Modal\s[^>]*\bblurBackdrop\b/);
-		expect(modal).toContain("blurBackdrop = false");
-		expect(markup(modal)).toMatch(/class="scrim"[^>]*class:blurBackdrop/);
-		const css = modal.split("<style>")[1];
-		expect(css.split("@media")[0]).toMatch(/\.scrim\.blurBackdrop\s*\{[^}]*backdrop-filter: blur\(/);
-		expect(css).toMatch(/@media \(prefers-reduced-transparency: reduce\)\s*\{\s*\.scrim\.blurBackdrop\s*\{[^}]*backdrop-filter: none/);
+	test("dialogs and palettes share the blur unless reduced transparency is requested", () => {
+		for (const file of ["ui/Modal", "shell/Palette"]) {
+			expect(markup(read(`components/${file}.svelte`))).toContain('class="scrim modal-scrim"');
+		}
+		const css = read("app.css");
+		expect(css).toMatch(/\.modal-scrim\s*\{[^}]*backdrop-filter: blur\(4px\)/);
+		expect(css).toMatch(/@media \(prefers-reduced-transparency: reduce\)\s*\{\s*\.modal-scrim\s*\{[^}]*backdrop-filter: none/);
 	});
 	test("the shared Modal's scrim and panel use global transitions", () => {
 		const s = markup(read("components/ui/Modal.svelte"));
-		expect(s).toMatch(/class="scrim"[^>]*in:fadeIn\|global out:fadeOut\|global/);
+		expect(s).toMatch(/class="scrim modal-scrim"[^>]*in:fadeIn\|global out:fadeOut\|global/);
 		expect(s).toMatch(/class="modal[^"]*"[\s\S]*?in:enter\|global\s+out:modalOut\|global/);
 		// `enter` is modalIn, or the quicker modalQuickIn for a quick look
 		expect(read("components/ui/Modal.svelte")).toMatch(/const enter = \(node: Element\) => \(quick \? modalQuickIn\(node\) : modalIn\(node\)\)/);
 	});
 	test("the scrim closes only on a press that started on it (not the click of the tap that opened the dialog)", () => {
 		const s = markup(read("components/ui/Modal.svelte"));
-		expect(s).toMatch(/class="scrim"[^>]*onpointerdown=\{press\}[^>]*onclick=\{dismiss\}/);
+		expect(s).toMatch(/class="scrim modal-scrim"[^>]*onpointerdown=\{press\}[^>]*onclick=\{dismiss\}/);
 		expect(read("components/ui/Modal.svelte")).toMatch(/if \(own && dismissible\) onclose\(\)/);
 	});
 	test("dialog panels go through the shared Modal instead of their own scrim", () => {
 		for (const f of ["server/ServerForm", "settings/Settings", "server/DirPicker", "chat/QueueModal", "models/ConnectionForm", "extensions/ImportDialogs", "agent/SkillsDialog", "agent/CommandFamiliesDialog", "ui/PickerModal", "ui/ConfirmDialog", "chat/StatusCard"]) {
 			const s = markup(read(`components/${f}.svelte`));
 			expect(s, f).toContain("<Modal");
-			expect(s, f).not.toMatch(/class="r?scrim"/);
+			expect(s, f).not.toMatch(/class="r?scrim(?: modal-scrim)?"/);
 		}
 	});
 	test("confirmations and status cards are the shared ConfirmDialog / StatusCard, never their own Modal", () => {
@@ -447,6 +446,10 @@ describe("modals mounted by their parent animate", () => {
 		expect(read("components/ui/Modal.svelte")).toContain("pull={sheet && !full}");
 		// Workspace & import modals use bottom-sheet mode with safe-area padding on phones
 		expect(read("components/agent/SessionsDialog.svelte")).toContain("safeArea");
+		// The live peek already gets its inset from the composer or terminal keybar.
+		expect(read("components/shell/SessionQuickModal.svelte")).toContain("safeArea={isReadonly}");
+		expect(read("components/extensions/ExtensionDock.svelte")).toMatch(/<Modal\b[^>]*\bsafeArea\b/);
+		expect(read("components/settings/SettingsTransfer.svelte").match(/<Modal\b[^>]*\bsafeArea\b/g)).toHaveLength(3);
 		const market = read("components/extensions/Marketplace.svelte");
 		expect(market).toContain("safeArea");
 		expect(market).not.toContain("sheet={false}");

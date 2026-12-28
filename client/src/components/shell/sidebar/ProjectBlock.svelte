@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { collapseIn, collapseOut } from "../../../lib/motion";
-	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
+	import { tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
 	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
@@ -51,8 +51,8 @@
 			serverRoot: n.root,
 		}),
 	);
-	const above = $derived(manual ? (manualWorkdir ? sb.pretty(n, manualWorkdir) : "") : parentPath(displayRoot, n.home, name));
-	/** Another git project on this server shares the same header name (`shortName`): keep a distinguishing parent visible */
+	const above = $derived(manual ? "" : parentPath(displayRoot, n.home, name));
+	/** Another automatic project on this server shares the same header name (`shortName`): keep a distinguishing parent visible */
 	const peerAboves = $derived(label?.parents.filter(p => p.path !== root).map(p => p.above) ?? []);
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
@@ -99,12 +99,8 @@
 				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual || parent ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
-					{#if above}
-						{#if twin}
-							<span class="dparent mono twin" use:tailKeepLast={twinHints}></span>
-						{:else}
-							<span class="dparent mono" use:tail={above}></span>
-						{/if}
+					{#if twin && above}
+						<span class="dparent mono twin" use:tailKeepLast={twinHints}></span>
 					{/if}
 				</span>
 				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" data-tip={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
@@ -242,26 +238,13 @@
 	}
 	.dparent {
 		flex: 1;
-		min-width: 0;
 		overflow: hidden;
 		white-space: nowrap;
 		font-size: var(--fs-2xs);
 		line-height: 16px; /* whole-pixel line box centred against the 20px project name */
 		color: var(--text-faint);
-		transition: opacity var(--motion-fast) var(--ease-std);
-	}
-	.dparent.twin {
 		min-width: 32px; /* keep twin disambiguation visible even beside a long project name */
 		text-overflow: ellipsis;
-	}
-	@media (hover: hover) {
-		.dparent:not(.twin) {
-			opacity: 0;
-		}
-		.dir:global([data-hovered]) .dparent,
-		.dir:has(:focus-visible) .dparent {
-			opacity: 1;
-		}
 	}
 	.dname {
 		flex: 0 1 auto;

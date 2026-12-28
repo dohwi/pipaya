@@ -133,11 +133,8 @@
 	.arc {
 		color: color-mix(in srgb, var(--bar) 60%, var(--text));
 	}
-	/* A warm brand on the ring must not turn a healthy percentage amber. */
-	.value[data-tone="ok"] {
-		color: var(--ok);
-	}
 	.value {
+		color: var(--text);
 		text-align: right;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;

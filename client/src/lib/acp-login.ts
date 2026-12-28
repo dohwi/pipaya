@@ -2,7 +2,7 @@ import { ApiError } from "./api";
 import type { AcpLoginState } from "./types";
 
 interface LoginApi {
-	startAcpLogin(profileId: string): Promise<AcpLoginState>;
+	startAcpLogin(profileId: string, plaintext?: boolean): Promise<AcpLoginState>;
 	acpLogin(id: string, signal: AbortSignal): Promise<AcpLoginState>;
 	answerAcpLogin(id: string, code: string): Promise<AcpLoginState>;
 	cancelAcpLogin(id: string): Promise<AcpLoginState>;
@@ -11,6 +11,7 @@ interface LoginApi {
 export interface LoginView {
 	state?: AcpLoginState;
 	pending: boolean;
+	answered?: boolean;
 }
 
 interface Watch extends LoginView {
@@ -30,6 +31,7 @@ const MAX_MS = 5 * 60_000;
 export class AcpLoginWatches {
 	private watches = new Map<string, Watch>();
 	private closed = false;
+	private installs = new Map<string, string>();
 
 	constructor(
 		private api: LoginApi,
@@ -40,10 +42,25 @@ export class AcpLoginWatches {
 		private interval = 1500,
 	) {}
 
-	sync(profiles: readonly { id: string; setup: { login?: string } }[]) {
+	/** Only an explicit add or install in this pane can chain installation to sign-in. */
+	afterInstall(id: string, agent: string) {
+		if (!this.closed) this.installs.set(id, agent);
+	}
+
+	sync(profiles: readonly { id: string; agent: string; enabled: boolean; setup: {
+		login?: string; installed: boolean; installing: boolean; pending?: boolean; manual?: boolean; installError?: string;
+	} }[]) {
 		if (this.closed) return;
 		const live = new Set(profiles.map((p) => p.id));
 		for (const [id, w] of this.watches) if (!live.has(id)) this.drop(id, w);
+		for (const [id, agent] of this.installs) {
+			const p = profiles.find((v) => v.id === id);
+			const setup = p?.setup;
+			const requested = p?.agent === agent && p.enabled && setup?.pending && !setup.login && !setup.manual && !setup.installError;
+			if (requested && setup.installing) continue;
+			this.installs.delete(id);
+			if (requested && setup.installed) void this.start(id);
+		}
 		for (const { id, setup: { login } } of profiles) {
 			const w = this.watches.get(id);
 			if (w?.id && w.id === login) w.advertised = true;
@@ -65,12 +82,13 @@ export class AcpLoginWatches {
 		}
 	}
 
-	async start(profile: string) {
+	async start(profile: string, plaintext = false) {
 		if (this.closed) return;
+		this.installs.delete(profile);
 		const prior = this.watches.get(profile);
 		if (prior?.pending || prior?.state?.status === "running" || (prior?.id && !prior.state)) return;
 		const w = this.watch(profile);
-		await this.act(profile, w, () => this.api.startAcpLogin(profile));
+		await this.act(profile, w, () => this.api.startAcpLogin(profile, plaintext));
 	}
 
 	async answer(profile: string, code: string) {
@@ -101,6 +119,7 @@ export class AcpLoginWatches {
 
 	close() {
 		this.closed = true;
+		this.installs.clear();
 		for (const w of this.watches.values()) this.stop(w);
 		this.watches.clear();
 	}
@@ -137,13 +156,14 @@ export class AcpLoginWatches {
 
 	private emit(profile: string, w: Watch) {
 		const state = w.hidden && w.state?.status === "running" ? undefined : w.state;
-		this.update(profile, { state, pending: w.pending || Boolean(w.id && !state) });
+		this.update(profile, { state, answered: w.answered, pending: w.pending || Boolean(w.id && !state) });
 	}
 
 	private accept(profile: string, w: Watch, state: AcpLoginState, askedAt: number) {
 		if (state.profileId !== profile || (w.id && w.id !== state.id)) return false;
 		w.id = state.id;
 		if (state.expiresInMs !== undefined) w.deadline = Math.min(w.deadline, askedAt + state.expiresInMs);
+		w.answered = state.status === "running" && !state.needsCode && Boolean(w.answered || w.state?.needsCode);
 		w.state = state;
 		if (state.status !== "running") {
 			clearTimeout(w.expiry);

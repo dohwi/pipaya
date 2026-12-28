@@ -27,14 +27,13 @@
 	<div class="section-label head">{t("앱 업데이트")}</div>
 	<div class="summary">
 		<div class="versions" role="status">
-			<span>{status}</span>
-			<div class="numbers mono">
-				{#if updater.current}<span>v{updater.current}</span>{/if}
-				{#if (available || downloading || permission) && updater.version}
-					{#if updater.current}<span aria-hidden="true">→</span>{/if}
-					<strong>v{updater.version}</strong>
-				{/if}
-			</div>
+			{#if (available || downloading || permission) && updater.version}
+				<div class="target">{status} <strong class="mono">v{updater.version}</strong></div>
+				{#if updater.current}<div>{t("현재 버전")} <span class="mono">v{updater.current}</span></div>{/if}
+			{:else}
+				<span>{status}</span>
+				{#if updater.current}<strong class="mono">v{updater.current}</strong>{/if}
+			{/if}
 		</div>
 		{#if available || permission}
 			<Button size="sm" variant="update" onclick={() => updater.showOffer()}>{permission ? t("설치 안내") : t("업데이트")}</Button>
@@ -55,16 +54,15 @@
 
 <style>
 	.summary {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
-		justify-content: space-between;
-		flex-wrap: wrap;
 		gap: 8px 12px;
 		padding-bottom: 16px;
 		border-bottom: 1px solid var(--border);
 	}
-	.versions { display: grid; gap: 4px; font-size: var(--fs-sm); line-height: 16px; color: var(--text-dim); }
-	.numbers { display: flex; flex-wrap: wrap; gap: 8px; font-size: var(--fs-md); line-height: 20px; color: var(--text); }
-	.numbers:has(strong) span { color: var(--text-dim); }
-	.summary :global(.btn) { border-radius: var(--radius-pill); margin-left: auto; }
+	.versions { display: grid; gap: 4px; font-size: var(--fs-sm); line-height: 20px; color: var(--text-dim); word-break: keep-all; overflow-wrap: anywhere; }
+	.versions .mono { display: inline-block; max-width: 100%; }
+	.target, strong { color: var(--text); }
+	.summary :global(.btn) { border-radius: var(--radius-pill); }
 </style>

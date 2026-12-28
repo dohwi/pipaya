@@ -1,6 +1,6 @@
 # Agent CLI internals (ACP)
 
-How `server/src/acp/` runs a chat on an official agent CLI (Claude Code, Codex, Antigravity, Copilot). For what users see and configure, read [agent-clis.md](agent-clis.md). For the rest of the server, read [architecture.md](architecture.md).
+How `server/src/acp/` runs a chat on an agent CLI (Claude Code, Codex, Antigravity, Copilot, OpenCode, Pi Coding Agent). For what users see and configure, read [agent-clis.md](agent-clis.md). For the rest of the server, read [architecture.md](architecture.md).
 
 ## The idea
 
@@ -14,7 +14,7 @@ The CLI owns its context, retries and model calls. pipaya's compaction, overflow
 
 | Name | Meaning |
 |---|---|
-| kind | `claude`, `codex`, `agy` or `copilot` (`shared/cli-kinds.ts`) |
+| kind | `claude`, `codex`, `agy`, `copilot`, `opencode` or `pi` (`shared/cli-kinds.ts`) |
 | profile | One account: a CLI bound to its own config folder |
 | provider | `acp-<kind>` |
 | model id | `<profile>` or `<profile>/<CLI model>` |
@@ -89,9 +89,13 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 - Mask secrets in CLI error output before showing it (`redactSecrets`).
 - On Windows, keep the preload in `tools.ts` and `windowsHide: true`.
 
+## Terminal-configured CLIs
+
+`manual` profiles resolve on PATH and bypass automatic installation, in-app login and pending expiry. No status command means unknown, not signed out. An explicit account refresh retires cached processes just like a completed in-app sign-in, so even resumed conversations pick up new credentials. A bulk refresh does this only for refused accounts. Multi-provider CLIs get an allowlisted environment with a profile HOME; this separates user settings, not project configuration or filesystem access. `opencode acp` speaks ACP directly. `pi-acp` starts the separate `pi` executable in RPC mode, not pipaya’s SDK engine. The adapter does not forward ACP MCP entries, so no servers or bridge lease are supplied.
+
 ## GitHub Copilot
 
-`@github/copilot` ships a native platform package. Launch it directly for [ACP over stdio](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) and `login --device-code`. Both share `COPILOT_HOME` and a profile-local `GH_CONFIG_DIR`; inherited token, host and BYOK overrides are removed. The CLI owns credential storage. Only a successful in-app login writes the marker; an ACP authentication refusal overrides it. Never parse credentials for identity or launch a chat to poll quota. Unsupported tool metadata uses generic ACP rendering and permission handling, not a guessed bridge identity.
+`@github/copilot` ships a native platform package. Launch it directly for [ACP over stdio](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) and `login --device-code`. Both share `COPILOT_HOME` and a profile-local `GH_CONFIG_DIR`; inherited token, host and BYOK overrides are removed. The CLI owns credential storage. Only an explicit owner retry on a managed profile runs `copilot config storeTokenPlaintext true` before login, under the same folder reservation and timeout. Never infer consent from exit code 1: it can also mean authorization failed. Only a successful in-app login writes the marker; an ACP authentication refusal overrides it. Never parse credentials for identity or launch a chat to poll quota. Unsupported tool metadata uses generic ACP rendering and permission handling, not a guessed bridge identity.
 
 ## Adding a CLI
 
@@ -102,7 +106,7 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 5. Map its tool calls in `transcript.ts`, `native-tools.ts` and `bridge.ts`.
 6. Leave subagent use off in `delegate-capability.ts` until its own tools can be blocked.
 7. In the client, check `acp-profiles.ts`, `brand.ts` and `limit-strip.ts`.
-8. Search for the existing kinds to find anything this list misses: `grep -rnE '"(claude|codex|agy|copilot)"' server/src client/src`.
+8. Search for the existing kinds to find anything this list misses: `grep -rnE '"(claude|codex|agy|copilot|opencode|pi)"' server/src client/src`.
 9. Test with the real CLI: login, a chat with a tool call, a permission question, stop, resume after a server restart, and a spent limit if you can.
 
 The automated tests are `server/test/acp-*.test.ts`.

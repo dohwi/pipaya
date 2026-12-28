@@ -71,10 +71,44 @@ beforeAll(async () => {
 		writeFileSync(target, `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(target, 0o755);
 	}
+	writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	for (const name of ["opencode", "pi-acp"]) {
+		writeFileSync(join(bin, name), `#!/bin/sh
+[ "$*" = "${name === "opencode" ? "acp" : ""}" ] || exit 1
+[ "$HOME" = "$USERPROFILE" ] || exit 2
+case "$HOME" in ${JSON.stringify(join(dir, "acp-profiles"))}/*) ;; *) exit 3 ;; esac
+[ -f "$HOME/.fake-confirm" ] || export FAKE_ACP_AUTH=${name === "opencode" ? "401" : "1"}
+${name === "pi-acp" ? '[ "$(command -v pi)" = "' + join(bin, "pi") + '" ] || exit 4' : ""}
+exec bun ${JSON.stringify(fake)} "$@"
+`, { mode: 0o755 });
+	}
+	// Stand-in for `copilot`: its login, its own keyring switch (`config storeTokenPlaintext true`) and its ACP mode.
+	// `.fake-plaintext-required` (per profile folder) makes it refuse to keep the login token until that switch ran and
+	// wrote `.fake-plaintext`; `.fake-config-fail` makes the switch itself fail. Every login/switch run is recorded with
+	// the folder and environment it ran in (`.fake-log`), so a test can tell what ran, in which order, and where.
 	writeFileSync(join(bin, "copilot"), `#!/bin/sh
 [ -n "$COPILOT_HOME" ] || exit 1
+note() { [ "$PWD" = "$COPILOT_HOME" ] || return 0; echo "$1|$PWD|$COPILOT_HOME|$GH_CONFIG_DIR" >> .fake-log; }
+if [ "$*" = "config storeTokenPlaintext true" ]; then
+  [ "$PWD" = "$COPILOT_HOME" ] || exit 2
+  note config
+  if [ -f .fake-config-wait ]; then sleep 10; fi
+  if [ -f .fake-config-fail ]; then
+    echo "raw-config-error 4f2c: the token store could not be written" >&2
+    exit 4
+  fi
+  : > .fake-plaintext
+  exit 0
+fi
 if [ "$*" = "login --device-code" ]; then
   [ "$PWD" = "$COPILOT_HOME" ] || exit 2
+  note login
+  if [ -f .fake-plaintext-required ] && [ ! -f .fake-plaintext ]; then
+    echo "Open https://github.com/login/device and enter WXYZ-9876."
+    echo "raw-cli-diagnostic 7d1e: the login token could not be stored in the system keyring" >&2
+    sleep 0.2
+    exit 1
+  fi
   echo "Enter ABCD-1234 at https://github.com/login/device"
   while [ ! -f .fake-confirm ]; do sleep 0.05; done
   exit 0
@@ -119,7 +153,7 @@ describe("agent profiles", () => {
 		const claude = put.json.profiles.find((p: any) => p.id === "claude1");
 		expect(claude).toMatchObject({ provider: "acp-claude", model: "acp-claude/claude1", binary: { found: true }, configDir: join(dir, "acp-profiles", "claude1") });
 		expect(claude.loginCommand).toContain("CLAUDE_CONFIG_DIR=");
-		expect(put.json.agents.map((a: any) => [a.id, a.provider])).toEqual([["claude", "acp-claude"], ["codex", "acp-codex"], ["agy", "acp-agy"], ["copilot", "acp-copilot"]]);
+		expect(put.json.agents.map((a: any) => [a.id, a.provider])).toEqual([["claude", "acp-claude"], ["codex", "acp-codex"], ["agy", "acp-agy"], ["copilot", "acp-copilot"], ["opencode", "acp-opencode"], ["pi", "acp-pi"]]);
 		const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider.startsWith("acp"));
 		// before any model list was read, each account has its CLI's default model only
 		expect(models.filter((m: any) => !m.id.includes("/")).map((m: any) => `${m.provider}/${m.id}`).sort()).toEqual(["acp-claude/claude1", "acp-codex/codex1"]);
@@ -133,7 +167,7 @@ describe("agent profiles", () => {
 		]);
 		// each with its CLI's own logo, beside its name (never on its models)
 		expect(listed.map((p: any) => p.icon)).toEqual(["claude-code", "codex"]);
-		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity", "copilot"]);
+		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity", "copilot", "opencode", "pi"]);
 		expect((await api("PUT", "/providers/acp-claude/credential", { key: "x" })).status).toBe(404);
 		// a custom connection cannot take a CLI's id
 		expect((await api("PUT", "/configuration/providers/acp-codex", { name: "x", baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", models: [{ id: "m" }] })).status).toBe(400);
@@ -923,6 +957,64 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	for (const agent of ["opencode", "pi"]) test(`${agent} uses an independent terminal-configured CLI profile`, async () => {
+		const added = await api("POST", "/acp/profiles/add", { agent });
+		expect(added.status).toBe(200);
+		const key = added.json.added;
+		const provider = `acp-${agent}`;
+		try {
+			const profile = added.json.profiles.find((p: any) => p.id === key);
+			expect(profile.setup).toMatchObject({ installed: true, manual: true, installing: false, loggedIn: null });
+			expect(profile.setup.pending).toBeUndefined();
+			expect(profile.loginCommand).toContain(agent === "pi" ? " pi)" : "opencode auth login");
+			expect((await api("POST", `/acp/profiles/${key}/login`)).status).toBe(400);
+			expect((await api("POST", `/acp/tools/${agent}/install`)).status).toBe(400);
+			expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
+			let ready = profile;
+			for (let i = 0; i < 100 && (ready.setup.loggedIn !== false || ready.models.loading); i++) {
+				await Bun.sleep(20);
+				ready = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
+			}
+			expect(ready.setup.loggedIn).toBe(false);
+			writeFileSync(join(dir, "acp-profiles", key, ".fake-confirm"), "");
+			expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
+			for (let i = 0; i < 100 && !ready.models.list.length; i++) {
+				await Bun.sleep(20);
+				ready = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
+			}
+			expect(ready.models.list.map((m: any) => m.id)).toEqual([`${key}/big`, `${key}/small`]);
+			expect(ready.setup.loggedIn).not.toBe(false);
+			const leases = spyOn(AcpBridge.prototype, "open");
+			const id = (await api("POST", "/sessions", { cwd: ws, provider, model: key })).json.id;
+			try {
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "say hello" })).status).toBe(202);
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1)).toMatchObject({ provider, model: key, content: [{ type: "text", text: "hello" }] });
+				expect(leases.mock.results).toHaveLength(agent === "pi" ? 0 : 1);
+				const send = async (text: string) => {
+					expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+					await untilIdle(id);
+					return (await transcript(id)).at(-1);
+				};
+				const before = (await send("pid")).content[0].text;
+				expect(before).toMatch(/^\d+$/);
+				expect(await send(agent === "opencode" ? "provider 401" : "prompt needs auth")).toMatchObject({
+					stopReason: "error", errorMessage: expect.stringContaining("server terminal"),
+				});
+				expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key).setup.loggedIn).toBe(false);
+				expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
+				for (let i = 0; i < 100; i++) {
+					const refreshed = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
+					if (!refreshed.models.loading && refreshed.setup.loggedIn !== false) break;
+					await Bun.sleep(20);
+				}
+				const after = (await send("pid")).content[0].text;
+				expect(after).toMatch(/^\d+$/);
+				expect(after).not.toBe(before);
+			} finally { leases.mockRestore(); await api("DELETE", `/sessions/${id}`); }
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	}, 15_000);
+
 	test("Copilot device sign-in can be cancelled, retried and used for a resumable chat", async () => {
 		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
 		const added = await api("POST", "/acp/profiles/add", { agent: "copilot" });
@@ -984,6 +1076,110 @@ describe("agent CLI sessions", () => {
 				expect(await api("PATCH", chat, { provider: "acp-claude", model: "claude1" })).toMatchObject({ status: 400, json: { error: { code: "agent_locked" } } });
 			} finally { await api("DELETE", chat); }
 		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	}, 15_000);
+
+	test("a normal Copilot sign-in never runs the CLI's config; only an explicit retry may, and it does so in the profile's own folder", async () => {
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+		const key = (await api("POST", "/acp/profiles/add", { agent: "copilot" })).json.added as string;
+		const folder = join(dir, "acp-profiles", key);
+		const env = `${folder}|${folder}|${join(folder, "gh")}`;
+		const login = `/acp/profiles/${key}/login`;
+		/** What the stand-in CLI ran, in order: `login` or `config`, with the folder and environment it ran in. */
+		const runs = () => existsSync(join(folder, ".fake-log")) ? readFileSync(join(folder, ".fake-log"), "utf8").trim().split("\n").filter(Boolean) : [];
+		const until = async (path: string, done: (s: any) => boolean) => {
+			let state = (await api("GET", path)).json;
+			for (let i = 0; i < 300 && !done(state); i++) { await Bun.sleep(10); state = (await api("GET", path)).json; }
+			return state;
+		};
+		const settled = (path: string) => until(path, (s) => s.status !== "running");
+		try {
+			mkdirSync(folder, { recursive: true, mode: 0o700 });
+			// this stand-in keeps no login token in the system keyring: the sign-in prints its challenge and then fails
+			writeFileSync(join(folder, ".fake-plaintext-required"), "");
+			const first = await api("POST", login);
+			expect(first.status).toBe(200);
+			const shown = await until(`/acp/logins/${first.json.id}`, (s) => Boolean(s.url && s.userCode));
+			expect(shown).toMatchObject({ url: "https://github.com/login/device", userCode: "WXYZ-9876", needsCode: false });
+			const failed = await settled(`/acp/logins/${first.json.id}`);
+			expect(failed.status).toBe("error");
+			// the owner is offered the explicit opt-in, and nothing the CLI printed is disclosed
+			expect(failed.canRetryPlaintext).toBe(true);
+			expect(typeof failed.error).toBe("string");
+			expect(failed.error.length).toBeGreaterThan(0);
+			expect(failed.output).toEqual([]);
+			expect(JSON.stringify(failed)).not.toMatch(/raw-cli-diagnostic|7d1e|keyring|WXYZ-9876/);
+			// a normal sign-in runs the login only: the CLI's config command stays the owner's explicit choice
+			expect(runs()).toEqual([`login|${env}`]);
+			expect(existsSync(join(folder, ".fake-plaintext"))).toBe(false);
+
+			// the explicit opt-in runs the CLI's own switch first, then the same sign-in in the same folder
+			const retry = await api("POST", `${login}?plaintext=1`);
+			expect(retry.status).toBe(200);
+			const again = await until(`/acp/logins/${retry.json.id}`, (s) => Boolean(s.userCode));
+			expect(again).toMatchObject({ url: "https://github.com/login/device", userCode: "ABCD-1234" });
+			expect(again.canRetryPlaintext).toBeUndefined();
+			writeFileSync(join(folder, ".fake-confirm"), "");
+			expect((await settled(`/acp/logins/${retry.json.id}`)).status).toBe("done");
+			expect(runs().map((line) => line.split("|")[0])).toEqual(["login", "config", "login"]);
+			for (const line of runs().slice(1)) expect(line).toBe(`${line.split("|")[0]}|${env}`);
+			expect(existsSync(join(folder, ".fake-plaintext"))).toBe(true);
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	}, 15_000);
+
+	test("the explicit plaintext retry stops the sign-in when the CLI's config fails, without its output", async () => {
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+		const key = (await api("POST", "/acp/profiles/add", { agent: "copilot" })).json.added as string;
+		const folder = join(dir, "acp-profiles", key);
+		try {
+			mkdirSync(folder, { recursive: true, mode: 0o700 });
+			writeFileSync(join(folder, ".fake-plaintext-required"), "");
+			writeFileSync(join(folder, ".fake-config-fail"), "");
+			const started = await api("POST", `/acp/profiles/${key}/login?plaintext=1`);
+			expect(started.status).toBe(200);
+			let state = started.json;
+			for (let i = 0; i < 300 && state.status === "running"; i++) { await Bun.sleep(10); state = (await api("GET", `/acp/logins/${started.json.id}`)).json; }
+			expect(state.status).toBe("error");
+			expect(typeof state.error).toBe("string");
+			expect(state.error.length).toBeGreaterThan(0);
+			expect(state.output).toEqual([]);
+			expect(JSON.stringify(state)).not.toMatch(/raw-config-error|4f2c/);
+			// the switch ran and failed, so the sign-in it was meant to precede never started
+			expect(readFileSync(join(folder, ".fake-log"), "utf8").trim().split("\n")).toEqual([`config|${folder}|${folder}|${join(folder, "gh")}`]);
+			expect(existsSync(join(folder, ".fake-confirm"))).toBe(false);
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	}, 15_000);
+
+	test("cancelling during storage setup cannot start login; concurrent storage changes are refused", async () => {
+		const key = (await api("POST", "/acp/profiles/add", { agent: "copilot" })).json.added;
+		const folder = join(dir, "acp-profiles", key);
+		const url = `/acp/profiles/${key}/login?plaintext=1`;
+		try {
+			mkdirSync(folder, { recursive: true, mode: 0o700 });
+			writeFileSync(join(folder, ".fake-config-wait"), "");
+			const flow = (await api("POST", url)).json;
+			const log = join(folder, ".fake-log");
+			for (let i = 0; i < 200 && !existsSync(log); i++) await Bun.sleep(10);
+			expect((await api("POST", url)).status).toBe(409);
+			expect((await api("DELETE", `/acp/logins/${flow.id}`)).json.status).toBe("cancelled");
+			await Bun.sleep(100);
+			expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([expect.stringMatching(/^config\|/)]);
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	}, 15_000);
+
+	test("a custom Copilot folder cannot opt into file storage", async () => {
+		const custom = { id: "external", label: "External", agent: "copilot", configDir: join(dir, "external"), enabled: true };
+		try {
+			expect((await api("PUT", "/acp/profiles", { profiles: [custom] })).status).toBe(200);
+			expect((await api("POST", "/acp/profiles/external/login?plaintext=1")).status).toBe(400);
+			expect(existsSync(join(custom.configDir, ".fake-log"))).toBe(false);
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	});
+
+	test("the explicit plaintext opt-in is refused for every other CLI and starts nothing", async () => {
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+		for (const id of ["claude1", "codex1"]) expect((await api("POST", `/acp/profiles/${id}/login?plaintext=1`)).status).toBe(400);
+		expect((await api("POST", "/acp/profiles/nope/login?plaintext=1")).status).toBe(404);
+		expect((await api("GET", "/acp/profiles")).json.profiles.filter((p: any) => p.setup.login)).toEqual([]);
 	}, 15_000);
 
 	test("a prompt streams through the agent and is stored like any reply", async () => {

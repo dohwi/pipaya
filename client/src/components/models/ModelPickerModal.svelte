@@ -14,7 +14,7 @@
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
 	import { isAcpProvider } from "../../lib/agent-family";
-	import { chatModelOptions } from "../../lib/chat-model-options";
+	import { chatModelOptions, modelGroups } from "../../lib/chat-model-options";
 	import Select from "../ui/Select.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import { accountModelsFor, autoModelFor, cliValue, isAutoModelId, profileOf } from "../../lib/acp-auto";
@@ -131,19 +131,7 @@
 		return clampThinkingLevel(want, info);
 	});
 
-	const groups = $derived.by(() => {
-		const by = new Map<string, ModelInfo[]>();
-		const names = new Map<string, string>();
-		for (const {model, groupId, group} of options) {
-			names.set(groupId, group);
-			if (!by.has(groupId)) by.set(groupId, []);
-			by.get(groupId)!.push(model);
-		}
-		return [...by.entries()]
-			// models the upstream no longer lists go last in their group (the connection card does the same)
-			.map(([id, list]) => ({ id, name: names.get(id)!, configured: list.some((m) => m.configured), models: [...list].sort((a, b) => Number(a.available === false) - Number(b.available === false)) }))
-			.sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name, localeTag()));
-	});
+	const groups = $derived(modelGroups(options, localeTag()));
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
 	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && matches(m)));
 	/** Arrows only when there is an order to change: two or more favorites on screen. */
@@ -319,7 +307,7 @@
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
 <!-- wide and tall on a desktop: long model names and account labels fit, and the reasoning/tier rows below leave room for more than a few rows (phones get the bottom sheet) -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width={noModels ? "m" : "xl"} maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		<span class="picker-marker" class:empty={noModels} bind:this={marker} hidden></span>
 		{#if noModels}
@@ -340,9 +328,9 @@
 				{t("즐겨찾기")}
 				{#if movable}<button class="order" type="button" aria-pressed={editing} onclick={() => (editing = !editing)}>{editing ? t("완료") : t("순서 편집")}</button>{/if}
 			</div>
-			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
+			<!-- Keep the saved order across columns, including Alt+arrow reordering. -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
+			<div class="model-rows" bind:this={favEl} onkeydown={favKeys}>
 				{#each starred as m (key(m.provider, m.id))}
 					{@render opt(m, true)}
 				{/each}
@@ -350,7 +338,9 @@
 		{/if}
 		{#each shown as g (g.id)}
 			<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
-			{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
+			<div class="model-rows">
+				{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
+			</div>
 		{/each}
 	{/snippet}
 
@@ -365,7 +355,7 @@
 				{#if expanded}{t("모델 옵션")}
 				{:else}
 					{#if hasAccount}<span class="account">{pin && info ? `${t("계정 고정")} · ${accountLabel(info)}` : `${t("계정")} ${t("자동")}`}</span>{/if}
-					{#if hasLevel}<span><span class="strength-label">{t("추론")} </span>{shownLvl}</span>{/if}
+					{#if hasLevel}<span><span class="strength-label">{t("추론")}</span>{shownLvl}</span>{/if}
 					{#if showsTier}<span>{t("속도")} {selectedTier ? tierLabel(selectedTier) : t("자동")}</span>{/if}
 				{/if}
 				<Icon name="chevron-down" />
@@ -401,7 +391,7 @@
 
 <style>
 	/* Only this picker: keep the search field still as matches come and go. */
-	:global(.modal):has(.picker-marker:not(.empty)) { height: var(--modal-max-h); }
+	:global(.modal):has(.picker-marker:not(.empty)) { height: calc(var(--modal-max-h) * var(--modal-h-scale)); }
 	@media (max-width: 640px) {
 		:global(.modal.sheet):has(.picker-marker:not(.empty)) { height: var(--sheet-max); }
 	}
@@ -446,6 +436,7 @@
 			border-top: 1px solid var(--border);
 		}
 		.summary span { white-space: nowrap; }
+		.strength-label { margin-inline-end: 4px; }
 		.summary .account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 		.summary :global(svg) { margin-left: auto; flex: none; width: 16px; height: 16px; }
 		.summary.expanded :global(svg) { rotate: 180deg; }
@@ -487,8 +478,9 @@
 			color: var(--text);
 		}
 	}
-	.fav:active {
-		scale: 0.85;
+	.fav:is(:active, :global([data-touch-press])) {
+		scale: var(--press-scale, 0.94);
+		background-color: var(--bg-press);
 	}
 	.fav :global(svg) {
 		width: 16px;
@@ -502,8 +494,15 @@
 	.fav.on :global(svg) {
 		fill: currentColor;
 	}
-	.favs {
-		display: contents;
+	.model-rows {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	@container (min-width: 712px) {
+		.model-rows {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			column-gap: 16px;
+		}
 	}
 	/* reorder arrows: same reveal as the star, a step smaller so the star stays the row's main control */
 	.mv {
@@ -533,8 +532,9 @@
 			color: var(--text);
 		}
 	}
-	.mv:active:not(:disabled) {
-		scale: 0.85;
+	.mv:is(:active, :global([data-touch-press])):not(:disabled) {
+		scale: var(--press-scale, 0.94);
+		background-color: var(--bg-press);
 	}
 	.mv:disabled {
 		color: var(--disabled-fg);

@@ -55,7 +55,7 @@
 			color: var(--danger);
 		}
 	}
-	.cancel:active {
+	.cancel:is(:active, :global([data-touch-press])) {
 		background: var(--danger-soft);
 		color: var(--danger);
 	}

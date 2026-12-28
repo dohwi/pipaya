@@ -82,4 +82,26 @@
 		.intro { padding-bottom: 8px; }
 		h1 { font-size: var(--fs-xl); line-height: 28px; }
 	}
+	@media (max-height: 480px) {
+		:global(.pane:has(.has-attachments)) .intro:has(> :global(h1)) {
+			display: flex;
+			justify-content: safe center;
+			align-items: center;
+			gap: 8px;
+			padding-bottom: 0;
+		}
+		:global(.pane:has(.has-attachments)) .intro h1 { display: none; }
+		:global(.pane:has(.has-attachments)) .intro .where { margin: 0; min-width: 88px; }
+		:global(.pane:has(.has-attachments)) .intro :global(.start) { margin-top: 0; width: auto; container-type: normal; flex: none; }
+		@container (max-width: 480px) {
+			/* Keep the setup action alongside the folder and its explanation available to screen readers. */
+			:global(.pane:has(.has-attachments)) .intro :global(.start .notice > .text) {
+				position: absolute;
+				clip-path: inset(50%);
+				width: 1px;
+				height: 1px;
+				overflow: hidden;
+			}
+		}
+	}
 </style>

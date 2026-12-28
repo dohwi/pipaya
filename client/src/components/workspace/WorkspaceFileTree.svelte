@@ -20,6 +20,7 @@
 	import { formatCompactCount, startWorkspaceDrag } from "../../lib/workspace-edits";
 	import { workspaceViewer, type WorkspaceEntry } from "../../lib/workspace-viewer.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
+	import PinMark from "../ui/PinMark.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -762,8 +763,8 @@
 				data-tip={entry.path}
 			>
 				<span class="chev" class:open={isOpen}><Icon name="chevron-right" /></span>
-				<span class="fico"><FileIcon name={entry.name} dir open={isOpen} /></span>
-				<span class="tname">{entry.name}</span>{#if pins.includes(entry.path)}<Icon name="pin" />{/if}
+				<span class="fico"><FileIcon name={entry.name} dir open={isOpen} />{#if pins.includes(entry.path)}<PinMark />{/if}</span>
+				<span class="tname">{entry.name}</span>
 				{#if dirDirty}<span class="dot" aria-label={t("변경 있음")}></span>{/if}
 			</button>
 			{#if isOpen}
@@ -794,8 +795,8 @@
 					onclick={(e) => select(e, entry.path)}
 					data-tip={entry.path}
 				>
-					<span class="fico"><FileIcon name={entry.name} /></span>
-					<span class="tname">{@render fileLabel(entry.name)}</span>{#if pins.includes(entry.path)}<Icon name="pin" />{/if}
+					<span class="fico"><FileIcon name={entry.name} />{#if pins.includes(entry.path)}<PinMark />{/if}</span>
+					<span class="tname">{@render fileLabel(entry.name)}</span>
 					{#if ch}
 						<span class="st" class:conflict={ch.status === "U"}>{statusLabel(ch.status)}</span>
 					{/if}
@@ -1605,6 +1606,7 @@
 		height: 12px;
 	}
 	.fico {
+		position: relative;
 		width: 16px;
 		height: 16px;
 		display: inline-flex;

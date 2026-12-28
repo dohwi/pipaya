@@ -619,16 +619,17 @@
 	.btn { height: auto; min-height: var(--control-h-sm); max-width: 100%; padding: 4px 12px; border-radius: var(--radius-control); font-size: var(--fs-sm); line-height: 20px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 	.btn.primary { background: var(--accent); color: var(--accent-fg); }
 	@media (hover: hover) {
-		.btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+		.btn.primary:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) { background: var(--accent-hover); }
 	}
 	.btn.secondary { background: var(--bg-elev); border-color: var(--border-strong); color: var(--text); }
 	@media (hover: hover) {
-		.btn.secondary:hover:not(:disabled) { background: var(--bg-hover); }
+		.btn.secondary:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) { background: var(--bg-hover); }
 	}
 	.btn.danger { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 	@media (hover: hover) {
-		.btn.danger:hover:not(:disabled) { background: var(--danger); color: var(--accent-fg); }
+		.btn.danger:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) { background: var(--danger); color: var(--accent-fg); }
 	}
+	.btn.danger:is(:active, :global([data-touch-press])):enabled { background: color-mix(in srgb, var(--danger) 24%, var(--bg)); }
 	/* Declared after all .btn variants so disabled buttons never keep active variant fills/colors. */
 	.btn:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); cursor: not-allowed; }
 

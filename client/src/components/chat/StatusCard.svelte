@@ -40,7 +40,8 @@
 </Modal>
 
 <style>
-	.card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px var(--dlg-px); text-align: center; }
+	.card { overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px var(--dlg-px); text-align: center; }
+	.card > :global(*) { flex-shrink: 0; }
 	.mark { width: 64px; height: 64px; display: grid; place-items: center; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); }
 	.mark.ok { color: var(--ok); border-color: var(--ok); }
 	.mark.round { width: 48px; height: 48px; border: none; border-radius: 50%; }

@@ -6,7 +6,8 @@ import type { SidebarIcons } from "../sidebar-icons.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
 const IconBody = Type.Object({
-	image: Type.Optional(Type.String({ maxLength: 40, description: "An uploaded picture: the `icon` POST /configuration/icons returned. Excludes text and color" })),
+	image: Type.Optional(Type.String({ maxLength: 40, description: "An uploaded picture: the `icon` POST /configuration/icons returned. Excludes text; color requires shape" })),
+	shape: Type.Optional(Type.String({ maxLength: 40, description: "Gallery shape used to draw the uploaded picture" })),
 	text: Type.Optional(Type.String({ maxLength: 40, description: "One letter or emoji" })),
 	color: Type.Optional(Type.String({ maxLength: 20, description: `Tile colour: ${ICON_COLOR_NAMES.join(", ")}` })),
 }, { additionalProperties: false });

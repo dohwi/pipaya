@@ -145,9 +145,9 @@
 		codes = {};
 		if (!api) { watches = null; return; }
 		const mounted = new AcpLoginWatches(api, (id, view) => {
+			if (!view?.state?.needsCode || loginViews[id]?.state?.id !== view.state.id) delete codes[id];
 			if (view) loginViews[id] = view;
 			else delete loginViews[id];
-			if (!view?.state?.needsCode) delete codes[id];
 		}, (state) => {
 			app.configTick++;
 			if (state.status === "done") {
@@ -233,15 +233,22 @@
 		if (!all || !a || busy) return;
 		busy = true;
 		error = "";
+		const target = serverId;
+		const controller = watches;
 		try {
 			const { added, ...data } = await a.addAcpProfile(agentId);
-			applyList(serverId, data);
+			if (target !== serverId || controller !== watches) return;
+			applyList(target, data);
 			const made = data.profiles.find((p) => p.id === added);
-			if (made?.setup.installed && !made.setup.login) void watches?.start(added);
+			if (made?.enabled && made.agent === agentId && !made.setup.manual && !made.setup.login) {
+				if (made.setup.installing) controller?.afterInstall(added, agentId);
+				else if (made.setup.installed) void controller?.start(added);
+			}
 			void tick().then(() => {
 				root?.querySelector<HTMLElement>(`[data-profile="${CSS.escape(added)}"]`)?.scrollIntoView({ block: "nearest" });
 			});
 		} catch (e) {
+			if (target !== serverId || controller !== watches) return;
 			// Only the server can tell whether a seemingly free id still has a login folder.
 			error = e instanceof ApiError && e.status === 404 ? t("CLI 계정을 관리하려면 서버를 업데이트하세요.") : errorText(e);
 		} finally {
@@ -449,14 +456,24 @@
 		}
 	}
 
+	let installingAgent = $state<Record<string, boolean>>({});
 	async function install(p: AcpProfile) {
 		const a = apiOf(serverId);
-		if (!a) return;
+		const controller = watches;
+		if (!a || !controller || installingAgent[p.agent]) return;
+		installingAgent[p.agent] = true;
 		error = "";
 		try {
-			await applyRefresh(a.installAcpTool(p.agent));
+			const mine = loadOrder.current;
+			const data = await a.installAcpTool(p.agent);
+			if (controller !== watches) return;
+			if (p.setup.pending) controller.afterInstall(p.id, p.agent);
+			if (loadOrder.acceptRead(mine)) applyList(serverId, data);
+			else app.configTick++;
 		} catch (e) {
-			error = errorText(e);
+			if (controller === watches) error = errorText(e);
+		} finally {
+			delete installingAgent[p.agent];
 		}
 	}
 
@@ -470,7 +487,7 @@
 
 <div class="body" bind:this={root}>
 	<ExtrasIntro
-		what={t("대화를 pipaya 자체 엔진 대신 공식 에이전트 CLI로 실행합니다. 계정을 추가하면 서버가 CLI를 설치하고, 로그인하면 그 계정의 모델이 모델 선택에 나타납니다.")}
+		what={t("서버에 설치된 CLI로 대화합니다. 계정을 추가하면 설치와 로그인 방법을 안내합니다.")}
 		how={t("로그인 정보는 계정별로 저장됩니다. 같은 CLI 안에서 위쪽에 있는 계정일수록 모델 선택에 먼저 표시되고, 자동 전환도 이 순서를 따릅니다.")}
 	/>
 	{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
@@ -549,6 +566,7 @@
 											{:else if needsLogin}<Badge tone="warn">{login === "again" ? t("다시 로그인 필요") : t("로그인 필요")}</Badge>
 											{:else if p.spent?.reason === "limit"}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
 											{:else if !p.enabled}<Badge>{t("사용 안 함")}</Badge>
+											{:else if p.setup.manual && p.models.list.length}<Badge>{t("모델 확인됨")}</Badge>
 											{:else if login === "ready"}<Badge tone="ok">{t("사용 가능")}</Badge>
 											{:else}<Badge>{login === "local" ? t("로그인 기록 있음") : t("로그인 미확인")}</Badge>{/if}
 										</div>
@@ -559,7 +577,7 @@
 											{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
 										</Notice>
 									{/if}
-									{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
+									{#if p.setup.pending && !signing && !p.setup.installing && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
 									<!-- how the account goes out and whether switching may pick it: only when either is not the default -->
 									{#if p.proxy || p.autoSwitch === false || (agentFailover?.enabled && g.profiles.length > 1)}
 										<p class="facts">
@@ -567,8 +585,8 @@
 											{#if p.proxy}<span class="mono" data-tip={p.proxy}><Icon name="globe" /> {p.proxy}</span>{/if}
 										</p>
 									{/if}
-									{#if needsLogin && !signing && p.setup.installed && !p.setup.installing}
-										<div class="row"><Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{login === "again" ? t("다시 로그인") : t("로그인")}</Button></div>
+									{#if needsLogin && !p.setup.manual && !signing && p.setup.installed && !p.setup.installing}
+										<div class="row"><Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{login === "again" || l?.status === "error" ? t("다시 로그인") : t("로그인")}</Button></div>
 									{/if}
 									{#if p.spent?.reason === "limit"}
 										<p class="note spent">
@@ -586,7 +604,7 @@
 										<p class="note status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>
 									{:else if !p.setup.installed}
 										{#if p.setup.installError}<Notice tone="danger" size="sm">{p.setup.installError}</Notice>{/if}
-										<details class="manual">
+										<details class="manual" open={p.setup.manual}>
 											<summary>{t("직접 설치")}</summary>
 											<div class="cmd">
 												<code>{p.binary.install}</code>
@@ -596,27 +614,57 @@
 									{:else if signing}
 										<div class="flow" role="status" aria-live="polite">
 											{#if l?.url}
-												<p class="note">{l.userCode ? t("아래 링크를 열고 코드를 입력하세요.") : t("아래 링크를 열어 로그인하세요.")}</p>
+												{#if l.userCode}
+													<p class="note">{t("이 코드를 로그인 페이지에 입력하세요.")}</p>
+													<div class="row">
+														<code class="device">{l.userCode}</code>
+														<IconButton size="sm" icon="copy" label={t("코드 복사")} onclick={() => copy(l.userCode!)} />
+													</div>
+												{:else if l.needsCode}
+													<p class="note">{t("로그인 페이지에서 받은 코드를 아래에 붙여넣으세요.")}</p>
+												{/if}
 												<div class="row">
 													<Button size="sm" variant="primary" onclick={() => openExternal(l.url!)}><Icon name="globe" /> {t("로그인 페이지 열기")}</Button>
 													<IconButton size="sm" icon="copy" label={t("링크 복사")} onclick={() => copy(l.url!)} />
 												</div>
-												{#if l.userCode}<code class="device">{l.userCode}</code>{/if}
 												{#if l.needsCode}
 													<form class="row" onsubmit={(e) => { e.preventDefault(); void watches?.answer(p.id, codes[p.id] ?? ""); }}>
-														<input class="field" bind:value={codes[p.id]} placeholder={t("코드 붙여넣기")} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
+														<input class="field" bind:value={codes[p.id]} placeholder={t("코드 붙여넣기")} maxlength={4000} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
 														<Button size="sm" variant="primary" type="submit" disabled={request?.pending || !codes[p.id]?.trim()}>{t("확인")}</Button>
 													</form>
-												{:else}
-													<p class="note status"><Spinner size={12} tone="muted" /> {t("로그인을 마치면 자동으로 완료됩니다.")}</p>
 												{/if}
-											{:else}
-												<p class="note status"><Spinner size={12} tone="muted" /> {t("로그인을 준비하고 있습니다.")}</p>
 											{/if}
-											{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
+											<div class="row">
+												{#if !l?.url || !l.needsCode}
+													<span class="note status"><Spinner size={12} tone="muted" /> {l?.url || request?.answered ? t("로그인 확인 중…") : t("로그인을 준비하고 있습니다.")}</span>
+												{/if}
+												{#if l?.status === "running"}<Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button>{/if}
+											</div>
 										</div>
 									{:else}
-										{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
+										{#if p.setup.manual}
+											{#if p.agent === "pi"}<Notice size="sm" tone="warn">{t("pi-acp는 pipaya의 MCP 도구를 전달하지 않습니다. Pi는 도구를 승인 요청 없이 실행할 수 있으니 신뢰하는 작업 폴더에서만 사용하세요.")}</Notice>
+											{:else}<Notice size="sm" tone="warn">{t("OpenCode는 도구를 승인 요청 없이 실행할 수 있으니 신뢰하는 작업 폴더에서만 사용하세요.")}</Notice>{/if}
+											<details class="manual" open={needsLogin || !p.models.list.length}>
+												<summary>{t("서버 터미널에서 설정")}</summary>
+												<p class="note">{p.agent === "pi" ? t("PI SDK와 별개입니다. 서버에서 이 명령을 실행한 뒤 /login으로 로그인하고 모델을 새로고치세요.") : t("서버에서 이 명령을 실행하고 공급자에 로그인한 뒤 모델을 새로고치세요.")}</p>
+												<div class="cmd">
+													<code>{p.loginCommand}</code>
+													<IconButton size="sm" icon="copy" label={t("설정 명령 복사")} onclick={() => copy(p.loginCommand)} />
+												</div>
+											</details>
+										{/if}
+										{#if l?.status === "error"}
+											{#if l.canRetryPlaintext && p.agent === "copilot" && !p.configDirOverride}
+												<Notice tone="warn" size="sm">{t("GitHub 승인을 확인하고 서버의 자격 증명 저장소를 잠금 해제한 뒤 다시 로그인하세요.")}</Notice>
+												<p class="note">{t("저장소를 쓸 수 없다면 이 계정의 토큰을 서버에 평문으로 저장할 수 있습니다. 파일을 읽을 수 있는 사람은 계정을 사용할 수 있습니다. 취소해도 이후 로그인에 이 설정이 유지됩니다.")}</p>
+												<div class="row">
+													<ConfirmButton size="sm" confirmLabel={t("평문 저장 허용")} onconfirm={() => watches?.start(p.id, true)}>{t("파일 저장으로 다시 로그인")}</ConfirmButton>
+												</div>
+											{:else}
+												<Notice tone="danger" size="sm">{!l.error || l.error === "the sign-in took too long; start it again" ? t("로그인 요청이 만료됐습니다. 다시 로그인하세요.") : l.error}</Notice>
+											{/if}
+										{/if}
 										<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
 										{#if p.setup.loggedIn === true || p.models.list.length}
 											<EndpointDefaultField {serverId} endpoint={{provider:p.provider, profile:p.id}} />
@@ -673,15 +721,19 @@
 										{#if p.setup.installing}
 											<!-- nothing to press while the server installs -->
 										{:else if !p.setup.installed}
-											<Button size="sm" variant="primary" onclick={() => install(p)}>{t("설치")}</Button>
+											{#if p.setup.manual}
+												<Button size="sm" onclick={() => refreshModels(p)}>{t("설치 확인")}</Button>
+											{:else}
+												<Button size="sm" variant="primary" disabled={installingAgent[p.agent]} onclick={() => install(p)}>{p.setup.installError ? t("다시 시도") : t("설치")}</Button>
+											{/if}
 										{:else if !signing}
-											{#if login === "unknown"}
+											{#if !p.setup.manual && login === "unknown"}
 												<Button size="sm" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button>
 											{/if}
-											{#if !needsLogin && (p.setup.loggedIn === true || p.models.list.length)}
+											{#if p.setup.manual || (!needsLogin && (p.setup.loggedIn === true || p.models.list.length))}
 												<Button size="sm" disabled={!p.enabled || p.models.loading} onclick={() => refreshModels(p)}><span class="spinwrap" class:spin={p.models.loading}><Icon name="retry" /></span> {p.models.loading ? t("불러오는 중…") : t("모델 새로고침")}</Button>
 											{/if}
-											{#if !needsLogin && p.setup.loggedIn === true}
+											{#if !p.setup.manual && !needsLogin && p.setup.loggedIn === true}
 												<Button size="sm" variant="ghost" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button>
 											{/if}
 										{/if}
@@ -714,7 +766,7 @@
 </div>
 
 {#if picking}
-	<Modal onclose={() => (picking = false)} title={t("계정 추가")} sub={t("추가할 에이전트 CLI를 선택하세요.")} width="s" layer={4} portal safeArea>
+	<Modal onclose={() => (picking = false)} title={t("계정 추가")} sub={t("OpenCode와 Pi Coding Agent는 서버 터미널에서 설정합니다. 나머지는 앱에서 로그인하세요.")} width="s" layer={4} portal safeArea>
 		<DialogBody>
 			<ul class="cli-pick">
 				{#each agents as a (a.id)}
@@ -818,7 +870,7 @@
 	/* the CLI's own name beside an alias, so the model stays recognisable */
 	.malias { font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.mdesc { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.device { align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
+	.device { padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
 	.manual summary { cursor: pointer; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); }
 	.manual .cmd { margin-top: 8px; }
 	.cmd { display: flex; align-items: center; gap: 8px; min-width: 0; }

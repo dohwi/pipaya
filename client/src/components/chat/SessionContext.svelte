@@ -4,7 +4,7 @@
 	import { abortable } from "../../lib/abortable";
 	import Notice from "../ui/Notice.svelte";
 	import { msg, t } from "../../lib/i18n";
-	import { compact, formatBytes, formatCost } from "../../lib/format";
+	import { compact, formatBytes, formatContextPercent, formatCost } from "../../lib/format";
 	import { computeContextBreakdown } from "../../lib/context-breakdown";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { untrack } from "svelte";
@@ -53,7 +53,8 @@
 	const costLabel = $derived(formatCost(usage?.cost));
 	const breakdown = $derived(data ? computeContextBreakdown(data) : null);
 	const barItems = $derived((breakdown?.items ?? []).filter((x) => x.bytes > 0));
-	const fmtPct = (n: number) => (n <= 0 ? "—" : n < 0.1 ? "<0.1%" : `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`);
+	/** A row with nothing in it reads as absent: a dash, not "0%". */
+	const fmtPct = (n: number) => (n <= 0 ? "—" : formatContextPercent(n));
 
 	// A run captures the instructions, so refresh when the conversation progresses (never on streaming deltas).
 	// Cleanup aborts obsolete requests on refresh, server/session switch, or dialog close.
@@ -295,14 +296,14 @@
 	/* hover only where a pointer hovers: on touch it stuck on the last tapped row and read as selected */
 	@media (hover: hover) { .fold:hover { background: var(--bg-hover); } }
 	/* a full-width row must not shrink when pressed (the global 0.97 press scale is meant for small buttons): feedback is a tint */
-	.fold:active { scale: none; background: var(--bg-active); }
+	.fold:is(:active, :global([data-touch-press])) { scale: none; background: var(--bg-press); }
 	/* name and its facts share one line; a long path pushes the facts under it */
 	.label { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
 	.label > .when-line { flex-basis: 100%; }
 	/* the arrow turns in step with the body: same duration and curve as collapseIn (open) / collapseOut (close) */
 	.chev { flex: none; display: grid; color: var(--text-faint); transition: transform var(--motion-fast) var(--ease-exit); }
 	.chev.open { transition: transform var(--motion-normal) var(--ease); }
-	.chev.open { color: var(--info); transform: rotate(90deg); }
+	.chev.open { color: var(--text-dim); transform: rotate(90deg); }
 	.chev :global(svg) { width: 16px; height: 16px; stroke-width: 2; }
 	.source-name { display: block; font-size: var(--fs-xs); line-height: 20px; }
 	.meta { display: block; color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
@@ -310,7 +311,6 @@
 
 	.gap { margin-bottom: 8px; }
 	.tabs { margin-bottom: 8px; }
-	.tabs :global(button[aria-selected="true"]) { color: var(--info); }
 	/* the same 12px on all four sides of an opened card, and the same 8px between rows as outside it */
 	.inner { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
 	.inner > .source, .inner > .note { margin: 0; }

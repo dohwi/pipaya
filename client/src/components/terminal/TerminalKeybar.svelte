@@ -231,10 +231,13 @@
 		width: 16px;
 		height: 16px;
 	}
+	@media (hover: hover) {
+		.k:where(:not(.on, [aria-disabled="true"], :active, :global([data-touch-press]))):hover { border-color: var(--text-dim); }
+	}
 	/* Pressed: a tint, like the app's list rows (no scale: the bar is a row of tightly packed keys) */
-	.k:active {
+	.k:where(:not([aria-disabled="true"])):is(:active, :global([data-touch-press])) {
 		scale: 1;
-		background: var(--bg-active);
+		background: var(--bg-press);
 		border-color: var(--border-strong);
 		color: var(--text);
 	}
@@ -244,6 +247,9 @@
 		border-color: var(--accent);
 		color: var(--accent-fg);
 		font-weight: 700;
+	}
+	.k.mod.on:is(:active, :global([data-touch-press])):not([aria-disabled="true"]) {
+		background: color-mix(in srgb, var(--accent) 78%, var(--accent-fg));
 	}
 	.k[aria-disabled="true"] {
 		background: var(--disabled-bg);

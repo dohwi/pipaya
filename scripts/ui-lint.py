@@ -15,9 +15,11 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
             elevation tokens like var(--shadow) and hard focus spreads `0 0 0 3px` pass)
   shadow    box-shadow: var(--shadow | --shadow-soft | --shadow-sm | --shadow-up) or a literal elevation: hybrid zero-shadow, the only
             elevation is var(--shadow-overlay) on a light non-modal overlay (a hairline `inset 0 0 0 1px` ring is not elevation)
+  info-ring a blue information outline used as selection or focus instead of a neutral control state
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (use --motion-* tokens)
+  press     a scoped touch-press selector that Svelte prunes (use :global([data-touch-press]))
   tooltip   a native title on an HTML control (use data-tip and keep the accessible name)
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
@@ -45,7 +47,7 @@ RADIUS = re.compile(r"(?<![-\w])border(?:-(?:top|bottom|start|end)-(?:left|right
 PX = re.compile(r"(-?\d*\.?\d+)px")
 EM = re.compile(r"(-?\d*\.?\d+)em\b")
 # the PinMark hosts (PinMark.svelte's :where list): a rule reaching every svg inside them also hits the mark's own pin
-PIN_HOSTS = ("lead", "dicon", "ico", "agent")
+PIN_HOSTS = ("lead", "dicon", "ico", "agent", "grprail", "fico", "rail-mark")
 PINHOST = re.compile(r"\.(" + "|".join(PIN_HOSTS) + r")\s+(?::global\()?svg\b")
 # properties a hover may change and still be "only a tint"; anything else (opacity, display, transform) reveals or moves something
 # a blurred coloured shadow: `0 0 <blur>px …` (any blur > 0 with a 0 offset) in a colour, not an elevation token
@@ -175,6 +177,9 @@ def main():
                     if abs(int(m.group(1))) > 9:
                         (allowed if ok else hits).append((where, "z-index", line.strip()))
             nc = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
+            # Blocking dialogs share the global scrim, including its reduced-transparency fallback.
+            if f.suffix == ".svelte" and re.search(r"\bbackdrop-filter\s*:\s*blur\(", nc) and f.name != "Lightbox.svelte":
+                hits.append((str(f.relative_to(ROOT)), "backdrop", "use the shared .modal-scrim for blocking dialogs"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):
@@ -182,6 +187,8 @@ def main():
                         hits.append((f"{f.relative_to(ROOT)}:{line_no}", "rowfit", "Let branch and parent labels shrink"))
             for i, line in enumerate(nc.split("\n")):
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
+                if re.search(r"\boutline(?:-color)?\s*:[^;{}]*var\(--info\)", line) and not re.search(r"\boutline\s*:[^;{}]*\bdashed\b[^;{}]*var\(--info\)", line):
+                    hits.append((where, "info-ring", "Use a neutral control outline; reserve blue for drop targets"))
                 for m in VAR_USE.finditer(line):
                     if m.group(1) not in defined_tokens:
                         (allowed if commented(lines, i) else hits).append((where, "token", f"undefined var({m.group(1)})"))
@@ -236,6 +243,13 @@ def main():
             for m in GLOW_FILTER.finditer(nc):
                 i = nc[: m.start()].count("\n")
                 (allowed if commented(lines, i) else hits).append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "glow", lines[i].strip()[:90]))
+            # Svelte otherwise prunes the attribute installed by touch-press.ts, leaving only mouse feedback.
+            if f.suffix == ".svelte":
+                for m in re.finditer(r"\[data-touch-press\]", nc):
+                    i = nc[:m.start()].count("\n")
+                    prefix = nc[nc.rfind("{", 0, m.start()) + 1:m.start()].rpartition(":global(")
+                    if not prefix[1] or prefix[2].count(")") > prefix[2].count("("):
+                        hits.append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "press", "Use :global([data-touch-press])"))
             for i, sel in bare_hovers(css):
                 (allowed if commented(lines, i) else hits).append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "hover", sel[:90]))
     for f in files:
@@ -255,6 +269,8 @@ def main():
             markup = re.sub(r'<!--.*?-->', '', text, flags=re.S)
             if not re.search(r"<Segmented\s+[^>]*?\bscale\b", markup) or "<Ladder" in markup:
                 hits.append((str(f.relative_to(ROOT)), "picker", "Use Segmented scale for model choices and ordered answers"))
+        if f.name == "ModelPickerModal.svelte" and not re.search(r'<PickerModal\s+[^>]*\bwidth=(?:\{[^}]*|)"xl"', text):
+            hits.append((str(f.relative_to(ROOT)), "picker", "Use the XL desktop width for the model grid"))
         if f.name == "ConfirmDialog.svelte" and not re.search(r"\bsheet\s*=\s*false\b", text):
             hits.append((str(f.relative_to(ROOT)), "sheet", "Keep confirmations centered by default"))
         if f.name == "PickerModal.svelte" and not re.search(r"<Modal\s+[^>]*\broomy\b", text):

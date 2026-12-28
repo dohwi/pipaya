@@ -144,7 +144,11 @@ test("the sidebar tool sets, changes, shows and resets the same icons", async ()
 
 test("the sidebar tool sets a built-in shape as a picture", async () => {
 	expect(await tool({ action: "set_icon", dir: lone, shape: "rocket", color: "green" })).toMatchObject({ error: false });
+	expect((await icons())[lone]).toMatchObject({ shape: "rocket", color: "green" });
 	const green = (await icons())[lone].image;
+	for (const bad of [{ shape: "rocket" }, { image: green, color: "green" }, { image: green, shape: "constructor" }, { image: green, shape: "rocket", text: "X" }]) expect(checkIcon(bad)).toHaveProperty("problem");
+	await tool({ action: "set_icon", dir: lone, text: "X" });
+	expect((await icons())[lone]).toEqual({ text: "X" });
 	expect(green).toMatch(/^img:/);
 	await tool({ action: "set_icon", dir: lone, shape: "rocket" });
 	expect((await icons())[lone].image).not.toBe(green);

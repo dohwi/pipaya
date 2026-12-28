@@ -8,8 +8,7 @@
 	 * With `onclick` it is a button that opens something (AGENTS.md, skills, MCP, commands); without it, plain text.
 	 *
 	 *  icon     name of the 12px line icon (10px in a narrow pane); a ring or other custom mark goes in `mark`
-	 *  level    state of the context window, elapsed time or a failed server
-	 *  ink      performance reading colour, shared with the context dialog
+	 *  level    context warning or server failure
 	 *  empty    nothing to show yet: dimmed
 	 *  label    accessible name of a button (the visible text is only the value)
 	 *  unit     small suffix after the value (`tps`)
@@ -19,7 +18,6 @@
 	let {
 		icon,
 		level = "",
-		ink,
 		empty = false,
 		title,
 		label,
@@ -31,8 +29,7 @@
 		children,
 	}: {
 		icon?: string;
-		level?: "" | "info" | "warn" | "danger";
-		ink?: string;
+		level?: "" | "warn" | "danger";
 		empty?: boolean;
 		title?: string;
 		label?: string;
@@ -46,12 +43,12 @@
 </script>
 
 {#if onclick}
-	<button class="b tap {level}" class:empty style:--reading={ink} onclick={onclick} aria-haspopup={popup} aria-expanded={expanded} aria-label={label} data-tip={title}>
+	<button class="b tap {level}" class:empty data-icon={icon} onclick={onclick} aria-haspopup={popup} aria-expanded={expanded} aria-label={label} data-tip={title}>
 		{@render inner()}
 	</button>
 {:else}
 	<!-- touch has no hover: a tap shows the tooltip (context, cache, speed details) as a toast -->
-	<span class="b {level}" class:empty style:--reading={ink} role={label ? "group" : undefined} aria-label={label} data-tip={title} use:tapTitle>
+	<span class="b {level}" class:empty data-icon={icon} role={label ? "group" : undefined} aria-label={label} data-tip={title} use:tapTitle>
 		{@render inner()}
 	</span>
 {/if}
@@ -68,10 +65,13 @@
 		gap: 4px;
 		padding: 4px 0;
 		font: inherit;
-		color: var(--reading, inherit);
+		color: inherit;
 		white-space: nowrap;
 		cursor: default;
 		transition: color var(--motion-feedback) var(--ease-std);
+	}
+	.b[data-icon="dollar"] {
+		gap: 0; /* The narrow dollar stroke leaves extra space inside the SVG. */
 	}
 	button.b {
 		cursor: pointer;
@@ -91,9 +91,9 @@
 	.empty {
 		color: var(--text-faint);
 	}
-	.info,
-	.b[aria-expanded="true"] {
-		color: var(--info);
+	button.b[aria-expanded="true"] {
+		background: var(--bg-active);
+		color: var(--text);
 	}
 	.warn {
 		color: var(--warn);
@@ -120,14 +120,17 @@
 		stroke: currentColor;
 		fill: none;
 		stroke-width: 1.7;
+		/* Align painted strokes to the digits, not the line box (4× ink measurement). */
+		transform: translateY(-0.375px);
 		stroke-linecap: round;
 		stroke-linejoin: round;
 	}
+	.b[data-icon="gauge"] :global(svg),
+	.b[data-icon="plug"] :global(svg) {
+		transform: translateY(-0.75px); /* asymmetric paths sit lower in their viewBox */
+	}
 	/* narrow pane: smaller marks so the line stays on as few rows as possible */
 	@container (max-width: 420px) {
-		.b {
-			gap: 4px;
-		}
 		/* the same selector as the base rule: a lower specificity would lose to it and leave 13px marks in a narrow pane */
 		.b :global(svg:not(.ring)) {
 			width: 10px; /* even, like the 12px above */

@@ -162,7 +162,7 @@
 		bottom: 0;
 		height: 2px;
 		border-radius: var(--radius-pill);
-		background: var(--info);
+		background: var(--text);
 	}
 	/* "그룹에서 빼기" at the chip's right end, shown while the pointer is on the chip (or the button has focus): over the end
 	   of the title, on a backing of the chip's own colour (--xbg, set by the tab bar) with a fade, so the chip keeps its

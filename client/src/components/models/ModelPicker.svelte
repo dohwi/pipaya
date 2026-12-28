@@ -106,29 +106,25 @@
 		flex: 1;
 		min-width: 0;
 	}
-	/* ModelField's narrow rules now see the slot. Restore each optional item only when
-	   there is room for it alongside the logo and a readable stretch of model name. */
-	@container model-slot (max-width: 187px) {
+	/* Leave room for the model name before adding quick options. The full picker
+	   still offers every option when the running controls take most of the row. */
+	@container model-slot (max-width: 199px) {
 		.model-slot > :global(.trigger.inline) {
-			gap: 2px;
-			padding-inline: 2px;
+			min-width: min(36px, 100%); /* keep short model names tappable without pushing send */
+			padding-inline: 0;
 		}
 		.model-slot > :global(.trigger.inline .tag) {
 			padding-inline: 4px;
 		}
 	}
-	/* The merged send circles take another 28px. Drop the logo before hiding a usable option. */
-	@container model-slot (min-width: 78px) and (max-width: 133px) {
-		.model-slot > :global(.trigger.inline:has(.think) .mlogo) {
+	@container model-slot (max-width: 99px) {
+		.model-slot > :global(.trigger.inline .mlogo) {
 			display: none;
 		}
-		.model-slot > :global(.trigger.inline) {
-			padding-inline: 0;
-		}
 	}
-	@container model-slot (min-width: 106px) {
-		.model-slot > :global(.trigger.inline .tag.speed[data-tier="auto"]) {
-			display: inline-flex;
+	@container model-slot (min-width: 132px) and (max-width: 159px) {
+		:global(.tools:not(.busy-tools)) .model-slot > :global(.trigger.inline:has(.think) .mlogo) {
+			display: none;
 		}
 	}
 	@container model-slot (min-width: 216px) {
@@ -136,12 +132,12 @@
 			display: grid;
 		}
 	}
-	@container model-slot (min-width: 78px) {
+	@container model-slot (min-width: 132px) {
 		.model-slot > :global(.trigger.inline .tag.think) {
 			display: inline-flex;
 		}
 	}
-	@container model-slot (min-width: 188px) {
+	@container model-slot (min-width: 200px) {
 		.model-slot > :global(.trigger.inline .tag.speed) {
 			display: inline-flex;
 		}
@@ -150,5 +146,10 @@
 		.model-slot > :global(.trigger.inline .tag.acct) {
 			display: none;
 		}
+	}
+	/* A narrow toolbar shows at most one shortcut, and none next to the queue controls. */
+	:global(.compact-tools) .model-slot > :global(.trigger.inline :is(.chev, .speed, .acct)),
+	:global(.compact-tools.busy-tools) .model-slot > :global(.trigger.inline .think) {
+		display: none;
 	}
 </style>

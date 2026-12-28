@@ -1,10 +1,11 @@
 <script lang="ts" module>
+	import type { IconShape } from "@shared/icon-shapes";
 	import type { IconColor } from "@shared/sidebar-icons";
 
 	/** What the user settled on. `picture` is base64 PNG; a `tile` keeps the parts the user left automatic out. */
 	export type IconChoice =
 		| { kind: "auto" }
-		| { kind: "glyph"; tile: import("../../lib/icon-gallery").Tile }
+		| { kind: "glyph"; shape: IconShape; color?: IconColor; tile: import("../../lib/icon-gallery").Tile }
 		| { kind: "tile"; text?: string; color?: IconColor; tile: import("../../lib/icon-gallery").Tile }
 		| { kind: "image"; picture: string };
 </script>
@@ -41,7 +42,7 @@
 		title: string;
 		name: string;
 		seed?: string;
-		saved: { image?: boolean; text?: string; color?: IconColor } | undefined;
+		saved: { image?: boolean; shape?: IconShape; text?: string; color?: IconColor } | undefined;
 		autoNote: string;
 		current: Snippet<["auto" | "saved"]>;
 		onsave: (choice: IconChoice) => Promise<void>;
@@ -52,10 +53,11 @@
 	const start = untrack(() => saved);
 	let chosen = $state<IconChoice["kind"]>();
 	/** Follows `saved` until a tab is picked: an item's icon may load after the dialog opened. */
-	const kind = $derived(chosen ?? (saved?.image ? "image" : saved ? "tile" : "auto"));
+	const savedShape = $derived(saved?.shape && Object.hasOwn(ICON_GALLERY, saved.shape) ? saved.shape : undefined);
+	const kind = $derived(chosen ?? (savedShape ? "glyph" : saved?.image ? "image" : saved ? "tile" : "auto"));
 	let text = $state(start?.text ?? "");
 	let color = $state<IconColor | undefined>(start?.color);
-	let glyph = $state<string>();
+	let glyph = $state<IconShape | undefined>(untrack(() => savedShape));
 	let picture = $state<string>();
 	let grid = $state<HTMLDivElement>();
 	let focusedGlyph = $state<string>();
@@ -70,16 +72,24 @@
 		if (kind === "image") return picture ? { kind, picture } : undefined;
 		if (kind === "glyph") {
 			const tone = color ? ICON_COLORS[color] : { hue: letterMark(seed).hue, chroma: 0.1 };
-			return glyph ? { kind, tile: { path: ICON_GALLERY[glyph]!.path, ...tone } } : undefined;
+			return glyph ? { kind, shape: glyph, color, tile: { path: ICON_GALLERY[glyph]!.path, ...tone } } : undefined;
 		}
 		if (badText || (!letter && !color)) return undefined;
 		const own = { ...(letter ? { text: letter } : {}), ...(color ? { color } : {}) };
 		return { kind, ...own, tile: tileOf(name, seed, own) };
 	});
+	const keepingImage = $derived(kind === "image" && saved?.image && !picture);
 	const q = $derived(query.trim().toLowerCase());
 	const shapes = $derived(Object.entries(ICON_GALLERY).filter(([id, g]) => !q || `${id} ${g.label} ${t(g.label)} ${g.words}`.toLowerCase().includes(q)));
 
 	const glyphStop = $derived(shapes.find(([id]) => id === (focusedGlyph ?? glyph))?.[0] ?? shapes[0]?.[0]);
+
+	// Reveal a saved choice below the fold without moving focus away from search.
+	$effect(() => {
+		if (!grid || q) return;
+		const selected = grid.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+		if (selected) grid.scrollTop = selected.getBoundingClientRect().bottom - grid.getBoundingClientRect().bottom;
+	});
 
 	function gridKeys(e: KeyboardEvent) {
 		if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !/^(Arrow|Home|End)/.test(e.key)) return;
@@ -108,7 +118,11 @@
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
-		if (!choice || busy) return;
+		if (busy) return;
+		if (!choice) {
+			if (keepingImage) onclose();
+			return;
+		}
 		busy = "save";
 		try {
 			const auto = choice.kind === "auto"; // read before saving: `kind` follows the saved icon
@@ -156,7 +170,7 @@
 				}} />
 				<div class="grid" bind:this={grid} role="group" aria-label={t("기본 아이콘")}>
 					{#each shapes as [id, g] (id)}
-						<button type="button" class="cell" onkeydown={gridKeys} tabindex={glyphStop === id ? 0 : -1} onfocus={() => (focusedGlyph = id)} onblur={() => (focusedGlyph = undefined)} aria-pressed={glyph === id} aria-label={t(g.label)} data-tip={t(g.label)} onclick={() => (glyph = id)}>
+						<button type="button" class="cell" onkeydown={gridKeys} tabindex={glyphStop === id ? 0 : -1} onfocus={() => (focusedGlyph = id)} onblur={() => (focusedGlyph = undefined)} aria-pressed={glyph === id} aria-label={t(g.label)} data-tip={t(g.label)} onclick={() => (glyph = id as IconShape)}>
 							<svg viewBox="0 0 24 24" aria-hidden="true"><path d={g.path} /></svg>
 						</button>
 					{:else}
@@ -180,7 +194,7 @@
 	</form>
 	<DialogFooter>
 		<Button disabled={busy === "save"} onclick={onclose}>{t("취소")}</Button>
-		<Button variant="primary" type="submit" form="icon-form" disabled={!choice || !!busy}>{t("저장")}</Button>
+		<Button variant="primary" type="submit" form="icon-form" disabled={(!choice && !keepingImage) || !!busy}>{t("저장")}</Button>
 	</DialogFooter>
 </Modal>
 
@@ -255,7 +269,7 @@
 		background: var(--bg-hover);
 		color: var(--text);
 	}
-	.cell:active { background: var(--bg-hover); }
+	.cell:is(:active, :global([data-touch-press])):enabled { background: var(--bg-press); }
 	.cell:focus-visible {
 		outline-offset: -2px; /* the grid clips at its edge */
 	}
@@ -295,7 +309,7 @@
 		background: var(--bg-hover);
 		color: var(--text);
 	}
-	.swatch:active {
+	.swatch:is(:active, :global([data-touch-press])) {
 		opacity: 0.8;
 	}
 	@media (pointer: coarse) {

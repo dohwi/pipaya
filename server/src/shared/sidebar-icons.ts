@@ -4,6 +4,8 @@
  * in the repository, then a tile with the first letter.
  */
 
+import { ICON_SHAPES, ICON_SHAPE_NAMES, type IconShape } from "./icon-shapes";
+
 /** Tile colours by name, as hue and chroma: the lightness is fixed, so a white letter stays readable on each. */
 export const ICON_COLORS = {
 	gray: { hue: 260, chroma: 0.015 },
@@ -31,11 +33,15 @@ export function autoTone(seed: string): { hue: number; chroma: number } {
 	return { hue: (h % 12) * 30, chroma: 0.1 };
 }
 
-/** An uploaded picture (`img:<id>`), or a tile: one letter or emoji and a colour, either left out to keep the automatic one. */
+/**
+ * An uploaded picture (`img:<id>`), or a tile: one letter or emoji and a colour, either left out to keep the automatic
+ * one. A picture drawn from a gallery shape keeps that shape and its colour, so the gallery shows them chosen again.
+ */
 export interface SidebarIcon {
 	image?: string;
-	text?: string;
+	shape?: IconShape;
 	color?: IconColor;
+	text?: string;
 }
 /** By folder path, repository root, or `manual:<id>` of a hand-made project. */
 export type SidebarIconMap = Record<string, SidebarIcon>;
@@ -51,21 +57,25 @@ export function oneCharacter(raw: string): string | null {
 export function checkIcon(raw: unknown): { icon: SidebarIcon } | { problem: string } {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { problem: "an icon must be an object" };
 	const o = raw as Record<string, unknown>;
-	if (Object.keys(o).some((k) => k !== "image" && k !== "text" && k !== "color")) return { problem: "an icon only has image, text and color" };
+	if (Object.keys(o).some((k) => k !== "image" && k !== "shape" && k !== "text" && k !== "color")) return { problem: "an icon only has image, shape, text and color" };
+	if (o.shape !== undefined && (typeof o.shape !== "string" || !Object.hasOwn(ICON_SHAPES, o.shape))) return { problem: `shape must be one of ${ICON_SHAPE_NAMES.join(", ")}` };
+	if (o.color !== undefined && (typeof o.color !== "string" || !Object.hasOwn(ICON_COLORS, o.color))) return { problem: `color must be one of ${ICON_COLOR_NAMES.join(", ")}` };
+	const shape = o.shape as IconShape | undefined;
+	const color = o.color as IconColor | undefined;
 	if (o.image !== undefined) {
-		if (o.text !== undefined || o.color !== undefined) return { problem: "an icon is either an image or a text/color tile" };
-		return typeof o.image === "string" && /^img:[0-9a-f]{16}$/.test(o.image) ? { icon: { image: o.image } } : { problem: "image must be an uploaded picture (img:<id>)" };
+		if (o.text !== undefined) return { problem: "an icon is either an image or a text/color tile" };
+		if (color !== undefined && shape === undefined) return { problem: "color comes with shape: an uploaded picture already has its colour" };
+		if (typeof o.image !== "string" || !/^img:[0-9a-f]{16}$/.test(o.image)) return { problem: "image must be an uploaded picture (img:<id>)" };
+		return { icon: { image: o.image, ...(shape ? { shape } : {}), ...(color ? { color } : {}) } };
 	}
+	if (shape !== undefined) return { problem: "shape comes with an image: a built-in icon is drawn into a picture" };
 	const icon: SidebarIcon = {};
 	if (o.text !== undefined) {
 		const text = typeof o.text === "string" ? oneCharacter(o.text) : null;
 		if (!text) return { problem: "text must be one letter or emoji" };
 		icon.text = text;
 	}
-	if (o.color !== undefined) {
-		if (typeof o.color !== "string" || !Object.hasOwn(ICON_COLORS, o.color)) return { problem: `color must be one of ${ICON_COLOR_NAMES.join(", ")}` };
-		icon.color = o.color as IconColor;
-	}
+	if (color !== undefined) icon.color = color;
 	return icon.text || icon.color ? { icon } : { problem: "an icon needs an image, text or color" };
 }
 

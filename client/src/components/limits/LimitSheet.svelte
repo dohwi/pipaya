@@ -216,11 +216,6 @@
 		font-size: var(--fs-xs);
 		line-height: 16px;
 	}
-	/* Keep the account that opened “All” identifiable even among several of the same provider. */
-	.acct[aria-current="true"] {
-		outline: 2px solid var(--info);
-		outline-offset: -2px;
-	}
 	.windows {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);

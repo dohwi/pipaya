@@ -151,8 +151,8 @@
 										<Segmented size="sm" scale full={false} label={toolLabel(row.name)} value={value === undefined ? "inherit" : value ? "on" : "off"}
 											options={[
 												{ id: "inherit", label: row.on ? t("기본값 · 켜짐") : t("기본값 · 꺼짐"), disabled: busy },
-												{ id: "on", tone: "info", label: t("켜기"), disabled: busy },
-												{ id: "off", tone: "info", label: t("끄기"), disabled: busy },
+												{ id: "on", label: t("켜기"), disabled: busy },
+												{ id: "off", label: t("끄기"), disabled: busy },
 											]}
 											onchange={(choice) => (edits[row.name] = choice === "inherit" ? null : choice === "on")} />
 									</SettingRow>
@@ -206,7 +206,6 @@
 		padding-inline: 8px;
 		margin-right: -9px; /* 8px inset plus transparent border */
 	}
-	.tool-head :global(.btn:not(:disabled)) { color: var(--info); }
 	.intro {
 		display: grid;
 		gap: 4px;

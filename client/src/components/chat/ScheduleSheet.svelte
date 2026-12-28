@@ -280,9 +280,9 @@
 		line-height: 16px;
 	}
 	.quick[aria-pressed="true"] {
-		border-color: var(--info);
-		background: var(--info-soft);
-		color: var(--info);
+		border-color: var(--text-dim);
+		background: var(--accent-soft);
+		color: var(--text);
 		font-weight: 600;
 	}
 	.row {
@@ -300,7 +300,7 @@
 		white-space: nowrap;
 	}
 	.time :global(svg) { width: 14px; height: 14px; color: var(--text-dim); }
-	.time.open { border-color: var(--info); color: var(--info); }
+	.time.open { border-color: var(--text-dim); color: var(--text); }
 	.clock {
 		display: grid;
 		justify-items: center;
@@ -337,8 +337,8 @@
 		text-align: center;
 	}
 	.hm input.on {
-		background: var(--info-soft);
-		color: var(--info);
+		background: var(--accent-soft);
+		color: var(--text);
 	}
 	.dial {
 		width: 176px;
@@ -357,7 +357,7 @@
 		stroke-width: 2;
 	}
 	.tip { fill: var(--accent); }
-	.dial .between { fill: var(--info-soft); stroke: var(--info); stroke-width: 2; }
+	.dial .between { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
 	.dial text {
 		fill: var(--text);
 		font-size: 15px;

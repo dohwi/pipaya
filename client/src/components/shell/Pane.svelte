@@ -305,10 +305,7 @@
 		overflow: hidden;
 	}
 	.pane.focused {
-		border-color: var(--info);
-	}
-	.focused .bar {
-		background: color-mix(in srgb, var(--info) 9%, var(--bg));
+		border-color: var(--text-faint);
 	}
 	/* A short leading stroke marks the current pane even without colour. A completed neighbour keeps its
 	   green header, not a second, heavier selection frame. */
@@ -318,7 +315,7 @@
 		left: 0;
 		width: 4px;
 		height: 20px;
-		background: var(--info);
+		background: var(--text);
 		border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
 	}
 	.pane.finished .bar {
@@ -473,8 +470,8 @@
 	.bar:focus-visible {
 		outline-offset: -2px;
 	}
-	.x:active {
-		background: var(--bg-active);
+	.x:enabled:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 	}
 	@media (hover: hover) {
 		.x:hover {
@@ -500,9 +497,6 @@
 		border-radius: var(--radius-sm);
 		background: var(--bg-elev);
 		border: 1px solid var(--border);
-	}
-	.corner .x {
-		color: var(--info);
 	}
 	.corner .cwd {
 		max-width: 240px;
@@ -532,6 +526,9 @@
 	/* A touch keyboard took the bottom half: the composer rests on it like in a chat and the greeting centres in what is left above, instead of the whole block sliding up. */
 	.pane.centered.kb > .body { justify-content: center; }
 	.pane.centered.kb::after { content: none; }
+	@media (max-height: 480px) {
+		.pane.centered:has(> :global(.has-attachments)) > .body { flex: 1 0 32px; }
+	}
 	@media (pointer: coarse) {
 		.bar { height: 45px; /* 44px targets + hairline */ }
 		.x { width: 36px; height: 36px; }

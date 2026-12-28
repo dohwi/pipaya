@@ -133,7 +133,7 @@
 <svelte:window onkeydowncapture={onKeyDown} />
 
 <!-- Large on a desktop (most of the window, up to a comfortable reading width); the usual 85% sheet on a phone -->
-<Modal {onclose} closeShortcut={isReadonly ? undefined : "closeSession"} onshortcutclose={() => void closeChat()} label={sessionTitle(s?.title)} title={sessionTitle(s?.title)} {sub} subMono width="min(var(--modal-w-3xl), calc(var(--vw) * 0.8))" height="calc(var(--dvh) * 0.86)" maxHeight="1000px" divider quick>
+<Modal {onclose} safeArea={isReadonly} closeShortcut={isReadonly ? undefined : "closeSession"} onshortcutclose={() => void closeChat()} label={sessionTitle(s?.title)} title={sessionTitle(s?.title)} {sub} subMono width="min(var(--modal-w-3xl), calc(var(--vw) * 0.8))" height="calc(var(--dvh) * 0.86)" maxHeight="1000px" divider quick>
 	{#snippet headerLead()}
 		<span class="lead-row">
 			{#if history.length || onstepback}
@@ -243,7 +243,7 @@
 		height: 32px;
 		padding: 0 12px;
 		border-radius: var(--radius-sm);
-		color: var(--info);
+		color: var(--text);
 		font-size: var(--fs-xs);
 		font-weight: 600;
 		line-height: 16px;
@@ -253,7 +253,7 @@
 	}
 	@media (hover: hover) {
 		.open:hover {
-			background: var(--info-soft);
+			background: var(--bg-hover);
 		}
 	}
 	@media (max-width: 480px) {

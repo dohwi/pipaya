@@ -215,17 +215,17 @@
 		color: var(--danger);
 	}
 	/* pressing the row tints the whole line (test and switch included); the global .wide tint (a square inside the row padding) is switched off */
-	.mitem:has(.mopen:active:not(:disabled)) {
-		background: var(--bg-active);
+	.mitem:has(.mopen:is(:active, :global([data-touch-press])):not(:disabled):not([aria-disabled="true"])) {
+		background: var(--bg-press);
 	}
-	.mitem .mopen:active:not(:disabled) {
-		background-color: transparent;
+	.mopen {
+		--row-press: transparent;
 	}
 	.mitem:last-child {
 		border-bottom: 0;
 	}
 	@media (hover: hover) {
-		.mitem:hover {
+		.mitem:hover:where(:has(.mopen:not(:disabled):not([aria-disabled="true"]))) {
 			background: var(--bg-hover);
 		}
 	}

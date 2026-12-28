@@ -123,10 +123,6 @@
 			width: 100%;
 			height: max(100%, 36px);
 		}
-		.add:active {
-			background: var(--bg-active);
-			color: var(--text);
-		}
 	}
 	.add.on {
 		background: var(--bg-hover);
@@ -137,5 +133,9 @@
 			background: var(--bg-hover);
 			color: var(--text);
 		}
+	}
+	.add:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
+		color: var(--text);
 	}
 </style>

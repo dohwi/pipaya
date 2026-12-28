@@ -244,12 +244,12 @@
 	}
 	/* a risky choice (tone) turns its card red/amber when selected, so the danger is visible at a glance */
 	.cards > button.on[data-tone="danger"],
-	.cards > button.on[data-tone="danger"]:active:not(:disabled) {
+	.cards > button.on[data-tone="danger"]:is(:active, :global([data-touch-press])):not(:disabled) {
 		color: var(--danger);
 		background: var(--danger-soft);
 	}
 	.cards > button.on[data-tone="warn"],
-	.cards > button.on[data-tone="warn"]:active:not(:disabled) {
+	.cards > button.on[data-tone="warn"]:is(:active, :global([data-touch-press])):not(:disabled) {
 		color: var(--warn);
 		background: var(--warn-soft);
 	}

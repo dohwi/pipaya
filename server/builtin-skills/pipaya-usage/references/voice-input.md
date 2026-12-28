@@ -29,9 +29,9 @@ as a passing problem and does not turn the microphone off.
 
 ## When the microphone shows
 
-Three states:
+On desktop and mobile, the microphone stays visible in the message box. Only **Ready** enables recording:
 
-- **Off** — the switch is off: no microphone in the message box.
+- **Off** — the switch is off: the microphone is disabled.
 - **Needs setup / error** — on, but no address or key, the last connection test failed, or the browser cannot record
   (an insecure page, no `MediaRecorder`). Settings > Voice input says what is missing. Realtime servers can be keyless.
 - **Ready** — on, configured and the last **Check connection** did not fail. A null result means untested, not failed. `server_settings` → `voice` reports active-mode credential presence (`missing`, `configured`, `legacy` awaiting first-use pinning, `unusable`) without testing the key.

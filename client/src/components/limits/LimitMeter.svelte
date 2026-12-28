@@ -108,15 +108,11 @@
 	}
 	@media (hover: hover) {
 		.meter:hover {
-			background: color-mix(in srgb, var(--text) 8%, transparent);
+			background: var(--bg-hover);
 		}
 	}
 	.meter[aria-expanded="true"] {
-		background: var(--info-soft);
-	}
-	.meter[aria-expanded="true"]:not(:focus-visible) {
-		outline: 1px solid var(--info);
-		outline-offset: -1px;
+		background: var(--bg-hover);
 	}
 	.glyph {
 		display: block;

@@ -159,6 +159,21 @@ describe("composerPopup", () => {
 		}
 	});
 
+	test("a popup below the toolbar clears the home indicator at UI zoom", () => {
+		win.document.body.style.overflowY = "visible";
+		win.document.documentElement.style.overflowY = "visible";
+		Object.defineProperty(win, "visualViewport", { value: null, configurable: true });
+		box.style.setProperty("--sab", "34px");
+		box.getBoundingClientRect = () => rect(60, 120, 0, 375);
+		box.querySelector<HTMLElement>('[data-part="composer.bar"]')!.getBoundingClientRect = () => rect(140, 40);
+		const action = composerPopup(menu, { anchor: "bar", want: 150 });
+		try {
+			expect(menu.style.getPropertyValue("--popup-room")).toBe("446px"); // (800 - 180) / 1.25 - 34 - 16
+		} finally {
+			action.destroy();
+		}
+	});
+
 	test("a UI zoom keeps the same place, since the offsets stay in the box's layout px", () => {
 		// 1.5× zoom: the box measures 450 CSS px for its 300 layout px, and the toolbar sits 1.5× as far down.
 		box.getBoundingClientRect = () => rect(300, 300, 0, 450);

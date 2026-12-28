@@ -46,7 +46,7 @@ Display → Chat appearance / Footer and Input → Open chat / Terminal start co
 
 `cycleThinking` (`Shift+Tab` in the composer) cycles supported reasoning levels, wrapping to the lowest. `cycleSpeed` (`Mod+Shift+Slash`) cycles response speeds in picker order, including Auto. Faster tiers may cost extra.
 
-`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside the attach button) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
+`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside Attach, inside the Attach menu on narrow panes) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
 
 Use `{"action":"show"}` to find the exact action and check for fixed or conflicting bindings. If a change would unbind an unrelated action, do not silently take it; resolve the conflict first. Example after checking the device: `{"action":"set","device":"<id>","keybindings":{"newChat":"Mod+Shift+K"}}`. Check `applied` and `skipped`, then confirm with `show` on the same device. A timeout can still apply later; do not immediately overwrite a pending change. For manual editing use `[Shortcuts](pipaya://settings/keys)` (Settings → Shortcuts).
 

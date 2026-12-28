@@ -456,7 +456,7 @@
 		line-height: 20px;
 	}
 	@media (hover: hover) {
-		button.trigger:hover:not(:disabled) {
+		button.trigger:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) {
 			background: var(--bg-hover);
 		}
 	}
