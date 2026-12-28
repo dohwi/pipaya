@@ -44,6 +44,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "client/src"
 QUIET_UI = {
     "VoiceRecording.svelte", "VoiceInput.svelte", "StatusLine.svelte", "ToastStrip.svelte",
+    "Handle.svelte", "ReadonlyPane.svelte", "QuestionReply.svelte", "BtwPopover.svelte", "ExtensionRow.svelte",
     "SlotWaitNotice.svelte", "RunningUnder.svelte", "AcpPlan.svelte",
 }
 SPACE = re.compile(r"(?<![-\w])(margin|padding|gap|row-gap|column-gap|inset|top|right|bottom|left)(-(?:top|right|bottom|left|inline|block)(?:-start|-end)?)?\s*:\s*([^;{}]+);")

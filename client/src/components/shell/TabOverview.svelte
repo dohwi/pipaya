@@ -563,7 +563,7 @@
 		stroke-width: 2;
 	}
 	.state.working {
-		color: var(--info);
+		color: var(--text);
 	}
 	.state.asking {
 		color: var(--warn);

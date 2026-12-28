@@ -599,7 +599,7 @@
 	.row .nm.mono {
 		font-weight: 500;
 	}
-	/* a chat's `@name` in its badge's state colour, as the Handle shows it everywhere else */
+	/* Graph names keep the full activity colour, including blue while working. */
 	.row .nm.who.working {
 		color: var(--info);
 	}

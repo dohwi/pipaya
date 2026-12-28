@@ -68,7 +68,7 @@
 	.card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
 	.card.dim .ename { color: var(--text-dim); }
 	.line { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-	.controls { color: var(--info); margin-left: auto; display: flex; align-items: center; gap: 12px; }
+	.controls { color: var(--text-dim); margin-left: auto; display: flex; align-items: center; gap: 12px; }
 	.controls:not(:has(*)) { display: none; }
 	/* Leave room for the logo, a normal version pair and the chevron, or move the controls together below. */
 	.expand { flex: 1 0 min(100%, 216px); min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px; margin: -4px; /* 4px of room for the hover and focus ring, taken back: the name and the arrow sit on the card's 12px line */ border-radius: var(--radius-sm); text-align: left; color: var(--text); }

@@ -117,7 +117,6 @@
 	}
 	.roinfo :global(.ic) {
 		font-size: 16px;
-		color: var(--info);
 	}
 	.details {
 		display: flex;
@@ -126,7 +125,7 @@
 		min-width: 0;
 	}
 	strong {
-		color: var(--info);
+		color: var(--text);
 		font-weight: 600;
 	}
 	.source {
