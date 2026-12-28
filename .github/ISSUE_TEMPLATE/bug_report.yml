@@ -1,47 +1,49 @@
-name: Bug report
-description: Something does not work as expected
+name: Bug report / 버그 신고
+description: Report unexpected behavior / 예상과 다르게 동작하는 문제를 알려 주세요.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Search existing issues first. English and Korean are welcome.
-        [Report security problems privately](https://github.com/dohwi/pipaya/security/advisories/new). Remove credentials, pairing codes and personal data before posting.
+        [Search first / 기존 이슈 검색](https://github.com/dohwi/pipaya/issues?q=is%3Aissue) · [Private security report / 보안 문제 비공개 제보](https://github.com/dohwi/pipaya/security/advisories/new)
+
+        One topic per issue, in English or Korean. Remove tokens, keys, pairing codes, QR images and private data before posting.
+        한국어나 영어로 한 주제씩 적어 주세요. 공개 전에 토큰, 키, 페어링 코드, QR 이미지와 개인정보를 지워 주세요.
   - type: dropdown
     id: area
     attributes:
-      label: Where does it happen?
-      options: [Server, Desktop app (Windows/macOS), Android app, Web client, Not sure]
+      label: Where does it happen? / 발생 위치
+      options: [Server / 서버, Desktop / 데스크톱, Android, Web / 웹, Extension / 확장, Not sure / 잘 모르겠음]
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Version
-      description: Include the channel (stable, canary or source) and version or commit. For connection issues include both client and server.
+      label: Version / 버전
+      description: Include the channel (stable, canary or source) and version or commit. For connection issues include both client and server. / 채널과 버전 또는 커밋을 적어 주세요. 연결 문제라면 클라이언트와 서버 모두 적어 주세요.
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: OS / device and browser if applicable
+      label: OS / device and browser if applicable / 운영체제·기기 및 해당하는 경우 브라우저
     validations:
       required: true
   - type: textarea
     id: what
     attributes:
-      label: What happened, and what did you expect?
+      label: What happened, and what did you expect? / 실제 결과와 기대한 결과
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
-      description: Give the smallest example. If intermittent, describe the frequency and last known working version if available.
+      label: Steps to reproduce / 재현 절차
+      description: Give the smallest example. If intermittent, describe the frequency and last known working version if available. / 최소 재현 절차를 적고, 간헐적이면 빈도와 마지막으로 정상 동작한 버전을 아는 만큼 알려 주세요.
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Logs or screenshots
-      description: Remove tokens and API keys first.
+      label: Logs or screenshots / 로그 또는 스크린샷
+      description: Share only redacted excerpts, not full configs or databases. / 민감한 정보를 지운 뒤 필요한 부분만 첨부하세요. 설정 파일 전체나 DB는 올리지 마세요.

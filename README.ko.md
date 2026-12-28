@@ -13,4 +13,4 @@ Windows와 macOS 앱에는 서버가 포함되어 있습니다. Android나 웹�
 
 **서버를 인터넷에 직접 공개하지 마세요.** 서버 토큰은 관리자 권한을 부여하고, API 키는 암호화 없이 저장되며, 셸 명령은 샌드박스 없이 실행됩니다. [보안 안내 및 비공개 제보](SECURITY.md#한국어)
 
-[기여 안내](CONTRIBUTING.md#한국어) · [릴리스](https://github.com/dohwi/pipaya/releases/latest) · [MIT 라이선스](LICENSE)
+[이슈 등록](https://github.com/dohwi/pipaya/issues/new/choose) · [기여 안내](CONTRIBUTING.md#한국어) · [릴리스](https://github.com/dohwi/pipaya/releases/latest) · [MIT 라이선스](LICENSE)

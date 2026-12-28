@@ -13,4 +13,4 @@ The Windows and macOS apps include a server. For Android, a browser, or a shared
 
 **Keep your server private.** The server token grants admin access, API keys are stored unencrypted, and shell commands are not sandboxed. [Security and private reports](SECURITY.md)
 
-[Contribute](CONTRIBUTING.md) · [Releases](https://github.com/dohwi/pipaya/releases/latest) · [MIT license](LICENSE)
+[Open an issue](https://github.com/dohwi/pipaya/issues/new/choose) · [Contribute](CONTRIBUTING.md) · [Releases](https://github.com/dohwi/pipaya/releases/latest) · [MIT license](LICENSE)
