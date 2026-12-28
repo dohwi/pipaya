@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { applyDirDrop, moveProjectBlock, includeClosedMembers } from "../src/lib/dir-drop";
-import { SidebarState } from "../src/lib/sidebar.svelte";
+import { loadRunes } from "./compile-runes";
 import { indexProjectLabels } from "../src/lib/sidebar-labels";
 import type { DirBlock } from "../src/lib/nav";
 import { projectHomeDir, sidebarTree, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
@@ -144,6 +144,8 @@ test("automatic headers use the parent leaf and never add it to membership or sa
 	expect(joined?.overrides?.projects[0]?.dirs).toEqual(paths);
 });
 
+const { SidebarState } = await loadRunes<typeof import("../src/lib/sidebar.svelte")>("sidebar.svelte");
+
 for (const git of [false, true]) {
 	for (const place of ["before", "after"] as const) {
 		test(`reopening a closed ${git ? "checkout" : "sibling"} after moving ${place} another header retains the new order`, () => {
@@ -157,10 +159,11 @@ for (const git of [false, true]) {
 			const order = moveProjectBlock(tree(visible), visible, source, { id: `project:${target}`, place }, [])!;
 			const placed = includeClosedMembers(order, source, `project:${target}`, saved, repos, over);
 			expect(placed).toEqual(["/w/x", "/s/a", "/s/c"]);
-			const state = Object.assign(Object.create(SidebarState.prototype), { dirOrder: { test: saved }, onEdit: () => {} });
+			const state = new SidebarState();
+			state.dirOrder = { test: saved };
 			state.setDirOrder("test", placed);
 			expect(state.dirOrder.test).toEqual([...placed, "/s/separate", "/s/manual"]);
-			expect(shape(tree(state.dirOrder.test))[0]).toBe("P:/w[/w/x]");
+			expect(shape(tree(state.dirOrder.test!))[0]).toBe("P:/w[/w/x]");
 		});
 	}
 }
