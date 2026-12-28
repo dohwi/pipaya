@@ -264,7 +264,7 @@
 	{@render ownTop()}
 
 	{#if surface}
-		<section class="block set-group">
+		<section class="block set-group status-page">
 			<h3 class="section-label">{t("현재 상태")}</h3>
 			<ExtensionSurface panel={surface} />
 		</section>
@@ -302,6 +302,16 @@
 </ExtensionPage>
 
 <style>
+	/* Match the settings strip below, including horizontal scrolling for long translations. */
+	.status-page :global(.tablist [role="tablist"] > [role="tab"]) { flex: 1 0 0; min-width: max-content; padding-inline: 8px; }
+	/* Keep persistent warnings visible without tinting the entire status page. */
+	.status-page :global(.alert.tone-warning) {
+		background: var(--bg-active);
+		color: var(--text);
+		border-inline-start: 2px solid var(--warn);
+	}
+	.status-page :global(.list li.tone-warning:has(> .badge)) { background: transparent; }
+	.status-page :global(.list li.tone-warning:has(> .badge) .muted) { color: var(--text-dim); }
 	.hint { overflow-wrap: anywhere; }
 	p { margin: 0; }
 	.description { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); }
