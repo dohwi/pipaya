@@ -102,6 +102,7 @@ export function offlineTab(s: { tab: string; parked: string | null; online: bool
 export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: DeviceSettingGate; label: string; words: string }[] = [
 	{ tab: "backup", sub: "transfer", label: msg("기기 설정 이전"), words: "transfer export import clipboard canary device migration 내보내기 가져오기 클립보드 카나리 기기 이전" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("언어"), words: "language 한국어 english" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", label: msg("강조 색상"), words: "accent color colour primary blue teal green violet rose monochrome 색깔 블루 틸 그린 바이올렛 로즈 모노크롬" }, // i18n-ok: search words
 	{ tab: "general", sub: "display", label: msg("테마"), words: "theme dark light 다크 라이트 어둡게 밝게" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("화면 배율"), words: "zoom scale size 배율 확대 축소 크기" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("작업 내역 펼쳐 두기"), words: "tool calls work expand collapse verbose ctrl+o 도구 호출 작업 내역 펼치기 접기 자세히" }, // i18n-ok: search words in either language

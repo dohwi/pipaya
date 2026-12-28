@@ -534,6 +534,13 @@ export const en: Record<string, string> = {
 
 	/* ---- extensions ---- */
 	"테마": "Theme",
+	"강조 색상": "Accent color",
+	"블루": "Blue",
+	"틸": "Teal",
+	"그린": "Green",
+	"바이올렛": "Violet",
+	"로즈": "Rose",
+	"모노크롬": "Monochrome",
 	"템플릿 명령": "Template commands",
 	"언어팩": "Language packs",
 	"언어팩: 이 확장이 담은 번역을 설정의 언어 목록에 추가하고, 서버에 올려 다른 기기에서도 쓸 수 있게 합니다.": "Language packs: adds the translations this extension carries to the language list in Settings, and uploads them to the server so your other devices can use them.",

@@ -15,7 +15,10 @@ type Spec =
 
 export const FOOTER_ITEM_IDS = ["context", "cost", "cache", "speed", "elapsed", "agents", "skills", "mcp", "roles", "templates", "commands"] as const;
 
+export const ACCENT_COLORS = ["blue", "teal", "green", "violet", "rose", "mono"] as const;
+
 export const DEVICE_PREF_SPECS = {
+	accentColor: { kind: "enum", values: ACCENT_COLORS },
 	theme: { kind: "enum", values: ["system", "dark", "light"] },
 	language: { kind: "lang" },
 	sound: { kind: "bool" },

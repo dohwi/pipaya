@@ -6,13 +6,12 @@ import { Window } from "happy-dom";
 import { isExtensionForbiddenClientPath } from "../src/lib/api";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { applyDevicePrefChange, buildReport, type PrefsLike } from "../src/lib/device-prefs";
+import { applyDevicePrefChange, buildReport } from "../src/lib/device-prefs";
 import { getLangPref, setLangPref } from "../src/lib/i18n";
 import type { LaunchDefault } from "../src/lib/session-launch";
-import { COMBO, DEVICE_PREF_KEYS, devicePrefChangeProblem } from "@shared/device-prefs";
+import { ACCENT_COLORS, COMBO, DEVICE_PREF_KEYS, FOOTER_ITEM_IDS, devicePrefChangeProblem } from "@shared/device-prefs";
 import { ACTIONS, DEFAULT_BINDINGS } from "../src/lib/keys";
 import { FOOTER_ITEMS } from "../src/lib/footer-prefs";
-import { FOOTER_ITEM_IDS } from "@shared/device-prefs";
 import { MAX_SCALE, MIN_SCALE } from "../src/lib/ui-scale";
 import { TERMINAL_LIMITS } from "../src/lib/terminal-prefs";
 
@@ -48,7 +47,7 @@ async function loadRunes(name: string) {
 
 let dir = "";
 let saved: Record<string, unknown> = {};
-let Preferences: new () => PrefsLike & { reload(): void; theme: string; soundOn: boolean; soundVolume: number; uiScale: number; limitAlert: number; sendKey: string };
+let Preferences: typeof import("../src/lib/prefs.svelte").Preferences;
 beforeAll(async () => {
 	// Other test files may leave a bare stand-in behind: these globals are set for this file and put back after it.
 	const win = new Window();
@@ -90,6 +89,7 @@ describe("the shared list matches the app", () => {
 	test("the report carries every key the server knows, and every action", () => {
 		const r = buildReport(host(), "s1");
 		expect(Object.keys(r.values).sort()).toEqual([...DEVICE_PREF_KEYS].sort());
+		expect(r.values.accentColor).toBe("blue");
 		expect(r.keybindings.map((k) => k.id)).toEqual(ACTIONS.map((a) => a.id));
 		expect(r.keybindings.find((k) => k.id === "stop")?.fixed).toBe(true);
 		expect(r.keybindings.find((k) => k.id === "newChat")?.label).toBe("New chat");
@@ -158,6 +158,97 @@ describe("applying a change", () => {
 		expect(r.skipped.map((s) => s.key).sort()).toEqual(["colour", "theme"]);
 		expect(applyDevicePrefChange(h, "s1", { values: { language: "ja" } }).skipped[0]?.reason).toContain("no language");
 		setLangPref("system");
+	});
+});
+
+describe("accent colour", () => {
+	beforeEach(() => mem.clear());
+	// The root element is what the CSS reads (data-accent-color); it belongs to the page, not to storage.
+	const accentAttr = () => (g.document as Window["document"]).documentElement.dataset.accentColor;
+
+	test("every colour the app offers is accepted, and nothing else is", () => {
+		expect(ACCENT_COLORS).toContain("blue");
+		for (const c of ACCENT_COLORS) expect(devicePrefChangeProblem({ values: { accentColor: c } })).toBeNull();
+		for (const bad of ["rainbow", "Blue", "", 1, null, {}, ["teal"]]) {
+			expect(devicePrefChangeProblem({ values: { accentColor: bad } })).not.toBeNull();
+		}
+	});
+
+	test("a change recolours at once, stores JSON and survives a reload", () => {
+		const h = host();
+		const r = applyDevicePrefChange(h, "s1", { values: { accentColor: "teal" } });
+		expect(r.applied).toEqual(["accentColor"]);
+		expect(r.skipped).toEqual([]);
+		expect(h.prefs.accentColor).toBe("teal");
+		expect(accentAttr()).toBe("teal");
+		expect(JSON.parse(mem.get("pipaya.accentColor")!)).toBe("teal");
+		expect(new Preferences().accentColor).toBe("teal");
+		h.prefs.reload();
+		expect(h.prefs.accentColor).toBe("teal");
+		expect(accentAttr()).toBe("teal");
+	});
+
+	test("a colour this version does not know is skipped and the current one kept", () => {
+		const h = host();
+		h.prefs.setAccentColor("rose");
+		const r = applyDevicePrefChange(h, "s1", { values: { accentColor: "rainbow" } });
+		expect(r.applied).toEqual([]);
+		expect(r.skipped.map((s) => s.key)).toEqual(["accentColor"]);
+		expect(r.skipped[0]?.reason).toContain("accentColor");
+		expect(h.prefs.accentColor).toBe("rose");
+		expect(accentAttr()).toBe("rose");
+	});
+
+	test("old, malformed or missing stored values are blue", () => {
+		for (const raw of ['"#ff0000"', '"dark"', '{"name":"teal"}', '"TEAL"', "null", "true", "{"]) {
+			mem.set("pipaya.accentColor", raw);
+			expect(new Preferences().accentColor).toBe("blue");
+		}
+		mem.delete("pipaya.accentColor");
+		const p = new Preferences();
+		expect(p.accentColor).toBe("blue");
+		p.init();
+		expect(accentAttr()).toBe("blue");
+	});
+
+	test("the setter repaints even when storage refuses the write", () => {
+		const p = new Preferences();
+		const real = g.localStorage;
+		try {
+			g.localStorage = { getItem: () => null, setItem: () => { throw new Error("quota"); }, removeItem() {}, clear() {}, key: () => null, length: 0 };
+			p.setAccentColor("green");
+			expect(p.accentColor).toBe("green");
+			expect(accentAttr()).toBe("green");
+		} finally { g.localStorage = real; }
+	});
+
+	test("a partial apply changes only what it names", () => {
+		const p = new Preferences();
+		p.setAccentColor("violet");
+		p.applyFull({ theme: "dark" });
+		expect(p.accentColor).toBe("violet");
+		expect(p.theme).toBe("dark");
+		p.applyFull({ accentColor: "blue" });
+		expect(p.accentColor).toBe("blue");
+		expect(p.theme).toBe("dark");
+		expect(JSON.parse(mem.get("pipaya.accentColor")!)).toBe("blue");
+	});
+
+	test("a backup carries the colour and restoring it puts it back", () => {
+		const p = new Preferences();
+		p.setAccentColor("green");
+		const full = p.captureFull();
+		expect(full.accentColor).toBe("green");
+		mem.delete("pipaya.accentColor");
+		const restored = new Preferences();
+		expect(restored.accentColor).toBe("blue");
+		restored.applyFull(full);
+		expect(restored.accentColor).toBe("green");
+		expect(accentAttr()).toBe("green");
+		expect(JSON.parse(mem.get("pipaya.accentColor")!)).toBe("green");
+		// A backup written before the accent colour existed has none: the current choice stays.
+		restored.applyFull({ theme: "light" });
+		expect(restored.accentColor).toBe("green");
 	});
 });
 

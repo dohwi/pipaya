@@ -1,7 +1,8 @@
 /**
- * Device preferences: theme, notification sound, keyboard shortcuts. Kept on this device only (localStorage + durable
- * mirror); a settings file or backup carries them through `capture` / `apply`.
+ * Device preferences: theme, accent colour, notification sound, keyboard shortcuts. Kept on this device only
+ * (localStorage + durable mirror); a settings file or backup carries them through `capture` / `apply`.
  */
+import { ACCENT_COLORS } from "@shared/device-prefs";
 import { MAX_VOLUME, play, preview, volumeGain, type Cue } from "./sound";
 import { ACTIONS, canonCombo, bindingsFrom, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
 import { extensions } from "./extensions/host.svelte";
@@ -48,6 +49,15 @@ function reserveSend(bindings: Record<ActionId,string>, mode: SendKeyMode) {
 }
 const readBindings = () => reserveSend(bindingsFrom(read<Record<string, unknown> | null>(K.keys, null)), parseSendKeyMode(read(K.sendKey, "enter")));
 
+export type AccentColor = (typeof ACCENT_COLORS)[number];
+
+/** A stored accent colour; anything else (no choice yet, an older app, a hand-edited backup, a broken write) is blue. */
+function parseAccentColor(raw: unknown): AccentColor {
+  return ACCENT_COLORS.find((color) => color === raw) ?? "blue";
+}
+
+const readAccentColor = () => parseAccentColor(read<unknown>(K.accentColor, "blue"));
+
 // Stored as a bare string because index.html reads it before the app boots.
 function readTheme(): ThemePref {
   try {
@@ -65,6 +75,7 @@ export interface PreferenceValues {
 }
 
 export interface FullPreferenceValues extends PreferenceValues {
+  accentColor?: AccentColor;
   uiScale?: number;
   expandWork?: boolean;
   holdToQueue?: boolean;
@@ -90,6 +101,8 @@ export interface FullPreferenceValues extends PreferenceValues {
 
 export class Preferences {
   theme = $state<ThemePref>(readTheme());
+  /** Accent colour of working sessions, links and highlights; `data-accent-color` on the root element asks the CSS for it. */
+  accentColor = $state<AccentColor>(readAccentColor());
   prefersDark = $state(typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
   soundOn = $state(read<boolean>(K.sound, true));
   soundVolume = $state(readVolume());
@@ -140,9 +153,10 @@ export class Preferences {
   /** The shortcut editor is capturing keys: global shortcuts stand down. */
   recordingKey = $state(false);
 
-  /** Apply the theme now and follow the OS when it is "system". */
+  /** Apply the theme and accent colour now, and follow the OS when the theme is "system". */
   init() {
     this.applyTheme();
+    this.applyAccentColor();
     this.applyReducedMotion();
     applyUiScale(this.uiScale);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
@@ -158,6 +172,7 @@ export class Preferences {
   /** Durable storage brought back what the WebView had lost: read everything again. */
   reload() {
     this.theme = readTheme();
+    this.accentColor = readAccentColor();
     this.bindings = readBindings();
     this.soundOn = read<boolean>(K.sound, true);
     this.soundVolume = readVolume();
@@ -185,6 +200,7 @@ export class Preferences {
     this.uiScale = clampScale(read<unknown>(K.uiScale, 100));
     applyUiScale(this.uiScale);
     this.applyTheme();
+    this.applyAccentColor();
     this.applyReducedMotion();
   }
 
@@ -220,6 +236,20 @@ export class Preferences {
     requestAnimationFrame(() => syncSystemBars());
     // The desktop window frame follows the choice made here (or the OS when it is "system"), not only the page inside it.
     syncWindowTheme(this.theme);
+  }
+
+  /* ---------- accent colour ---------- */
+
+  /** Recolour at once (the page needs no reload), then keep the choice for the next start. */
+  setAccentColor(color: AccentColor) {
+    this.accentColor = parseAccentColor(color);
+    this.applyAccentColor();
+    write(K.accentColor, this.accentColor);
+  }
+
+  private applyAccentColor() {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.accentColor = this.accentColor;
   }
 
   /* ---------- zoom ---------- */
@@ -494,6 +524,7 @@ export class Preferences {
       theme: this.theme,
       sound: this.soundOn,
       volume: this.soundVolume,
+      accentColor: this.accentColor,
       uiScale: this.uiScale,
       expandWork: this.expandWork,
       holdToQueue: this.holdToQueue,
@@ -520,6 +551,7 @@ export class Preferences {
 
   applyFull(p: FullPreferenceValues) {
     this.apply(p);
+    if (p.accentColor !== undefined) this.setAccentColor(p.accentColor);
     if (typeof p.uiScale === "number") this.setUiScale(p.uiScale);
     if (typeof p.expandWork === "boolean") this.setExpandWork(p.expandWork);
     if (typeof p.holdToQueue === "boolean") this.setHoldToQueue(p.holdToQueue);
