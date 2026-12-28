@@ -15,6 +15,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
             elevation tokens like var(--shadow) and hard focus spreads `0 0 0 3px` pass)
   shadow    box-shadow: var(--shadow | --shadow-soft | --shadow-sm | --shadow-up) or a literal elevation: hybrid zero-shadow, the only
             elevation is var(--shadow-overlay) on a light non-modal overlay (a hairline `inset 0 0 0 1px` ring is not elevation)
+  quiet-ui  neutral voice controls and footer menu trigger
   info-ring a blue information outline used as selection or focus instead of a neutral control state
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
@@ -189,6 +190,8 @@ def main():
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
                 if re.search(r"\boutline(?:-color)?\s*:[^;{}]*var\(--info\)", line) and not re.search(r"\boutline\s*:[^;{}]*\bdashed\b[^;{}]*var\(--info\)", line):
                     hits.append((where, "info-ring", "Use a neutral control outline; reserve blue for drop targets"))
+                if f.name in {"VoiceRecording.svelte", "VoiceInput.svelte", "StatusLine.svelte"} and re.search(r"var\(--info(?:-soft)?\)", line):
+                    hits.append((where, "quiet-ui", "Keep routine voice and status line controls neutral"))
                 for m in VAR_USE.finditer(line):
                     if m.group(1) not in defined_tokens:
                         (allowed if commented(lines, i) else hits).append((where, "token", f"undefined var({m.group(1)})"))
