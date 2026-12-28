@@ -2895,7 +2895,8 @@ export class SessionManager {
 			const { pipayaLimit: mark, [KEYS_FREE_AT]: freeAt } = last as { pipayaLimit?: AcpLimitMark; [KEYS_FREE_AT]?: number };
 			if (Math.max(mark?.resetsAt ?? 0, freeAt ?? 0) > Date.now()) return [];
 			const limit = mark || classifyAcpFailure({ message: last.errorMessage }).kind === "limit";
-			if (!limit && classifyUpstreamError(last) !== "transient") return [];
+			const interrupted = last.errorMessage === SHUTDOWN_RUN_ERROR || last.errorMessage === RESTART_RUN_ERROR;
+			if (!limit && !interrupted && classifyUpstreamError(last) !== "transient") return [];
 			return [{ id, revision: this.store.historyRevision(id), reason: limit ? "limit" as const : "transient" as const }];
 		});
 	}
