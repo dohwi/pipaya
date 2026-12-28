@@ -936,17 +936,23 @@
 		</button>
 		<div class="navrow" class:compact={navWidth > 0 && navWidth < navNeed} bind:clientWidth={navWidth}>
 			<button class="navbtn part wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} data-tip={graphTip} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
-				<span class="sico"><Icon name="fork" /></span><span class="nname" bind:offsetWidth={graphWidth}>{tc("nav", "그래프")}</span>
+				<span class="part-content">
+					<span class="sico"><Icon name="fork" /></span><span class="nname" bind:offsetWidth={graphWidth}>{tc("nav", "그래프")}</span>
+				</span>
 			</button>
 			{#if schedulesShown}
 				<button class="navbtn part wide" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} data-tip={schedulesTip} aria-label={schedulesLabel}>
-					<span class="sico"><Icon name="clock" /></span><span class="nname" bind:offsetWidth={scheduleWidth}>{tc("nav", "예약")}</span>
-					{#if scheduled.count}<span class="navcount" bind:offsetWidth={countWidth}>{scheduled.count > 99 ? "99+" : scheduled.count}</span>{/if}
+					<span class="part-content">
+						<span class="sico"><Icon name="clock" /></span><span class="nname" bind:offsetWidth={scheduleWidth}>{tc("nav", "예약")}</span>
+						{#if scheduled.count}<span class="navcount" bind:offsetWidth={countWidth}>{scheduled.count > 99 ? "99+" : scheduled.count}</span>{/if}
+					</span>
 				</button>
 			{/if}
 			<!-- the phone drawer steps aside for the sheet (like the graph view does): it was left open behind it, two layers deep -->
 			<button class="settings navbtn part wide" aria-label={settingsAlert ? `${t("설정")} · ${settingsAlert}` : t("설정")} data-tip={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
-				<span class="sico"><Icon name="settings" />{#if settingsAlert}<Pin tone={alertTone} size="sm" />{/if}</span><span class="nname" bind:offsetWidth={settingsWidth}>{t("설정")}</span>
+				<span class="part-content">
+					<span class="sico"><Icon name="settings" />{#if settingsAlert}<Pin tone={alertTone} size="sm" />{/if}</span><span class="nname" bind:offsetWidth={settingsWidth}>{t("설정")}</span>
+				</span>
 			</button>
 		</div>
 	</div>
@@ -1306,7 +1312,29 @@
 	}
 	.navrow.compact { position: relative; overflow: clip; }
 	.compact .nname { position: absolute; visibility: hidden; }
-	.navbtn.part > .sico {
+	.part-content {
+		isolation: isolate;
+		display: inline-flex;
+		align-items: center;
+		gap: inherit;
+		position: relative;
+	}
+	/* The highlight hugs the content without moving the dividers or shrinking the hit box. */
+	@media (hover: hover) and (pointer: fine) {
+		.navbtn.part:global([data-hovered]):not(.on, :active, [data-touch-press]) {
+			background: transparent;
+		}
+		.navbtn.part:global([data-hovered]):not(.on, :active, [data-touch-press]) .part-content::before {
+			z-index: -1;
+			content: "";
+			position: absolute;
+			inset: -4px;
+			border-radius: var(--radius-sm);
+			background: var(--bg-hover);
+			pointer-events: none;
+		}
+	}
+	.part-content > .sico {
 		flex: none;
 	}
 	.navbtn {
