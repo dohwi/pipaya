@@ -1,4 +1,4 @@
-# pipaya · 코딩 에이전트를 한 팀으로.
+# pipaya · 에이전트가 아니라, 에이전트를 다루는 당신을 위해
 
 [English](README.md) · [설치](https://pipaya.app/ko/w/installation) · [빠른 시작](https://pipaya.app/ko/w/quick-start) · [문서](https://pipaya.app/ko/w/overview) · [Discord](https://discord.gg/rn3uEghsjh)
 

@@ -1,4 +1,4 @@
-# pipaya · Coding agents. One team.
+# pipaya · Built for you, not your agents.
 
 [한국어](README.ko.md) · [Install](https://pipaya.app/en/w/installation) · [Quick start](https://pipaya.app/en/w/quick-start) · [Docs](https://pipaya.app/en/w/overview) · [Discord](https://discord.gg/rn3uEghsjh)
 
