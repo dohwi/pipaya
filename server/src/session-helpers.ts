@@ -94,7 +94,7 @@ export type Waiting = { mode: "steer" | "follow_up"; text: string; deferred?: bo
 /** What waits for a live run, in delivery order: steers, follow-ups, then what the server holds (see Deferred). */
 export function queuedIn(live: Live): Waiting[] {
 	const out: Waiting[] = [];
-	for (const mode of ["steer", "follow_up"] as const) for (const m of agentQueue(live, mode) ?? []) out.push({ mode, text: queuedText(m) });
+	for (const mode of ["steer", "follow_up"] as const) for (const m of agentQueue(live, mode) ?? []) out.push({ mode: live.acp?.isSteer(m) ? "steer" : mode, text: queuedText(m) });
 	for (const d of live.deferred ?? []) out.push({ mode: "follow_up", text: d.text, deferred: true });
 	return out;
 }

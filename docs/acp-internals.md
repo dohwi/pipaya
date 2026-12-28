@@ -8,7 +8,9 @@ A normal chat runs on pi's agent loop inside the server. A CLI chat runs on the 
 
 `AcpAgent` offers the part of pi's `Agent` interface that `SessionManager` uses and emits the same events. Storage, SSE and the apps therefore mostly do not care which kind of chat it is. In `sessions.ts`, `live.acp` is set only for CLI chats.
 
-The CLI owns its context, retries and model calls. pipaya's compaction, overflow recovery and fallback model do not apply to it.
+The CLI owns its context, automatic retries and model calls. Manual retry appends a continuation; native `/compact` invalidates cached guidance. Pipaya's own compaction, overflow recovery and fallback model do not apply. Steers and follow-ups share one array, but listings and mutations use their logical mode. Reclassification preserves message identity so pending deliveries and cancellation still match.
+
+Only consistent per-prompt usage counters on `session/prompt` count toward billing totals. `usage_update` is a context snapshot. A session budget stops queued prompts on missing usage; the next send checks the stored tail even after eviction. Never infer cost or remaining budget from context growth.
 
 ## Names
 

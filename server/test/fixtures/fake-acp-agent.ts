@@ -386,7 +386,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "show MCP names": text(serverNames.join(",")); break;
 				case "which mode": text(String(config.mode)); break;
 				case "publish CLI state": {
-					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }, ...["local", "prompt:local", "skill:review"].map(name => ({ name, description: "Local collision" }))] });
+					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }, ...["compact", "local", "prompt:local", "skill:review"].map(name => ({ name, description: "Local collision" }))] });
 					update("current_mode_update", { currentModeId: "review" });
 					update("plan", { entries: [{ content: "Check config", status: "in_progress", priority: "high" }] });
 					update("usage_update", { used: 0, size: 100 });
@@ -487,6 +487,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "pid": text(String(process.pid)); break;
 				case "which model": text(`${config.model}/${config.effort}`); break;
 				case "which speed": text(`${config.model}/${config.fast ? "fast" : "standard"}`); break;
+				case "metered": send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 7, outputTokens: 3, cachedReadTokens: 90, totalTokens: 100 } } }); continue;
 				case "usage": update("usage_update", { used: 31, size: 100 }); break;
 				case "too large": process.stdout.write("x".repeat(8 * 1024 * 1024 + 1)); continue;
 				default: text(input ?? "");

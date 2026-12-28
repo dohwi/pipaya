@@ -26,6 +26,15 @@ test("streams text deltas and emits ordered pi boundaries", async () => {
 	expect(deltas.filter(e => e.type === "text_delta").map(e => e.delta)).toEqual(["hel", "lo"]);
 	expect(last()).toMatchObject({ role: "assistant", provider: "acp-agy", model: "agy1", api: "acp", stopReason: "stop", content: [{ type: "text", text: "hello" }], usage: { input: 0, totalTokens: 0 } });
 });
+test("native compact restores guidance once without passing hint text as command arguments", async () => {
+	const { agent } = setup({ bridgeInstructions: () => "pipaya's peer" });
+	for (const input of ["bridge guidance", "bridge guidance", "/compact", "bridge guidance"]) {
+		await agent.prompt(input);
+	}
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).content[0])).toEqual(
+		["<pipaya-hint>pipaya's peer</pipaya-hint>", "no hint", "/compact", "<pipaya-hint>pipaya's peer</pipaya-hint>"].map(text => ({ type: "text", text })),
+	);
+});
 test("thinking blocks and session context usage", async () => {
 	const { agent, last } = setup(); await agent.prompt("think"); expect(last().content).toEqual([{ type: "thinking", thinking: "thinking" }]);
 	await agent.prompt("usage");
@@ -236,6 +245,122 @@ test("two steers behind one running tool both get their own answered turn", asyn
 	const answers = agent.state.messages.filter(m => m.role === "assistant").slice(-2).map(m => (m as AssistantMessage).content);
 	expect(answers[0]).toEqual([{ type: "text", text: "hello" }]);
 	expect(JSON.stringify(answers[1])).toContain("/");
+});
+test("promoting a queued follow-up makes it a steer that goes ahead of the follow-ups", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	const first = { role: "user" as const, content: "say hello", timestamp: 0 };
+	const later = { role: "user" as const, content: "which model", timestamp: 0 };
+	agent.followUp(first); agent.followUp(later);
+	expect(agent.changeQueueMode(later, "steer")).toBe(true);
+	expect(agent.isSteer(later)).toBe(true); expect(agent.isSteer(first)).toBe(false);
+	// the very same message, once, ahead of the follow-up it overtook
+	expect(agent.followUpQueue.messages).toEqual([later, first]);
+	await run;
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["slow tool then hang", "which model", "say hello"]);
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).stopReason)).not.toContain("aborted");
+});
+test("demoting a queued steer stops asking the turn to yield and puts it behind the follow-ups", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	const follow = { role: "user" as const, content: "say hello", timestamp: 0 };
+	const steer = { role: "user" as const, content: "which model", timestamp: 0 };
+	agent.followUp(follow); agent.steer(steer);
+	// demoted before the running tool ended: nothing asks this turn to yield anymore
+	expect(agent.changeQueueMode(steer, "follow_up")).toBe(true);
+	expect(agent.isSteer(steer)).toBe(false);
+	expect(agent.followUpQueue.messages).toEqual([follow, steer]);
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_end"); i++) await Bun.sleep(10);
+	await Bun.sleep(150);
+	expect(agent.state.isStreaming).toBe(true);
+	expect(agent.state.messages.filter(m => m.role === "user")).toHaveLength(1);
+	agent.abort(); await run;
+});
+test("demoting one of two steers keeps the turn yielding for the other", async () => {
+	const { agent, events } = setup(); const run = agent.prompt("slow tool then hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "tool_execution_start"); i++) await Bun.sleep(10);
+	const keep = { role: "user" as const, content: "say hello", timestamp: 0 };
+	const drop = { role: "user" as const, content: "which model", timestamp: 0 };
+	agent.steer(keep); agent.steer(drop);
+	expect(agent.changeQueueMode(drop, "follow_up")).toBe(true);
+	await run;
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["slow tool then hang", "say hello", "which model"]);
+});
+test("changing a queue mode rejects a missing or unchanged message and keeps the message itself", () => {
+	const { agent } = setup();
+	const queued = { role: "user" as const, content: "say hello", timestamp: 0 };
+	const missing = { role: "user" as const, content: "gone", timestamp: 0 };
+	agent.followUp(queued);
+	expect(agent.changeQueueMode(missing, "steer")).toBe(false);
+	expect(agent.changeQueueMode(queued, "follow_up")).toBe(false);
+	expect(agent.followUpQueue.messages).toEqual([queued]);
+	expect(agent.changeQueueMode(queued, "steer")).toBe(true);
+	expect(agent.changeQueueMode(queued, "steer")).toBe(false);
+	expect(agent.followUpQueue.messages).toEqual([queued]);
+	// a demoted steer can go back to being a steer
+	expect(agent.changeQueueMode(queued, "follow_up")).toBe(true);
+	expect(agent.changeQueueMode(queued, "steer")).toBe(true);
+	expect(agent.isSteer(queued)).toBe(true);
+	expect(agent.followUpQueue.messages).toEqual([queued]);
+});
+test("a Codex chat cannot promote a queued follow-up to a steer", () => {
+	const { agent } = setup({ kind: "codex" });
+	const msg = { role: "user" as const, content: "say hello", timestamp: 0 };
+	agent.followUp(msg);
+	expect(agent.changeQueueMode(msg, "steer")).toBe(false);
+	expect(agent.changeQueueMode(msg, "follow_up")).toBe(false);
+	expect(agent.isSteer(msg)).toBe(false);
+	expect(agent.followUpQueue.messages).toEqual([msg]);
+});
+test("a steer demoted before the run started no longer cuts the first turn short", async () => {
+	const { agent, events } = setup();
+	const msg = { role: "user" as const, content: "say hello", timestamp: 0 };
+	agent.steer(msg); // not running yet: it would be meant for the first turn
+	expect(agent.changeQueueMode(msg, "follow_up")).toBe(true);
+	const run = agent.prompt("hang");
+	for (let i = 0; i < 200 && !events.some(e => e.type === "message_update"); i++) await Bun.sleep(10);
+	await Bun.sleep(150);
+	expect(agent.state.isStreaming).toBe(true);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["hang"]);
+	agent.abort(); await run;
+});
+test("promoting a queued follow-up while the run is being set up makes its first turn yield at once", async () => {
+	const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+	const { agent } = setup({ beforeStart: () => { entered.resolve(); return ready.promise; } });
+	const msg = { role: "user" as const, content: "say hello", timestamp: 0 };
+	const run = agent.prompt("hang");
+	await entered.promise;
+	agent.followUp(msg);
+	expect(agent.changeQueueMode(msg, "steer")).toBe(true);
+	ready.resolve();
+	await run;
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["hang", "say hello"]);
+});
+test("a steer demoted while the run is being set up no longer makes its first turn yield", async () => {
+	const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+	const { agent, events } = setup({ beforeStart: () => { entered.resolve(); return ready.promise; } });
+	const msg = { role: "user" as const, content: "say hello", timestamp: 0 };
+	const run = agent.prompt("hang");
+	await entered.promise;
+	agent.steer(msg);
+	expect(agent.changeQueueMode(msg, "follow_up")).toBe(true);
+	ready.resolve();
+	for (let i = 0; i < 200 && !events.some(e => e.type === "message_update"); i++) await Bun.sleep(10);
+	await Bun.sleep(150);
+	expect(agent.state.isStreaming).toBe(true);
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["hang"]);
+	agent.abort(); await run;
+});
+test("a steer demoted and promoted again keeps its carried place behind the first turn", async () => {
+	const { agent } = setup();
+	const msg = { role: "user" as const, content: "which model", timestamp: 0 };
+	agent.steer(msg, true); // carried over from a spent account
+	expect(agent.changeQueueMode(msg, "follow_up")).toBe(true);
+	expect(agent.changeQueueMode(msg, "steer")).toBe(true);
+	await agent.prompt("say hello");
+	expect(agent.state.messages.filter(m => m.role === "user").map(m => m.content)).toEqual(["say hello", "which model"]);
+	expect(agent.state.messages.filter(m => m.role === "assistant").map(m => (m as AssistantMessage).stopReason)).not.toContain("aborted");
+	expect((agent.state.messages.find(m => m.role === "assistant") as AssistantMessage).content).toEqual([{ type: "text", text: "hello" }]);
 });
 test("a bridge tool's details reach the CLI's card of that call, and survive a later update", async () => {
 	const changed: unknown[] = [];

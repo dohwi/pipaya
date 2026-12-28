@@ -644,6 +644,10 @@ describe("agent CLI sessions", () => {
 			expect((await api("POST", path + "/acp/mode", { modeId: "normal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
 			expect((await api("POST", path + "/acp/mode", { modeId: "normal" })).json).toEqual({ ok: true });
 			expect((await api("GET", path + "/status")).json.acp.currentMode).toBe("normal");
+			const native = { text: "display only", command: { name: "compact", instructions: "keep notes" } };
+			expect((await api("POST", path + "/messages", native)).status).toBe(202);
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1)?.content).toEqual([{ type: "text", text: "/compact keep notes" }]);
 			const text = "/cli-echo  /skill:review\nsecond line";
 			expect((await api("POST", path + "/messages", { text })).status).toBe(202);
 			await untilIdle(id);
@@ -923,10 +927,28 @@ describe("agent CLI sessions", () => {
 		}
 	});
 
+	test("CLI session budget counts only uncached tokens and stops on missing usage", async () => {
+		for (const prompt of ["metered", "usage"]) {
+			const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+			const path = `/sessions/${id}`;
+			try {
+				expect((await api("PATCH", path, { tokenBudget: 20 })).status).toBe(200);
+				for (let i = 0; i < (prompt === "metered" ? 2 : 1); i++) {
+					expect((await api("POST", path + "/messages", { text: prompt })).status).toBe(202);
+					await untilIdle(id);
+				}
+				expect((await api("GET", path)).json.usage.totalTokens).toBe(prompt === "metered" ? 200 : 0);
+				expect((await api("POST", path + "/messages", { text: "blocked" })).status).toBe(409);
+				expect((await api("PATCH", path, { tokenBudget: null })).status).toBe(200);
+				expect((await api("POST", path + "/messages", { text: "say hello" })).status).toBe(202);
+				await untilIdle(id);
+			} finally { await api("DELETE", path); }
+		}
+	});
+
 	test("context-only ACP usage never adds to billing or permits another unmetered budgeted turn", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
-			expect((await api("PATCH", `/sessions/${id}`, { tokenBudget: 1000 })).status).toBe(400);
 			expect((await api("PUT", `/sessions/${id}/goal`, { objective: "test", tokenBudget: 1000 })).status).toBe(200);
 			expect((await api("POST", `/sessions/${id}/messages`, { text: "usage" })).status).toBe(202);
 			await untilIdle(id);
@@ -1894,14 +1916,24 @@ describe("agent CLI sessions", () => {
 		expect((await api("POST", `/sessions/${id}/btw`, { question: "what?" })).status).toBe(400);
 	});
 
-	test("retry and rewind are refused (the CLI keeps its own history)", async () => {
+	test("CLI retry continues an interrupted reply without truncating history", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
 		await untilIdle(id);
-		expect((await api("POST", `/sessions/${id}/retry`)).status).toBe(400);
+		expect((await api("POST", `/sessions/${id}/retry`)).status).toBe(409);
 		const turn = (await api("GET", `/sessions/${id}/messages`)).json.messages[0].seq as number;
 		expect((await api("POST", `/sessions/${id}/rewind`, { turnSeq: turn, mode: "conversation" })).status).toBe(400);
 		expect((await transcript(id)).map((m) => m.role)).toEqual(["user", "assistant"]);
+		await api("POST", `/sessions/${id}/messages`, { text: "hang" });
+		for (let i = 0; i < 100 && (await transcript(id)).length < 3; i++) await Bun.sleep(20);
+		await api("POST", `/sessions/${id}/abort`);
+		await untilIdle(id);
+		const before = await transcript(id);
+		expect((await api("POST", `/sessions/${id}/retry`)).status).toBe(202);
+		await untilIdle(id);
+		const after = await transcript(id);
+		expect(after.slice(0, before.length)).toEqual(before);
+		expect(after[before.length].content[0].text).toContain("Continue the interrupted task");
 	});
 
 	test("a session that has talked keeps its profile: another one is a handoff, and the CLI goes on", async () => {

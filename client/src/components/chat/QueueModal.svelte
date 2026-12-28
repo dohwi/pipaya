@@ -154,7 +154,7 @@
 			e.preventDefault();
 			const item = items[index];
 			const other = items[index + (e.key === "ArrowUp" ? -1 : 1)];
-			if (!item || !other || item.mode !== other.mode || removing || e.repeat || app.session(app.queueDialog)?.runtime === "acp") return;
+			if (!item || !other || item.mode !== other.mode || removing || e.repeat) return;
 			if (canChange(item) && canChange(other)) void change({ swap: other.text }, item);
 			return;
 		}
@@ -209,7 +209,7 @@
 		</DialogBody>
 		<DialogFooter rule wrap>
 			{#snippet start()}
-				{#if editing === null && editable && available.length > 1 && app.session(app.queueDialog)?.runtime !== "acp"}
+				{#if editing === null && editable && available.length > 1}
 					<div class="actions reorder">
 						<IconButton icon="arrow-up" size="sm" label={t("위로")} tip disabled={removing || !canChange(available[pos - 1])} onclick={() => void change({ swap: available[pos - 1]!.text })} />
 						<IconButton icon="arrow-down" size="sm" label={t("아래로")} tip disabled={removing || !canChange(available[pos + 1])} onclick={() => void change({ swap: available[pos + 1]!.text })} />
@@ -226,7 +226,7 @@
 						<IconButton icon="pencil" size="sm" label={t("수정")} tip disabled={removing} onclick={() => (editing = shown!.text)} />
 					{/if}
 				</div>
-				{#if editable && app.session(app.queueDialog)?.runtime !== "acp" && !items.some(q => q.deferred)}
+				{#if editable && app.session(app.queueDialog)?.provider !== "acp-codex" && !items.some(q => q.deferred)}
 					<Button class="delivery" size="sm" title={shown.mode === "steer" ? t("작업 후 보내기") : undefined} disabled={removing} onclick={() => void change({ target: shown!.mode === "steer" ? "follow_up" : "steer" })}>{shown.mode === "steer" ? t("작업 후") : t("끼워 넣기")}</Button>
 				{/if}
 			{:else}

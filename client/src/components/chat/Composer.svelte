@@ -519,7 +519,7 @@
 	const slashScope = $derived(slashToken ? slashScopeOf({ atStart: slashToken.atStart, hasTrailing: slashToken.hasTrailing, attachments: attached.images.length, query: slashToken.query }) : null);
 	const commandNames = $derived(allCommands().flatMap((c) => [c.name, ...(c.aliases ?? [])]));
 	const commandList = $derived(slashQuery !== null && slashScope?.commands
-		? matchCommands(slashQuery).map((c) => acpChat && isUnavailableInAcpChat(c) ? { ...c, disabledReason: msg("CLI 채팅에서는 사용할 수 없습니다") } : c)
+		? matchCommands(slashQuery).map((c) => acpChat && isUnavailableInAcpChat(c, acp?.commands) ? { ...c, disabledReason: msg("CLI 채팅에서는 사용할 수 없습니다") } : c)
 		: []);
 	// Skills sit in the same menu after the commands, as `/skill:name`, tagged so they are not mistaken for commands.
 	let skillList = $state<{ name: string; description: string }[]>([]);
@@ -712,7 +712,7 @@
 			app.toast(t(disabled), "info", pane.id);
 			return;
 		}
-		if (acpChat && isUnavailableInAcpChat(cmd)) {
+		if (acpChat && isUnavailableInAcpChat(cmd, acp?.commands)) {
 			app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", pane.id);
 			return;
 		}
@@ -750,7 +750,7 @@
 
 	/** Menu pick: commands that take an argument are completed into the input; the rest run immediately. */
 	function pickSlash(cmd: SlashCommand) {
-		if (acpChat && isUnavailableInAcpChat(cmd)) return void runSlash(cmd, "");
+		if (acpChat && isUnavailableInAcpChat(cmd, acp?.commands)) return void runSlash(cmd, "");
 		if (cmd.argumentOptions || (cmd.args && !cmd.args.startsWith("["))) {
 			setText(`${commandText(cmd)} `);
 			return;

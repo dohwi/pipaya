@@ -360,7 +360,7 @@ const DEFINITIONS: SlashCommand[] = [
 		args: "[instructions]",
 		desc: msg("컨텍스트 압축 · 요약 호출 비용 발생"),
 		needsChat: true,
-		run: async (a) => { await app.compact(a, focusedId()); },
+		run: async (a) => { if (!await app.compact(a, focusedId())) return false as const; },
 	},
 	{ name: "retry", aliases: ["regenerate"], desc: msg("응답 재시도"), needsChat: true, run: () => void app.retry(focusedId()) },
 	{
@@ -469,11 +469,27 @@ const DEFINITIONS: SlashCommand[] = [
 		args: "<question>",
 		desc: msg("기록에 남지 않는 짧은 사이드 질문"),
 		needsChat: true,
-		run: (a) => {
+		run: async (a) => {
 			const id = focusedId();
 			const q = a.trim();
 			if (!q) return void app.toast(t("질문을 입력하세요. 예: /btw 이 함수는 어디서 호출돼?"), "error", id);
-			if (id) btw.ask(id, q);
+			if (!id) return;
+			if (!isAcpChat(app.session(id))) return btw.ask(id, q);
+			const api = app.api;
+			if (!api) return false as const;
+			const target = (await api.systemModelSettings()).settings.model;
+			if (api !== app.api || id !== focusedId()) return false as const;
+			if (!target) {
+				app.toast(t("CLI에서 /btw를 쓰려면 시스템 모델을 설정하세요."), "info", id);
+				return false as const;
+			}
+			const { provider, model } = target;
+			pickList(t("최근 대화 텍스트와 질문을 시스템 모델에 보낼까요?"), [
+				{ id: "no", title: t("취소") },
+				{ id: "yes", title: `${provider} / ${model}`, sub: t("별도 API 요금이 발생할 수 있습니다.") },
+			], choice => {
+				if (choice === "yes" && api === app.api && id === focusedId()) btw.ask(id, q, { provider, model });
+			});
 		},
 	},
 	{
@@ -493,8 +509,8 @@ const DEFINITIONS: SlashCommand[] = [
 
 // Stable default order: conversations → settings → execution → history → utilities.
 const DEFAULT_ORDER = ["new", "clear", "model", "resume", "fork", "tree", "rename", "close", "cd", "compact", "goal", "budget", "retry", "stop", "cancel", "copy", "btw", "delete"];
-const ACP_UNSUPPORTED = new Set(["compact", "retry", "btw", "budget"]);
-export const isUnavailableInAcpChat = (cmd: Pick<SlashCommand, "name">): boolean => ACP_UNSUPPORTED.has(cmd.name);
+export const isUnavailableInAcpChat = (cmd: Pick<SlashCommand, "name">, commands?: readonly { name: string }[]): boolean =>
+	cmd.name === "compact" && !commands?.some(c => c.name === "compact");
 
 // Keep disabled commands reserved (including aliases and ./clear); never pass them to the model as text.
 const MAIN_ONLY = new Set(["resume", "close", "clear", "delete", "cd"]);
@@ -519,7 +535,7 @@ export function runCommand(name: string, arg = ""): void | false | Promise<void 
 	const cmd = COMMANDS.find((c) => c.name === name);
 	if (!cmd) return;
 	if (cmd.needsChat && !focusedId()) return void app.toast(t("열려 있는 대화가 없습니다"), "error");
-	if (isUnavailableInAcpChat(cmd) && isAcpChat(app.session(focusedId()))) {
+	if (isAcpChat(app.session(focusedId())) && isUnavailableInAcpChat(cmd, app.chatOf(focusedId())?.acp?.commands)) {
 		return void app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", focusedId());
 	}
 	return cmd.run(arg);

@@ -48,7 +48,7 @@ export const IdParams = Type.Object({ id: Type.String() });
 
 const ToolOverrides = Type.Record(Type.String(), Type.Boolean(), { description: "Switchable tools pinned on or off for this session. Omitted names follow server defaults." });
 
-const SessionTokenBudget = Type.Optional(Nullable(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Native session cumulative non-cache token threshold; null disables it. Independent of goal budgets." })));
+const SessionTokenBudget = Type.Optional(Nullable(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Session cumulative non-cache token threshold; null disables it. Independent of goal budgets." })));
 
 const sessionFields = {
 	tokenBudget: SessionTokenBudget,
@@ -230,6 +230,7 @@ export const BTW_MAX_QUESTION_CHARS = 16_000;
 
 export const BtwBody = Type.Object(
 	{
+		system: Type.Optional(Type.Object({ provider: Type.String(), model: Type.String() }, { additionalProperties: false, description: "CLI only: explicitly accept this configured system model for a text-only snapshot" })),
 		question: Type.String({
 			minLength: 1,
 			maxLength: BTW_MAX_QUESTION_CHARS,
@@ -380,7 +381,7 @@ export const SendBody = Type.Object({
 	text: Type.String({ minLength: 1, maxLength: 1_000_000 }),
 	mode: Type.Optional(PromptMode),
 	expectedRunId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "For steer and follow_up, reject a different active run with 409 run_changed" })),
-	command: Type.Optional(Type.Object({ name: Type.Literal("compact"), instructions: Type.Optional(Type.String({ maxLength: 2000 })) }, { description: "Queue a command instead of a message (mode follow_up only): it runs when the run has ended, in order with the other follow-ups. `text` is what the queue shows" })),
+	command: Type.Optional(Type.Object({ name: Type.Literal("compact"), instructions: Type.Optional(Type.String({ maxLength: 2000 })) }, { description: "Queue a command with follow_up. CLI chats use the advertised native command and also accept prompt when idle." })),
 	images: Type.Optional(
 		Type.Array(
 			Type.Object({ type: Type.Literal("image"), data: Type.String({ description: "base64" }), mimeType: Type.String() }),

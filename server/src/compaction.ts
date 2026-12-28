@@ -328,6 +328,7 @@ export function anchoredContextTokens(messages: AgentMessage[], since?: number):
 		const u = m.usage;
 		// Older ACP histories stored this snapshot in usage.totalTokens instead.
 		const snapshot = m.api === "acp" ? m.acpContextTokens : m.mediaContextTokens;
+		if (m.api === "acp" && snapshot === undefined && (u.input || u.output || u.cacheRead || u.cacheWrite)) continue;
 		const used = snapshot ?? (u.totalTokens || (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0));
 		if (used <= 0 && snapshot !== 0) continue;
 		let trailing = 0;

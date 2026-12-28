@@ -49,7 +49,7 @@ class BtwStore {
 		}
 	}
 
-	ask(sessionId: string, question: string): void {
+	ask(sessionId: string, question: string, system?: { provider: string; model: string }): void {
 		const trimmed = question.trim();
 		if (!trimmed) return;
 		if (trimmed.length > BTW_MAX_QUESTION_CHARS) {
@@ -108,6 +108,7 @@ class BtwStore {
 					},
 				},
 				controller.signal,
+				system,
 			)
 			.then(() => {
 				const e = current();
