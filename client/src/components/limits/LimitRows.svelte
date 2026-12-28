@@ -210,7 +210,7 @@
 		height: 20px;
 	}
 	/* Keep the meter centred on the reset line, not between the reset and the spend. */
-	@container (260px <= width <= 360px) {
+	@container (width >= 260px) {
 		.wide .row-wrap:has(.reset + .amount) .row {
 			align-self: start;
 			min-height: 24px;

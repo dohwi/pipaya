@@ -2556,7 +2556,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(demo_sheet).to_have_class(re.compile(r"\boff\b"))
             expect(demo_sheet.get_by_text("소진", exact=True)).to_be_visible()
             expect(demo_sheet.locator(".sr-only")).to_have_text("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")
-            # Paired cards: both spend lines start directly under their reset, regardless of amount length.
+            # Center each icon on the two identity lines, independent of the number of readings.
+            assert limits_sheet.locator(".acct .who").evaluate_all("""rows => rows.length && rows.every(row => {
+                const mark = row.querySelector('.mark').getBoundingClientRect();
+                const name = row.querySelector('.identity').getBoundingClientRect();
+                const plan = row.querySelector('.meta').getBoundingClientRect();
+                return Math.abs((mark.top + mark.bottom - name.top - plan.bottom) / 2) <= 0.5;
+            })"""), "account icon not centered on the identity and plan"
+            # Both spend lines start directly under their reset, regardless of amount length.
             budget = limits_sheet.locator('[data-tile="mistral"] .sub')
             expect(budget.locator('.amount')).to_have_count(2)
             assert budget.evaluate_all('''rows => rows.every(row => {
