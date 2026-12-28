@@ -6,8 +6,29 @@ import type { AcpLoginState } from "../src/lib/types";
 const state = (id: string, profileId: string, status: AcpLoginState["status"] = "running"): AcpLoginState => ({
 	id, profileId, status, needsCode: status === "running", output: [],
 });
-const profile = (id: string, login?: string) => ({ id, setup: { login } });
+type Over = Partial<{ agent: string; enabled: boolean; installed: boolean; installing: boolean; pending: boolean; login: string; manual: boolean; installError: string }>;
+/** One account as the profile list shows it: exactly the fields the install sign-in may read. */
+const account = (id: string, over: Over = {}) => ({
+	id,
+	agent: over.agent ?? "claude",
+	enabled: over.enabled ?? true,
+	setup: {
+		installed: over.installed ?? true,
+		installing: over.installing ?? false,
+		pending: over.pending ?? false,
+		login: over.login,
+		manual: over.manual,
+		installError: over.installError,
+	},
+});
+/** An account the user just added, whose sign-in the server is still waiting for. */
+const pendingAccount = (id: string, over: Over = {}) => account(id, { pending: true, ...over });
+/** While the server fetches that account's CLI, there is nothing to sign in to yet. */
+const installing = (id: string) => pendingAccount(id, { installed: false, installing: true });
+const profile = (id: string, login?: string) => account(id, { login });
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
+/** Enough microtask turns for a decided sign-in to finish its API call and update the view. */
+const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
 function fixture() {
 	const views = new Map<string, LoginView>();
@@ -53,6 +74,7 @@ test("deduplicates start and answer; late polling cannot undo cancel; removing a
 		expect(f.starts).toEqual(["a"]);
 		await Promise.all([w.answer("a", " fake "), w.answer("a", "fake")]);
 		expect(f.answers).toEqual([["flow-a", "fake"]]);
+		expect(f.views.get("a")?.answered).toBe(true);
 		await Bun.sleep(15);
 		expect(f.reads[0]?.id).toBe("flow-a");
 		await w.cancel("a");
@@ -161,5 +183,99 @@ test("when an advertised challenge disappears, hide it before the terminal read 
 		f.reads[1]!.resolve(state("flow-a", "a", "done"));
 		await tick();
 		expect(f.done).toEqual(["flow-a"]);
+	} finally { w.close(); }
+});
+
+test("afterInstall starts nothing by itself; sync signs the account in only once its CLI is installed", async () => {
+	const f = fixture(), w = f.mount();
+	try {
+		w.afterInstall("a", "claude");
+		await settle();
+		expect(f.starts).toEqual([]);
+		w.sync([installing("a")]);
+		await settle();
+		expect(f.starts).toEqual([]); // the CLI is still installing
+		w.sync([pendingAccount("a")]);
+		await settle();
+		expect(f.starts).toEqual(["a"]); // installed: the requested sign-in starts
+		expect(f.views.get("a")?.state?.status).toBe("running");
+		w.sync([pendingAccount("a")]);
+		w.sync([pendingAccount("a")]);
+		await settle();
+		expect(f.starts).toEqual(["a"]); // repeated sync never starts it again
+	} finally { w.close(); }
+});
+
+test("listing pending accounts alone never starts a sign-in", async () => {
+	const f = fixture(), w = f.mount();
+	try {
+		const list = [pendingAccount("a"), pendingAccount("b", { agent: "opencode" }), installing("c")];
+		w.sync(list);
+		w.sync(list);
+		await settle();
+		expect(f.starts).toEqual([]);
+		expect(f.views.size).toBe(0);
+	} finally { w.close(); }
+});
+
+test("manual setup or a reported install failure starts no sign-in, and a later sync cannot revive it", async () => {
+	const f = fixture(), w = f.mount();
+	try {
+		w.afterInstall("a", "claude");
+		w.sync([pendingAccount("a", { manual: true })]);
+		await settle();
+		expect(f.starts).toEqual([]);
+		w.afterInstall("a", "claude");
+		w.sync([pendingAccount("a", { installed: false, installError: "npm failed" })]);
+		await settle();
+		expect(f.starts).toEqual([]);
+		w.sync([pendingAccount("a")]); // the request is gone, not merely postponed
+		await settle();
+		expect(f.starts).toEqual([]);
+	} finally { w.close(); }
+});
+
+test("nothing starts once the pending account is deleted, disabled, dropped from pending, or changes agent", async () => {
+	const stops = async (...steps: ReturnType<typeof pendingAccount>[][]) => {
+		const f = fixture(), w = f.mount();
+		try {
+			w.afterInstall("a", "claude");
+			for (const step of steps) { w.sync(step); await settle(); }
+		w.sync([pendingAccount("a")]);
+			expect(f.starts).toEqual([]);
+		} finally { w.close(); }
+	};
+	await stops([installing("a")], []);
+	await stops([installing("a")], [pendingAccount("a", { enabled: false })]);
+	await stops([installing("a")], [pendingAccount("a", { pending: false })]);
+	await stops([installing("a")], [pendingAccount("a", { agent: "opencode" })]);
+});
+
+test("closing the pane stops a requested sign-in from ever starting", async () => {
+	const f = fixture(), w = f.mount();
+	w.afterInstall("a", "claude");
+	w.sync([installing("a")]);
+	w.close();
+	w.sync([pendingAccount("a")]);
+	await settle();
+	expect(f.starts).toEqual([]);
+	expect(f.reads).toEqual([]);
+});
+
+test("an advertised sign-in beats the requested one and is resumed, never restarted", async () => {
+	const f = fixture(), w = f.mount();
+	try {
+		w.afterInstall("a", "claude");
+		w.sync([pendingAccount("a", { login: "flow-a" })]);
+		await settle();
+		expect(f.reads.map((r) => r.id)).toEqual(["flow-a"]); // resumed the server's challenge
+		expect(f.starts).toEqual([]);
+		f.reads[0]!.resolve(state("flow-a", "a", "done"));
+		await tick();
+		expect(f.done).toEqual(["flow-a"]);
+		w.sync([pendingAccount("a")]);
+		await settle();
+		expect(f.starts).toEqual([]);
+		expect(f.reads.map((r) => r.id)).toEqual(["flow-a"]);
 	} finally { w.close(); }
 });
