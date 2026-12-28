@@ -15,7 +15,7 @@
 	 * The shell every "search, then pick one from a grouped list" dialog shares (model picker, OpenRouter match, ...):
 	 * the shared header, a search field, a scrolling list, an optional block under it, and a footer with Close.
 	 *
-	 * Keys: ↓ from the search field enters the list, ↑/↓ move between options (PickerOption), ↑ on the first goes back
+	 * Keys: ↓ from the search field enters the list, ↑/↓ move between lines, ←/→ within a line, ↑ on the first goes back
 	 * to the search field, Home/End jump, Enter/Space pick (they are buttons). A pick is applied at once by the
 	 * caller's own `onclick` and the dialog stays open (try another, compare), so the footer only closes it.
 	 */
@@ -79,11 +79,30 @@
 		const opts = options();
 		const i = opts.indexOf(document.activeElement as HTMLElement);
 		if (i < 0) return;
-		if (e.key === "ArrowDown") move(opts[Math.min(i + 1, opts.length - 1)]);
-		else if (e.key === "ArrowUp") i === 0 ? search?.focus() : move(opts[i - 1]);
-		else if (e.key === "Home") move(opts[0]);
+		// Use the row bounds: an option with a second line can be taller than its neighbour.
+		const bounds = (index: number) => opts[index]?.closest(".pk-row")?.getBoundingClientRect();
+		const here = bounds(i);
+		if (e.key === "Home") move(opts[0]);
 		else if (e.key === "End") move(opts[opts.length - 1]);
-		else return;
+		else if (!here) {
+			// Bare options (e.g. icon cells) retain their linear navigation.
+			if (e.key === "ArrowDown") move(opts[i + 1]);
+			else if (e.key === "ArrowUp") i === 0 ? search?.focus() : move(opts[i - 1]);
+			else return;
+		} else if (!e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+			const j = i + (e.key === "ArrowRight" ? 1 : -1);
+			if (bounds(j)?.top !== here.top) return;
+			move(opts[j]);
+		} else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+			// In a two-column list prefer the same column on the next enabled line.
+			const dir = e.key === "ArrowDown" ? 1 : -1;
+			let j = i + dir;
+			while (bounds(j)?.top === here.top) j += dir;
+			const next = bounds(j);
+			if (next && next.left !== here.left && bounds(j + dir)?.top === next.top) j += dir;
+			if (opts[j]) move(opts[j]);
+			else if (dir < 0) search?.focus();
+		} else return;
 		e.preventDefault();
 	}
 	function focusFirst(node: HTMLInputElement) {

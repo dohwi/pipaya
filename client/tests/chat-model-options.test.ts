@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chatModelOptions } from "../src/lib/chat-model-options";
+import { chatModelOptions, modelGroups } from "../src/lib/chat-model-options";
 import type { ModelInfo } from "../src/lib/types";
 
 const m = (provider: string, id: string, name: string, extra: Partial<ModelInfo> = {}) => ({ provider, id, name, configured: true, ...extra }) as ModelInfo;
@@ -71,4 +71,14 @@ test("settings (all): unusable rows stay, and an account's own entry is never li
 	const auto = m("acp-agy", "*/neon", "Neon", { acpAuto: true });
 	const two = all([auto, cli("agy-1", "a"), cli("agy-1/neon", "a · Neon"), cli("agy-2", "b"), cli("agy-2/neon", "b · Neon")]);
 	expect(two.map(r => [r.model.id, r.group])).toEqual([["*/neon", "Antigravity"]]);
+});
+
+test("groups actual CLIs together before APIs, then by configuration and name", () => {
+	const groups = modelGroups(all([
+		m("CLIProxy", "x", "X"), m("B", "profile/y", "Y", { api: "acp" }),
+		m("A", "z", "Z", { configured: false }), m("acp-agy", "one/old", "Old", { available: false }),
+		m("acp-codex", "one/w", "W", { configured: false }), cli("one/new", "New"),
+	]), "en");
+	expect(groups.map(g => g.name)).toEqual(["Antigravity", "B", "acp-codex", "CLIProxy", "A"]);
+	expect(groups[0].models.map(m => m.name)).toEqual(["New", "Old"]);
 });

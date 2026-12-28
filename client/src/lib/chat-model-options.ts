@@ -2,6 +2,8 @@ import { isAcpProvider } from "./agent-family";
 import { AUTO_ACCOUNT, cliValue, profileOf } from "./acp-auto";
 import type { ModelInfo } from "./types";
 
+const cli = (m: ModelInfo) => m.api === "acp" || isAcpProvider(m.provider);
+
 /**
  * The launch menu chooses connections; this menu chooses concrete models. Keep full IDs for dispatch/stars.
  *
@@ -21,7 +23,6 @@ import type { ModelInfo } from "./types";
  * composer: a setting that already holds it keeps working and shows its name on the field.
  */
 export function chatModelOptions(models: readonly ModelInfo[], providerName: (id: string) => string, { all = false, includeUnavailable = false }: { all?: boolean; includeUnavailable?: boolean } = {}) {
-	const cli = (m: ModelInfo) => m.api === "acp" || isAcpProvider(m.provider);
 	const usable = (m: ModelInfo) => m.configured && m.available !== false;
 	const shown = (m: ModelInfo) => all || (m.configured && (includeUnavailable || m.available !== false) && !m.imageGeneration);
 	// an account's own entry is never a row; its name is what the account is called, to take out of its models' names
@@ -61,4 +62,23 @@ export function chatModelOptions(models: readonly ModelInfo[], providerName: (id
 		if (!chosen) return [];
 		return [{ model: chosen, name: nameOf(chosen, value), group: providerName(chosen.provider), groupId: `${chosen.provider}\0${AUTO_ACCOUNT}` }];
 	});
+}
+
+/** Keep CLI connections together regardless of their display names. Favourites have their own saved order. */
+export function modelGroups(options: ReturnType<typeof chatModelOptions>, locale: string) {
+	const groups = new Map<string, { id: string; name: string; cli: boolean; configured: boolean; models: ModelInfo[] }>();
+	for (const { model, groupId: id, group: name } of options) {
+		let group = groups.get(id);
+		if (!group) {
+			group = { id, name, cli: cli(model), configured: false, models: [] };
+			groups.set(id, group);
+		}
+		group.configured ||= model.configured;
+		group.models.push(model);
+	}
+	for (const { models } of groups.values()) {
+		models.sort((a, b) => Number(a.available === false) - Number(b.available === false));
+	}
+	return [...groups.values()].sort((a, b) => Number(b.cli) - Number(a.cli)
+		|| Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name, locale));
 }

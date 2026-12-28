@@ -75,7 +75,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   - **`PickerModal`** keeps the rows and their keyboard focus ring on the search field's edges, with the scrollbar in
     the gutter. Use `verticalFade` on the list inside a `.vfade` host: fade only the ends hiding more results, never
     the search field or the options. Re-centre the dialog when filtering changes its height (phones stay bottom sheets).
-  - **In the model picker**, keep search in place while filtering. Reveal the current model on open, not after the user scrolls. On touch, move favourites in reorder mode. On phones and short screens, summarise multiple options in one expandable row; keep cost warnings visible. Choices save immediately, so the header closes the picker.
+  - **In the model picker**, keep search in place while filtering. Preserve favourite order, then group CLI connections before APIs, configured first within each family. At 712px of list space, show two columns in reading order; arrows move spatially, Alt+↑/↓ still reorder by one position. Reveal the current model on open, not after the user scrolls. On touch, move favourites in reorder mode. On phones and short screens, summarise multiple options in one expandable row; keep cost warnings visible. Choices save immediately, so the header closes the picker.
     Put the model options under one hairline. Use two `Segmented sm` bars for strength and
     speed and a `Select sm` for account. All controls share both edges, independent of choice count, 8px between rows.
     Centre the label (13px, `--text-dim`) beside the control, excluding hints; stack it above on the narrowest screens.
@@ -250,8 +250,9 @@ When you add an icon or a button to a sidebar row: pick the column it belongs to
   Containers step up (10 → 12 → 16) so nested corners stay concentric.
 - Type: `--fs-2xs` 11 … `--fs-2xl` 20. Inputs are at least `--fs-lg` 16 on iOS (smaller zooms the page).
 - Dialog widths: `--modal-w-xs/s/m/l/xl/2xl/3xl` = 360 / 420 / 480 / 560 / 720 / 920 / 1080, with `--modal-gutter` 24 to the screen edge.
-  Big screens grow L and up (and every dialog's height cap via `--modal-h-scale`): ≥1440×860 → 640 / 840 / 1040 / 1200, ×1.15;
-  ≥1920×1040 → 720 / 960 / 1160 / 1360, ×1.3. Forms (XS–M) keep their width. A list dialog uses L or XL, not S.
+  Grow L through 3XL by viewport width, including short laptops: ≥960 → 640 / 840 / 920 / 1080, ≥1200 → 680 / 896 / 1000 / 1120,
+  ≥1440 → 744 / 976 / 1152 / 1280, ≥1680 → 800 / 1080 / 1280 / 1440. At ≥960 wide, height caps scale independently at 860px (×1.15) and 1040px (×1.3).
+  Forms (XS–M) keep their width. Use L for lists, XL for dense or multi-column pickers and editors.
   Settings is the exception: `min(2xl, 960px)` (a 680px pane beside the 220px nav), since its rows are a label and a right-aligned control and a wider pane only adds blank room between them.
 - Center all palettes, including search and commands, on both axes. At ≤640px keep them as bottom sheets.
 - Blocking dialogs and palettes share `.modal-scrim`: dim plus 4px backdrop blur, dim only with reduced transparency. Keep drawers and anchored menus separate.
