@@ -203,8 +203,8 @@
 {#if thumb || canGrow}
 	<p class="count" role="status" aria-label={t("{n}개 대기 중", { n: total })}>
 		{#if goalRow}<span>{t("목표")}</span>{/if}
-		{#if steerN}<span>{t("끼워 넣기")} {steerN}</span>{/if}
-		{#if followN}<span>{t("작업 후")} {followN}</span>{/if}
+		{#if steerN}<span>{t("끼워 넣기")} {t("{n}개", { n: steerN })}</span>{/if}
+		{#if followN}<span>{t("대기열")} {t("{n}개", { n: followN })}</span>{/if}
 		{#if tasks.length}<span>{t("예약 {n}개", { n: tasks.length })}</span>{/if}
 	</p>
 {/if}
