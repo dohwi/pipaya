@@ -395,7 +395,7 @@
 	.compacting .dots {
 		color: var(--warn);
 	}
-	/* icon-only controls: secondary (neutral), primary (accent), stop (danger). No overlap, no dividers */
+	/* icon-only controls: secondary (neutral), primary (accent), stop (danger). stop always stands apart */
 	.stack {
 		display: flex;
 		align-items: center;
@@ -420,7 +420,7 @@
 		color: var(--accent-fg);
 	}
 	@media (hover: hover) {
-		.stack .mode.primary:hover:not(:disabled) {
+		.stack:not(.merged) .mode.primary:hover:not(:disabled) {
 			background: var(--accent-hover);
 		}
 	}
@@ -500,36 +500,51 @@
 		height: 1px;
 		clip-path: inset(50%);
 	}
-	.merged .primary {
-		position: relative;
+	/* One touch target, two overlapping circles. Keep the primary in front. */
+	.stack.merged .mode.primary {
+		--diameter: 38px;
+		--overlap: 10px;
+		width: calc(2 * var(--diameter) - var(--overlap));
+		display: flex;
+		background: transparent;
+		border-radius: var(--diameter);
+	}
+	.merged .primary > :global(svg) {
+		box-sizing: content-box;
+		padding: calc((var(--diameter) - 18px) / 2);
+		flex: none;
+		border-radius: 50%;
+		background: var(--accent);
+		z-index: 1;
+	}
+	.merged .primary:disabled > :global(svg) {
+		background: var(--bg-active);
 	}
 	.hold-mark {
-		position: absolute;
-		bottom: -1px;
-		right: -1px;
 		display: grid;
 		place-items: center;
-		width: 16px;
-		height: 16px;
+		flex: none;
+		width: var(--diameter);
+		height: var(--diameter);
+		margin-left: calc(-1 * var(--overlap)); /* overlap the primary circle */
 		border-radius: 50%;
 		background: var(--bg-active);
 		color: var(--text);
-		box-shadow: 0 0 0 1px var(--bg-elev);
+		mask-image: radial-gradient(circle calc(var(--diameter) / 2) at calc(var(--overlap) - var(--diameter) / 2) 50%, transparent calc(100% + 1px), #000 calc(100% + 2px));
 		pointer-events: none;
 	}
 	.stack .mode .hold-mark :global(svg) {
-		width: 12px;
-		height: 12px;
+		width: 16px;
+		height: 16px;
 		stroke-width: 2;
 	}
 	/* Override the generic aria-expanded row tint so the bolt keeps its contrast. */
 	.stack.merged .mode.primary:active:not(:disabled) {
-		background: var(--accent);
+		background: transparent;
 	}
-	.merged .primary:active .hold-mark {
+	.merged .primary:active:not(:disabled) .hold-mark {
 		background: var(--accent);
 		color: var(--accent-fg);
-		transform: scale(1.25);
 	}
 	/* no positioned ancestor here on purpose: the menu anchors to the composer box, like the slash menu */
 	.menu {
@@ -622,6 +637,10 @@
 	@container (max-width: 340px) {
 		.slot {
 			--slot-w: 32px; /* the narrow send circle below */
+		}
+		.stack.merged .mode.primary {
+			--diameter: 32px;
+			--overlap: 8px;
 		}
 		.send,
 		.stack .mode {
