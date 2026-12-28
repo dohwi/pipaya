@@ -33,12 +33,13 @@ const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve()
 function fixture() {
 	const views = new Map<string, LoginView>();
 	const reads: { id: string; signal: AbortSignal; resolve: (s: AcpLoginState) => void; reject: (e: unknown) => void }[] = [];
-	const storage: boolean[] = [];
+	const storage: string[] = [];
 	const starts: string[] = [], answers: [string, string][] = [], cancels: string[] = [], done: string[] = [];
 	let now = 0;
 	const api = {
-		startAcpLogin: async (id: string, plaintext = false) => { storage.push(plaintext); starts.push(id); return state(`flow-${id}`, id); },
+		startAcpLogin: async (id: string) => { starts.push(id); return state(`flow-${id}`, id); },
 		acpLogin: (id: string, signal: AbortSignal) => new Promise<AcpLoginState>((resolve, reject) => { reads.push({ id, signal, resolve, reject }); }),
+		consentAcpLogin: async (id: string) => { storage.push(id); return { ...state(id, "a"), needsCode: false }; },
 		answerAcpLogin: async (id: string, code: string) => { answers.push([id, code]); return { ...state(id, "a"), needsCode: false }; },
 		cancelAcpLogin: async (id: string) => { cancels.push(id); return state(id, "a", "cancelled"); },
 	};
@@ -119,6 +120,7 @@ test("a replacement advertised during cancel is restored after cancel returns", 
 	const w = new AcpLoginWatches({
 		startAcpLogin: async () => state("first", "a"),
 		acpLogin: async (id) => { reads.push(id); return state(id, "a"); },
+		consentAcpLogin: async () => { throw new Error("unexpected consent"); },
 		answerAcpLogin: async () => state("first", "a"),
 		cancelAcpLogin: () => new Promise((resolve) => { cancel = resolve; }),
 	}, () => {}, () => {}, () => {});
@@ -139,6 +141,7 @@ test("expiry hides the challenge even while an answer is in flight", async () =>
 	const w = new AcpLoginWatches({
 		startAcpLogin: async () => { throw new Error("must restore, not start"); },
 		acpLogin: async () => running,
+		consentAcpLogin: async () => { throw new Error("unexpected consent"); },
 		answerAcpLogin: () => new Promise((resolve) => { answer = resolve; }),
 		cancelAcpLogin: async () => state("flow", "a", "cancelled"),
 	}, (_, view) => { latest = view; }, () => {}, () => {});
@@ -187,14 +190,19 @@ test("when an advertised challenge disappears, hide it before the terminal read 
 	} finally { w.close(); }
 });
 
-test("file storage is requested only for an explicit retry, not subsequent sign-ins", async () => {
-	const f = fixture();
-	const w = f.mount();
+test("only a restored challenge asking for storage can be approved, once and by id", async () => {
+	const f = fixture(), w = f.mount();
 	try {
-		await w.start("a");
-		await w.start("b", true);
-		await w.start("c");
-		expect(f.storage).toEqual([false, true, false]);
+		w.sync([profile("a", "flow-a")]);
+		await w.consent("a", "flow-a");
+		f.reads[0].resolve({ ...state("flow-a", "a"), needsCode: false, needsPlaintext: true });
+		await settle();
+		await w.consent("a", "old");
+		expect(f.storage).toEqual([]);
+		await Promise.all([w.consent("a", "flow-a"), w.consent("a", "flow-a")]);
+		await w.consent("a", "flow-a");
+		expect(f.storage).toEqual(["flow-a"]);
+		expect(f.starts).toEqual([]);
 	} finally { w.close(); }
 });
 

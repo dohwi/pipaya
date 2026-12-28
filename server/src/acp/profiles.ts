@@ -867,7 +867,7 @@ export class AcpProfiles {
 				return { command: codex, args: ["login", "--device-auth"], env: agentEnv(spec, dir) };
 			}
 			case "pi": case "opencode": throw badRequest("configure this CLI in a server terminal");
-			case "copilot": return { ...launch, args: ["login", "--device-code"] };
+			case "copilot": return { ...launch, args: ["--headless", "--no-auto-update", "--stdio"] };
 			case "agy": return { ...launch, args: ["acp", "--login"] };
 		}
 	}

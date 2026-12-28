@@ -613,7 +613,9 @@
 										</details>
 									{:else if signing}
 										<div class="flow" role="status" aria-live="polite">
-											{#if l?.url}
+											{#if l?.needsPlaintext && p.agent === "copilot" && !p.configDirOverride}
+												<Notice tone="warn" size="sm">{t("서버의 자격 증명 저장소를 사용할 수 없습니다. 대신 토큰을 서버에 평문으로 저장하면 파일을 읽을 수 있는 사람은 누구나 이 계정을 사용할 수 있습니다.")}</Notice>
+											{:else if l?.url}
 												{#if l.userCode}
 													<p class="note">{t("이 코드를 로그인 페이지에 입력하세요.")}</p>
 													<div class="row">
@@ -635,7 +637,9 @@
 												{/if}
 											{/if}
 											<div class="row">
-												{#if !l?.url || !l.needsCode}
+												{#if l?.needsPlaintext && p.agent === "copilot" && !p.configDirOverride}
+													<ConfirmButton size="sm" disabled={request?.pending} confirmLabel={t("평문 저장 허용")} onconfirm={() => watches?.consent(p.id, l.id)}>{t("파일로 저장하고 계속")}</ConfirmButton>
+												{:else if !l?.url || !l.needsCode}
 													<span class="note status"><Spinner size={12} tone="muted" /> {l?.url || request?.answered ? t("로그인 확인 중…") : t("로그인을 준비하고 있습니다.")}</span>
 												{/if}
 												{#if l?.status === "running"}<Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button>{/if}
@@ -655,15 +659,7 @@
 											</details>
 										{/if}
 										{#if l?.status === "error"}
-											{#if l.canRetryPlaintext && p.agent === "copilot" && !p.configDirOverride}
-												<Notice tone="warn" size="sm">{t("GitHub 승인을 확인하고 서버의 자격 증명 저장소를 잠금 해제한 뒤 다시 로그인하세요.")}</Notice>
-												<p class="note">{t("저장소를 쓸 수 없다면 이 계정의 토큰을 서버에 평문으로 저장할 수 있습니다. 파일을 읽을 수 있는 사람은 계정을 사용할 수 있습니다. 취소해도 이후 로그인에 이 설정이 유지됩니다.")}</p>
-												<div class="row">
-													<ConfirmButton size="sm" confirmLabel={t("평문 저장 허용")} onconfirm={() => watches?.start(p.id, true)}>{t("파일 저장으로 다시 로그인")}</ConfirmButton>
-												</div>
-											{:else}
-												<Notice tone="danger" size="sm">{!l.error || l.error === "the sign-in took too long; start it again" ? t("로그인 요청이 만료됐습니다. 다시 로그인하세요.") : l.error}</Notice>
-											{/if}
+											<Notice tone="danger" size="sm">{!l.error || l.error === "the sign-in took too long; start it again" ? t("로그인 요청이 만료됐습니다. 다시 로그인하세요.") : l.error}</Notice>
 										{/if}
 										<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
 										{#if p.setup.loggedIn === true || p.models.list.length}

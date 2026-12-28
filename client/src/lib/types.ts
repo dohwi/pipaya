@@ -515,7 +515,7 @@ export interface AcpLoginState {
 	status: "running" | "done" | "error" | "cancelled";
 	url?: string;
 	userCode?: string;
-	canRetryPlaintext?: boolean;
+	needsPlaintext?: boolean;
 	needsCode: boolean;
 	/** Remaining time for the current challenge (older servers omit this). */
 	expiresInMs?: number;
