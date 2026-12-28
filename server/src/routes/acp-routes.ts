@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
-import { AGENT_SPECS, ACP_AGENT_KINDS, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { AGENT_SPECS, ACP_AGENT_KINDS, publicLabel, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { AcpFailoverBody, AcpFailoverSchema, DEFAULT_ACP_FAILOVER, type AcpFailover } from "../acp/failover.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
 import { checkProxy, normalizeProxyUrl, ALL_PROXY_SCHEMES, restoreProxyPassword } from "../proxy-url.ts";
@@ -29,7 +29,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 	const result = Type.Object({ ...AcpProfilesResult.properties, failover: AcpFailoverSchema, sessionMode: Type.Literal("chat") });
 	const changed = () => bus.publish(null, "configuration_updated", { scope: "acp" });
 	const view = (showAccount = true) => ({
-		profiles: profiles.list().map((p) => profiles.view(p, showAccount ? logins.active(p.id)?.id : undefined, showAccount)),
+		profiles: profiles.views(showAccount ? id => logins.active(id)?.id : undefined),
 		compaction: profiles.compaction(),
 		failover: failover?.get() ?? DEFAULT_ACP_FAILOVER(),
 		agents: acpAgentList(),
@@ -53,11 +53,13 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			// a signed-in account whose models were never read (made before this, or signed in from a terminal): read them once.
 			// Not while its CLI is broken: the failed read would announce a change, every app would ask again, and so on
 			// forever; "다시 시도" (POST …/check) reads again on purpose.
-			for (const p of profiles.list()) {
-				const v = profiles.view(p, undefined, false);
-				if (p.enabled && v.setup.loggedIn === true && !v.setup.fault && v.models.fetchedAt === null && !v.models.loading) profiles.refreshModels(p.id, changed);
+			const snapshot = view(showAccount);
+			for (const v of snapshot.profiles) {
+				if (v.enabled && v.setup.loggedIn === true && !v.setup.fault && v.models.fetchedAt === null && !v.models.loading) {
+					v.models.loading = profiles.refreshModels(v.id, changed);
+				}
 			}
-			return view(showAccount);
+			return snapshot;
 		},
 	});
 	app.put("/acp/profiles", {
@@ -200,7 +202,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			refresher?.noteInterest();
 			if (id && !profiles.get(id)) throw notFound("agent profile");
 			await Promise.race([profiles.refreshStatus(id), Bun.sleep(STATUS_WAIT_MS)]);
-			const wanted = profiles.list().filter((p) => (id ? p.id === id : true) && p.enabled && profiles.view(p, undefined, false).setup.loggedIn !== false);
+			const wanted = profiles.list().filter((p) => (id ? p.id === id : true) && p.enabled && profiles.cachedLogin(p) !== false);
 			// an extension polls: it gets what the cache holds (refreshed behind it when due) and never forces a CLI run
 			const extension = extensionCallerOf.has(req.raw);
 			const showAccount = !extension && !deviceOf.has(req.raw);
@@ -212,11 +214,11 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 				const p = profiles.get(old.id);
 				const q = quotas.cached(old.id);
 				if (!q || !p?.enabled || old.agent !== p.agent || old.proxy !== p.proxy || profiles.configDir(old) !== profiles.configDir(p)) continue;
-				const v = profiles.view(p, undefined, showAccount);
+				if (profiles.cachedLogin(p) === false) continue;
 				// a CLI's error text can name the account: only the owner's apps see it
 				const { error, ...rest } = q;
 				const plan = p.agent === "agy" && q.status === "ok" ? profiles.catalogs.get(p.id)?.agyPlan : undefined;
-				if (v.setup.loggedIn !== false) list.push({ ...rest, ...(plan ? { plan } : {}), ...(showAccount && error ? { error } : {}), agent: p.agent, label: v.label });
+				list.push({ ...rest, ...(plan ? { plan } : {}), ...(showAccount && error ? { error } : {}), agent: p.agent, label: showAccount ? p.label : publicLabel(p) });
 			}
 			return { quotas: list };
 		},
@@ -239,11 +241,12 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			await Promise.race([profiles.refreshStatus(id), Bun.sleep(STATUS_WAIT_MS)]);
 			for (const p of profiles.list()) {
 				if ((id && p.id !== id) || !p.enabled) continue;
-				const v = profiles.view(p, undefined, false);
-				if (v.setup.loggedIn === false && !v.setup.manual) continue;
+				const manual = AGENT_SPECS[p.agent].manual;
+				const refused = profiles.cachedLogin(p) === false;
+				if (refused && !manual) continue;
 				// Terminal sign-in has no callback. A deliberate account refresh must also replace
 				// existing CLI processes: both adapters can retain the previous credentials in memory.
-				if (v.setup.manual && (id || v.setup.loggedIn === false)) restartManual(p.id);
+				if (manual && (id || refused)) restartManual(p.id);
 				profiles.refreshModels(p.id, changed);
 				if (quotas) { refresher?.noteInterest(); void quotas.read(p.id, true).catch(() => {}); }
 			}

@@ -4,13 +4,14 @@ import { join } from "node:path";
 import Type from "typebox";
 import { forceKillProcess } from "../bg-bash.ts";
 import { badRequest, conflict, notFound } from "../errors.ts";
+import { codexLogin } from "./codex-login.ts";
 import { copilotLogin } from "./copilot-login.ts";
 import type { AcpAgentKind } from "./profiles.ts";
 
 /**
  * Logging a profile in from the apps: the server runs the official CLI's own login command in the profile's folder and
- * the apps show what it prints (the sign-in link, a device code) and hand back what it asks for (the code the sign-in
- * page shows). pipaya never sees the account's tokens: the CLI writes them into its own folder, as in a terminal.
+ * relays the sign-in challenge. Device logins use structured replies; pasted-code logins use terminal streams.
+ * The CLI owns the credential exchange and storage.
  */
 
 export interface AcpLoginCommand { command: string; args: string[]; env: Record<string, string> }
@@ -51,7 +52,6 @@ interface Flow extends AcpLoginState {
 	proc: ReturnType<typeof Bun.spawn>;
 	timer: ReturnType<typeof setTimeout>;
 	deadline: number;
-	deviceAuth: "codex" | "copilot" | undefined;
 	/** A code was pasted: a failure after it is most likely about that code. */
 	answered: boolean;
 	stream: { stdout: string; stderr: string };
@@ -61,9 +61,6 @@ const LOGIN_TIMEOUT_MS = 5 * 60_000;
 const LOGIN_TIMEOUT_ERROR = "the sign-in took too long; start it again";
 const FINISHED_KEEP_MS = 2 * 60_000;
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
-/** A device code as Codex prints it: `ABCD-EFGHI`. */
-const DEVICE_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4,6}(?=[^A-Z0-9-])/;
-/** The marker a finished in-app login leaves in the profile's folder (Antigravity and Copilot have no status command). */
 export const LOGIN_MARK = ".pipaya-login";
 
 export class AcpLogins {
@@ -99,10 +96,10 @@ export class AcpLogins {
 			});
 		};
 		const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
-		const deviceAuth = agent === "codex" || agent === "copilot" ? agent : undefined;
+		const deviceAuth = agent === "codex" || agent === "copilot";
 		const flow: Flow = {
 			id: randomUUID(), profileId, status: "running", needsCode: !deviceAuth, output: [], proc, stream: { stdout: "", stderr: "" },
-			deadline: this.now() + LOGIN_TIMEOUT_MS, deviceAuth, answered: false,
+			deadline: this.now() + LOGIN_TIMEOUT_MS, answered: false,
 			timer: setTimeout(() => this.finish(flow, "error", LOGIN_TIMEOUT_ERROR), LOGIN_TIMEOUT_MS).unref(),
 		};
 		this.flows.set(flow.id, flow);
@@ -114,28 +111,43 @@ export class AcpLogins {
 		const run = async () => {
 			try {
 				let code = 0;
-				if (agent === "copilot") {
+				if (deviceAuth) {
 					void proc.stderr.pipeTo(new WritableStream()).catch(() => {});
-					void proc.exited.then(() => this.finish(flow, "error", "Copilot closed the sign-in; update Copilot CLI and try again"));
-					const error = await copilotLogin(proc.stdin, proc.stdout, {
+					// A pending storage choice has no active reader to observe EOF.
+					void proc.exited.then(() => {
+						if (flow.decide) this.finish(flow, "error", "Copilot closed the sign-in; try again");
+					});
+					const ui = {
 						running: () => this.running(flow),
-						challenge: (url, userCode) => Object.assign(flow, { url, userCode }),
-						consent: () => new Promise(resolve => {
+						challenge: (url: string, userCode: string) => Object.assign(flow, { url, userCode }),
+						consent: () => new Promise<boolean>(resolve => {
 							delete flow.url;
 							delete flow.userCode;
-							if (!privateFolder()) return resolve(false);
+							if (proc.exitCode !== null || proc.signalCode || !privateFolder()) return resolve(false);
 							flow.needsPlaintext = true;
 							flow.decide = allow => {
 								try { resolve(allow && privateFolder()); } catch { resolve(false); }
 							};
 						}),
-					});
+					};
+					const login = agent === "codex" ? codexLogin : copilotLogin;
+					const error = await login(proc.stdin, proc.stdout, ui);
+					if (!proc.stdout.locked) void proc.stdout.pipeTo(new WritableStream()).catch(() => {});
 					if (error) return this.finish(flow, "error", error);
+					if (!this.running(flow)) return;
+					delete flow.url;
+					delete flow.userCode;
+					// Give the CLI a bounded chance to flush credentials and release the profile before publishing it.
+					const stop = setTimeout(() => this.finish(flow, "error", "the sign-in command did not shut down"), 5000);
+					try {
+						await proc.stdin.end();
+						code = await proc.exited;
+					} finally { clearTimeout(stop); }
 				} else {
-					void Promise.all([read("stdout"), read("stderr")]).catch(() => {});
+					const drained = Promise.all([read("stdout"), read("stderr")]).catch(() => {});
 					code = await proc.exited;
 					if (!this.running(flow)) return;
-					await Bun.sleep(50);
+					await Promise.race([drained, Bun.sleep(50)]);
 				}
 				if (!this.running(flow)) return;
 				if (folderIdentity() !== binding) {
@@ -150,7 +162,7 @@ export class AcpLogins {
 					? "the sign-in failed after the code was entered (it may be wrong or expired); start it again and paste the new code"
 					: `the sign-in command ended before it was finished (${proc.signalCode ?? `exit code ${code}`}); start it again`);
 			} catch {
-				this.finish(flow, "error", agent === "copilot" ? "Copilot sign-in failed; check GitHub authorization and update Copilot CLI" : "the sign-in command could not run; start it again");
+				this.finish(flow, "error", agent === "codex" ? "Codex device sign-in failed; update Codex CLI and try again" : agent === "copilot" ? "Copilot sign-in failed; check GitHub authorization and update Copilot CLI" : "the sign-in command could not run; start it again");
 			} finally { await proc.exited; this.directories.delete(binding); }
 		};
 		void run();
@@ -234,18 +246,13 @@ export class AcpLogins {
 	}
 
 	private take(flow: Flow, name: "stdout" | "stderr", chunk: string) {
-		if (!this.running(flow) || (flow.deviceAuth ? !!(flow.url && flow.userCode) : !flow.needsCode || !!flow.url)) return;
+		if (!this.running(flow) || !flow.needsCode || flow.url) return;
 		const text = (flow.stream[name] + chunk).slice(-16_000);
 		flow.stream[name] = text;
 		const plain = text.replace(ANSI, "");
-		// Wait for a delimiter: a stream chunk can end in the middle of a challenge URL or device code.
+		// Wait for a delimiter: a stream chunk can end in the middle of a challenge URL.
 		flow.url ??= plain.match(/https:\/\/[^\s"'<>]+(?=[\s"'<>])/)?.[0];
-		if (flow.deviceAuth && flow.url) {
-			const start = plain.indexOf(flow.url);
-			const after = start >= 0 ? plain.slice(start + flow.url.length) : plain;
-			flow.userCode ??= after.match(DEVICE_CODE)?.[0];
-		}
-		if (flow.url && (!flow.deviceAuth || flow.userCode)) flow.stream = { stdout: "", stderr: "" };
+		if (flow.url) flow.stream = { stdout: "", stderr: "" };
 	}
 
 	private finish(flow: Flow, status: Exclude<AcpLoginState["status"], "running">, error?: string) {

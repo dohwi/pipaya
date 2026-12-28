@@ -10,7 +10,7 @@ function fixture() {
 	let now = 0;
 	const logins = new AcpLogins(undefined, () => now);
 	const other = new AcpLogins();
-	const start = (id: string, kind: "claude" | "codex" = "claude", script = "setTimeout(() => {}, 60000)") =>
+	const start = (id: string, kind: "claude" | "agy" | "codex" = "claude", script = "setTimeout(() => {}, 60000)") =>
 		logins.start(id, kind, join(dir, id), { command: process.execPath, args: ["-e", script], env: { HOME: dir } });
 	return {
 		logins, other, start, dir,
@@ -38,20 +38,67 @@ test("the same profile resumes the same request; polling and duplicate starts ne
 	} finally { f.close(); }
 });
 
+// Unrelated startup notifications and stderr text must never become the sign-in page or complete a login.
+function codex(mode: string) {
+	return `
+	const mode = ${JSON.stringify(mode)};
+	const send = value => console.log(JSON.stringify(value));
+	const complete = (loginId, success) => send({ method: "account/login/completed", params: { loginId, success, error: "private-detail" } });
+	console.error("https://example.test/irrelevant ABCD-1234");
+	let ready = false;
+	require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+		const { method, params, id } = JSON.parse(line);
+		if (method === "initialize") return send({ id, result: {} });
+		if (method === "initialized") { ready = true; return; }
+		if (!ready || method !== "account/login/start" || params.type !== "chatgptDeviceCode") process.exit(2);
+		const verificationUrl = mode === "invalid" ? "https://example.test/" : "https://auth.openai.com/codex/device";
+		const response = JSON.stringify({ id, result: { type: params.type, loginId: "mine", userCode: "ABCD-EFGHI", verificationUrl } });
+		process.stdout.write(response.slice(0, 20));
+		setTimeout(() => {
+			console.log(response.slice(20));
+			complete("stale", true);
+			if (mode === "exit") process.exit(0);
+			if (mode !== "hold") setTimeout(() => complete("mine", mode !== "denied"), 200);
+		}, 5);
+	});
+	process.stdin.on("end", () => {
+		process.stdout.write(JSON.stringify({method:"account/updated",params:{padding:"x".repeat(256 * 1024)}}) + "\\n", () => process.exit(mode === "write-error" ? 3 : 0));
+	});`;
+}
+
+for (const mode of ["ok", "invalid", "exit", "write-error", "hold"]) test(`Codex device sign-in: ${mode}`, async () => {
+	const f = fixture();
+	try {
+		const { id } = f.start("c", "codex", codex(mode));
+		const get = () => f.logins.get(id);
+		for (let i = 0; i < 200 && get().status === "running"; i++) {
+			if (get().url) {
+				expect(mode).not.toBe("invalid");
+				expect(get()).toMatchObject({ needsCode: false, url: "https://auth.openai.com/codex/device", userCode: "ABCD-EFGHI" });
+				if (mode === "hold") { f.logins.cancel(id); break; }
+			}
+			await Bun.sleep(10);
+		}
+		expect(get().status).toBe(mode === "ok" ? "done" : mode === "hold" ? "cancelled" : "error");
+		expect(JSON.stringify(get())).not.toMatch(/ABCD|private-detail|https:/);
+		expect(existsSync(join(f.dir, "c", LOGIN_MARK))).toBe(mode === "ok");
+	} finally { f.close(); }
+});
+
 test("provider failure can end sooner; a cancelled or rebound request cannot complete or accept a code", async () => {
 	const f = fixture();
 	try {
 		const b = f.start("b");
-		const a = f.start("a", "codex", 'console.log("https://example.test/auth?state=fixture\\nABCD-1234"); setTimeout(() => process.exit(1), 300)');
+		const a = f.start("a", "codex", codex("denied"));
 		for (let i = 0; i < 100 && !f.logins.get(a.id).url; i++) await Bun.sleep(10);
-		expect(f.logins.get(a.id).url).toBe("https://example.test/auth?state=fixture");
+		expect(f.logins.get(a.id).url).toBe("https://auth.openai.com/codex/device");
 		expect(() => f.logins.answer(a.id, "wrong-profile-mode")).toThrow();
 		for (let i = 0; i < 100 && f.logins.get(a.id).status === "running"; i++) await Bun.sleep(10);
 		const failed = f.logins.get(a.id);
 		expect(failed.status).toBe("error");
 		expect(failed.url).toBeUndefined();
 		expect(failed.userCode).toBeUndefined();
-		expect(JSON.stringify(failed)).not.toMatch(/ABCD-1234|state=fixture/);
+		expect(JSON.stringify(failed)).not.toMatch(/ABCD-EFGHI|private-detail/);
 		const racing = f.start("a", "claude", "process.exit(0)");
 		expect(f.logins.cancel(racing.id).status).toBe("cancelled");
 		await Bun.sleep(100);

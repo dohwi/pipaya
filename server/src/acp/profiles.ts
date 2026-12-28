@@ -667,7 +667,8 @@ export class AcpProfiles {
 				this.faults.delete(old.id);
 				this.forgetStatusOf(old);
 			} else if ((old.enabled && !now.enabled) || old.proxy !== now.proxy) {
-				this.catalogs.cancel(old.id);
+				if (old.proxy !== now.proxy) this.catalogs.cancel(old.id);
+				else this.catalogs.cancelProbe(old.id);
 				this.forgetStatusOf(old);
 			}
 		}
@@ -864,7 +865,7 @@ export class AcpProfiles {
 			case "codex": {
 				const codex = this.tools.codexBinary() ?? findBinary("codex", this.binDirs);
 				if (!codex) throw badRequest("the Codex CLI is not installed yet");
-				return { command: codex, args: ["login", "--device-auth"], env: agentEnv(spec, dir) };
+				return { command: codex, args: ["app-server"], env: agentEnv(spec, dir) };
 			}
 			case "pi": case "opencode": throw badRequest("configure this CLI in a server terminal");
 			case "copilot": return { ...launch, args: ["--headless", "--no-auto-update", "--stdio"] };
@@ -1007,20 +1008,37 @@ export class AcpProfiles {
 		return check;
 	}
 
+	/** Read each identity at most once per owner response, including duplicate-account comparisons. */
+	views(loginId?: (id: string) => string | undefined) {
+		const list = this.list();
+		const identities = loginId ? new Map(list.map(p => [p.id, this.account(p)])) : undefined;
+		return list.map(p => this.profileView(p, loginId?.(p.id), identities?.get(p.id) ?? null, list,
+			other => identities?.get(other.id) ?? null, !!loginId));
+	}
+
 	view(p: AcpProfile, login?: string, showAccount = true) {
+		const account = showAccount ? this.account(p) : null;
+		return this.profileView(p, login, account, account ? this.list() : [], other => this.account(other), showAccount);
+	}
+
+	/** Quota polling doesn't need a model catalog, launch command or owner identity. */
+	cachedLogin(p: AcpProfile) {
+		return p.pendingSince !== undefined ? false : this.status.get(this.statusKey(p.agent, this.configDir(p)))?.loggedIn ?? null;
+	}
+
+	private profileView(p: AcpProfile, login: string | undefined, account: AcpAccount | null, list: AcpProfile[], identity: (p: AcpProfile) => AcpAccount | null, showAccount: boolean) {
 		const spec = AGENT_SPECS[p.agent];
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
-		const cached = this.status.get(this.statusKey(p.agent, dir));
+		const loggedIn = this.cachedLogin(p);
 		const installError = this.tools.error(p.agent);
 		const fault = launch ? this.faults.get(p.id) : undefined;
-		const account = showAccount ? this.account(p) : null;
 		// The server's success marker gates display only; neither it nor the CLI account hint authenticates a user.
-		const accountAlias = account && !login && cached?.loggedIn !== false && existsSync(join(dir, LOGIN_MARK))
+		const accountAlias = account && !login && loggedIn !== false && existsSync(join(dir, LOGIN_MARK))
 			? accountDisplayAlias(p.agent, account.email) : undefined;
 		const sameAccountAs = account
-			? this.list().filter((o) => o.id !== p.id && o.agent === p.agent).filter((o) => {
-				const other = this.account(o);
+			? list.filter((o) => o.id !== p.id && o.agent === p.agent).filter((o) => {
+				const other = identity(o);
 				return other !== null && sameAccount(account, other);
 			}).map((o) => o.id)
 			: [];
@@ -1046,7 +1064,7 @@ export class AcpProfiles {
 				...(spec.manual ? { manual: true, canInstall: true } : {}),
 				installed: Boolean(launch), installing: this.tools.installing(p.agent),
 				...(installError ? { installError } : {}),
-				loggedIn: p.pendingSince !== undefined ? false : cached?.loggedIn ?? null,
+				loggedIn,
 				...(login ? { login } : {}),
 				...(p.pendingSince !== undefined ? { pending: true } : {}),
 				...(fault ? { fault: { message: fault.message, at: fault.at } } : {}),

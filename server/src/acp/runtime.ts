@@ -58,6 +58,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { modelInstructions?
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
+	const currentLogin = deps.profiles.catalogs.bind(profileId);
 	const binding = deps.ids.get(input.sessionId, profileId);
 	const { launch } = chatLaunch(deps.profiles, profileId);
 	const bridge = input.bridge?.entry;
@@ -112,17 +113,17 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { modelInstructions?
 		// what the CLI reports when a session opens is the freshest list: keep it for the picker. A new conversation, read
 		// before any choice was sent, shows the CLI's own default as a probe would, so it also counts as one.
 		onCatalog: (c, fresh) => {
+			if (!currentLogin()) return;
 			const before = deps.profiles.catalogs.get(profileId);
-			deps.profiles.catalogs.set(profileId, c, fresh === true);
-			const after = deps.profiles.catalogs.get(profileId);
+			const after = deps.profiles.catalogs.set(profileId, c, fresh === true);
 			// what a model offers is learnt as chats select it: a new model, strength list or fast switch re-registers the models
 			if (JSON.stringify([after?.models, after?.efforts, after?.perModel]) !== JSON.stringify([before?.models, before?.efforts, before?.perModel])) deps.onCatalogChange?.();
 		},
 		// a CLI that fails to start or dies shows as broken in the settings until it works again
-		onHealth: (h) => deps.profiles.report(profileId, h),
+		onHealth: (h) => { if (currentLogin()) deps.profiles.report(profileId, h); },
 		// a spent limit takes the account out of automatic switching until it resets (a lost login is known from its status)
 		onTurnFailure: (f, retryable) => {
-			if (f.kind === "limit") deps.failover?.mark(profileId, "limit", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
+			if (currentLogin() && f.kind === "limit") deps.failover?.mark(profileId, "limit", f.resetsAt ?? resetFromReading(deps.quotaReading?.(profileId), Date.now()));
 			input.onTurnFailure?.(f, retryable);
 		},
 		holdQueueOn: input.holdQueueOn,

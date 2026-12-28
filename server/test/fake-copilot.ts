@@ -18,7 +18,7 @@ const challenge = {
 };
 const finished = { kind: "completed", account: { accountId: "fake" } };
 let sid, selected, shown = false, waiting = false, ended = false;
-const done = () => { ended = true; setTimeout(() => process.exit(0), 400); };
+const done = () => { ended = true; };
 const confirmed = () => new Promise((resolve) => {
 	const poll = setInterval(() => { if (has(".fake-confirm")) { clearInterval(poll); resolve(); } }, 20);
 });
@@ -70,5 +70,5 @@ process.stdin.on("data", (chunk) => {
 		handle(message);
 	}
 });
-process.stdin.on("end", () => process.exit(ended ? 0 : 1));
+process.stdin.on("end", () => { if (ended) fs.writeFileSync(".flushed", ""); process.exit(ended ? 0 : 1); });
 `;
