@@ -1844,7 +1844,7 @@
 				sendKey={sendKeyLabel}
 				onsteer={() => during("steer")}
 				onstop={() => app.abort(pane.id)}
-				folded={voice.visible && !hasInput}
+				folded={voice.ready && !hasInput}
 				holdToQueue={app.prefs.holdToQueue}
 				onschedule={!locked && canSchedule ? openSchedule : undefined}
 			/>

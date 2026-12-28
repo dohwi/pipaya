@@ -1034,6 +1034,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     return Math.abs(menu.right - bounds.right) < 1 && (!first || Math.abs(first.left - bounds.left) < 1)
                         && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
                 }"""), "only metrics may scroll, and the More button must stay clear of them"
+                assert setup.evaluate("""b => {
+                    const line = b.closest('.statusline'), metrics = line.querySelector('.metrics');
+                    const align = line.dataset.align;
+                    line.dataset.align = 'center';
+                    try {
+                        const row = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
+                        const first = metrics.firstElementChild?.getBoundingClientRect() ?? menu;
+                        return !b.textContent.trim() && Math.abs(first.left + menu.right - row.left - row.right) < 2
+                            && menu.right <= row.right + 1 && line.scrollWidth <= line.clientWidth + 1;
+                    } finally { line.dataset.align = align; }
+                }"""), "center the icon-only setup button together with the readings"
                 expect(role_count).to_have_count(0)
                 setup.click()
                 expect(role_count).to_be_visible()
@@ -3036,10 +3047,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 {**seer["models"][0], "reasoning": True, "serviceTiers": ["priority"]}]})
             sid = api.call("POST", "/sessions", {"provider": "seer", "model": "seer-model", "thinkingLevel": "medium"})["id"]
 
+            configured = False
+
             def voice(route):
                 response = route.fetch()
                 view = response.json()
                 view["settings"]["enabled"] = True
+                if configured:
+                    view["settings"]["baseUrl"] = "https://voice.example.com"
+                    view.update(hasKey=True, endpoint="https://voice.example.com/v1/audio/transcriptions")
                 route.fulfill(response=response, json=view)
 
             pp.route(api_base + "/voice", voice)
@@ -3047,7 +3063,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             pp.goto(client_url + "/")
             pane = pp.locator(f'[data-pane="{sid}"]')
             bar = pane.locator('[data-part="composer.bar"]')
+            # Enabled alone must not replace the empty send circle with a setup shortcut.
+            for width in (1280, 390):
+                pp.set_viewport_size({"width": width, "height": 800})
+                expect(bar.locator(".send-slot .slot:not(.folded) .send")).to_be_visible()
+                expect(bar.locator(".voice")).to_have_count(0)
+            configured = True
+            pp.set_viewport_size({"width": 820, "height": 900})
+            pp.reload()
             expect(bar.locator(".voice button")).to_be_visible()
+            expect(bar.locator(".send-slot .slot.folded")).to_have_count(1)
             expect(bar.locator('[data-opt="level"]')).to_be_visible()
             expect(bar.locator('[data-opt="tier"]')).to_be_visible()
             editor = pane.locator("[data-composer]")
@@ -3071,9 +3096,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                             el.getBoundingClientRect().right <= el.closest('button').getBoundingClientRect().right);
                 }"""), f"composer controls do not fit at {width}px"
                 if width in (362, 390):
+                    expect(bar.locator('[data-opt="level"]')).to_be_hidden()
+                    expect(bar.locator('[data-opt="tier"]')).to_be_hidden()
+                    assert bar.locator('.mname').evaluate("e => e.clientWidth >= Math.min(72, e.scrollWidth)")
+                if width == 420:
                     expect(bar.locator('[data-opt="level"]')).to_be_visible()
-                if width == 390:
-                    expect(bar.locator('[data-opt="tier"]')).to_be_visible()
 
             primary = bar.get_by_role("button", name="끼워 넣기", exact=True)
             queue = bar.get_by_role("button", name="대기열", exact=True)

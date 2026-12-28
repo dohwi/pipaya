@@ -6,6 +6,7 @@
 	import { clock, compact, formatContextPercent, formatCost } from "../../lib/format";
 	import type { AssistantItem } from "../../lib/types";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
+	import IconButton from "../ui/IconButton.svelte";
 	import StatusItem from "./StatusItem.svelte";
 	import SessionContext from "./SessionContext.svelte";
 	import { getPane } from "../../lib/pane";
@@ -377,7 +378,7 @@
 		{/each}
 	</div>
 	{#if setup.length}
-		<StatusItem icon="more" popup="menu" expanded={menuId === "setup"} onclick={(e) => menu?.click(e, "setup", () => setup)} label={t("기타")} title={setupTip}>{t("기타")}</StatusItem>
+		<IconButton icon="sliders" size="sm" class="setup tap" aria-haspopup="menu" aria-expanded={menuId === "setup"} onclick={(e) => menu?.click(e, "setup", () => setup)} label={t("기타")} title={setupTip} />
 	{/if}
 </div>
 <RowMenu bind:this={menu} bind:open={menuId} />
@@ -420,9 +421,24 @@
 		stroke-linecap: round;
 		transition: stroke-dashoffset var(--motion-slow) var(--ease);
 	}
+	.statusline :global(.setup) {
+		margin-block: -4px; /* keep the 32px target on the 24px status row */
+		overflow: visible; /* let .tap extend beyond the icon button on touch screens */
+	}
+	.statusline :global(.setup .ripple) {
+		display: none; /* the unclipped touch target would let the ripple widen the row */
+	}
+	.statusline :global(.setup[aria-expanded="true"]) {
+		color: var(--info);
+	}
+	.statusline[data-align="center"] {
+		justify-content: center;
+	}
 	.statusline[data-align="center"] .metrics {
+		flex: 0 1 auto;
 		justify-content: safe center;
 	}
+	.statusline[data-align="center"] .metrics:not(:has(> *)) { display: none; }
 	/* Only the metrics scroll, never the pane. */
 	.metrics {
 		display: flex;

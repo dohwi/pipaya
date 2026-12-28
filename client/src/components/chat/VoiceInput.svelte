@@ -10,11 +10,7 @@
 	import { hintOnce } from "../../lib/touch-hints";
 
 	/**
-	 * The composer's microphone button. Shown whenever voice input is on (`voice.visible`), and opens settings when it cannot
-	 * record (`voice.ready` false): a setup that is incomplete or whose last test failed keeps the button in place with
-	 * the reason as its tooltip and a tap that opens Settings > Voice. Hiding it left the user with no microphone and no
-	 * way to learn why.
-	 *
+	 * Show the microphone only when ready. Settings explains any missing setup.
 	 * While recording, the whole input becomes the recording surface (`VoiceRecording`); the button in another pane's composer stops it.
 	 *
 	 * Press: recording starts as the button goes down. A tap keeps it going until the next tap; a longer press records
@@ -49,49 +45,35 @@
 
 </script>
 
-{#if voice.visible}
+{#if voice.ready}
 	<div class="voice">
-		{#if voice.ready}
-			<button
-				type="button"
-				class="mic tap"
-				class:rec={voice.recording}
-				class:pending
-				class:failed={failure && failureTone(failure) === "error"}
-				class:warning={failure && failureTone(failure) === "warn"}
-				disabled={voice.transcribing}
-				aria-label={failure ? `${label}. ${t(FAILURE_TEXT[failure])}` : label}
-				aria-pressed={voice.recording}
-				aria-busy={pending}
-				data-tip={hint}
-				onpointerdown={down}
-				oncontextmenu={(e) => e.preventDefault()}
-				onkeydown={(e) => {
-					if (e.key !== "Enter" && e.key !== " ") return;
-					e.preventDefault();
-					if (!e.repeat) void (voice.recording ? voice.stop() : voice.start(paneId));
-				}}
-			>
-				{#if pending}
-					<Spinner size={16} />
-				{:else}
-					<Icon name={voice.recording ? "stop" : "mic"} />
-					{#if failure}<span class="marker"><Icon name="alert-circle" /></span>{/if}
-				{/if}
-			</button>
-		{:else}
-			<!-- This is an actionable shortcut to Settings, not a disabled record button. -->
-			<button
-				type="button"
-				class="mic tap blocked"
-				aria-label={`${t("설정에서 고치기")}. ${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")}`}
-				data-tip={`${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")} — ${t("설정에서 고치기")}`}
-				onclick={() => app.openSettings("voice")}
-			>
-				<Icon name="mic" />
-				<span class="marker"><Icon name="settings" /></span>
-			</button>
-		{/if}
+		<button
+			type="button"
+			class="mic tap"
+			class:rec={voice.recording}
+			class:pending
+			class:failed={failure && failureTone(failure) === "error"}
+			class:warning={failure && failureTone(failure) === "warn"}
+			disabled={voice.transcribing}
+			aria-label={failure ? `${label}. ${t(FAILURE_TEXT[failure])}` : label}
+			aria-pressed={voice.recording}
+			aria-busy={pending}
+			data-tip={hint}
+			onpointerdown={down}
+			oncontextmenu={(e) => e.preventDefault()}
+			onkeydown={(e) => {
+				if (e.key !== "Enter" && e.key !== " ") return;
+				e.preventDefault();
+				if (!e.repeat) void (voice.recording ? voice.stop() : voice.start(paneId));
+			}}
+		>
+			{#if pending}
+				<Spinner size={16} />
+			{:else}
+				<Icon name={voice.recording ? "stop" : "mic"} />
+				{#if failure}<span class="marker"><Icon name="alert-circle" /></span>{/if}
+			{/if}
+		</button>
 	</div>
 {/if}
 
@@ -111,9 +93,7 @@
 		background: transparent;
 		/* the tint follows the pointer at once, like the send circle beside it */
 		transition: background-color var(--motion-feedback) var(--ease-std), color var(--motion-feedback) var(--ease-std);
-	}
-	/* a long press is push-to-talk: no callout, text selection or double-tap zoom on the way */
-	.mic:not(.blocked) {
+		/* A long press is push-to-talk, not a callout or text selection. */
 		-webkit-touch-callout: none;
 		user-select: none;
 		touch-action: manipulation;
@@ -144,7 +124,6 @@
 		color: var(--info);
 		background: var(--info-soft);
 	}
-	.mic.blocked,
 	.mic.warning {
 		color: var(--warn);
 	}

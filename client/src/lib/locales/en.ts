@@ -2744,7 +2744,6 @@ export const en: Record<string, string> = {
 	/* ---- built-in voice input ---- */
 	"녹음 중 {time}": "Recording {time}",
 	"음성 녹음": "Voice recording",
-	"음성 입력을 사용할 수 없습니다": "Voice input is not usable yet",
 	"설정에서 고치기": "Fix it in Settings",
 	"변환 서버 주소를 입력하세요.": "Enter the transcription server address.",
 	"변환 API 키를 입력하세요.": "Enter the transcription API key.",
@@ -2762,7 +2761,7 @@ export const en: Record<string, string> = {
 	"음성 입력": "Voice input",
 	"말한 내용을 입력창에 글로 넣습니다. 녹음은 pipaya 서버를 거쳐 설정한 변환 서버로 보내고, 서버는 녹음을 저장하지 않습니다.": "Puts what you say into the message box as text. The recording goes through the pipaya server to the transcription server you configure, and the server never stores it.",
 	"음성 입력 사용": "Use voice input",
-	"켜면 입력창에 마이크가 나타납니다. 연결 확인은 키와 주소를 미리 점검합니다": "Turn it on and the microphone appears in the message box; the connection check tests the address and key first",
+	"음성 입력을 사용할 수 있을 때만 입력창에 마이크가 나타납니다": "The microphone appears in the message box only when voice input is ready",
 	"변환 서버": "Transcription server",
 	"위에서부터 채웁니다: 주소 · 모델 · API 키만 있으면 되고, 경로와 언어는 비워 두어도 됩니다. 다 채운 뒤 연결을 확인하세요.": "Fill it in from the top: the address, model and API key are enough; the path and language can stay empty. Check the connection when it is filled in.",
 	"예: https://api.openai.com": "e.g. https://api.openai.com",

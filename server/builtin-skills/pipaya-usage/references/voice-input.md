@@ -29,7 +29,7 @@ as a passing problem and does not turn the microphone off.
 
 ## When the microphone shows
 
-Three states:
+On desktop and mobile, only **Ready** shows a microphone in the message box:
 
 - **Off** — the switch is off: no microphone in the message box.
 - **Needs setup / error** — on, but no address or key, the last connection test failed, or the browser cannot record
