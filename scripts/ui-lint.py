@@ -23,6 +23,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   press     a scoped touch-press selector that Svelte prunes (use :global([data-touch-press]))
   tooltip   a native title on an HTML control (use data-tip and keep the accessible name)
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
+  grip      window splitter grips must use the shared responsive length
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
@@ -186,6 +187,11 @@ def main():
             # Blocking dialogs share the global scrim, including its reduced-transparency fallback.
             if f.suffix == ".svelte" and re.search(r"\bbackdrop-filter\s*:\s*blur\(", nc) and f.name != "Lightbox.svelte":
                 hits.append((str(f.relative_to(ROOT)), "backdrop", "use the shared .modal-scrim for blocking dialogs"))
+            if f.name in {"App.svelte", "WorkspaceFileTree.svelte", "ExtensionDock.svelte", "GroupView.svelte"}:
+                for m in re.finditer(r"\.(grip|edge|div\.row|div\.col)::before\s*\{([^{}]*)\}", nc):
+                    axis = "width" if m[1] == "div.col" else "height"
+                    if re.search(rf"\b{axis}\s*:", m[2]) and "var(--split-grip-length)" not in m[2]:
+                        hits.append((str(f.relative_to(ROOT)), "grip", f"Use --split-grip-length for {m[1]} {axis}"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):

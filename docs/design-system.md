@@ -387,7 +387,7 @@ with `tmp`-style scripts that measure each pane's own box, not the window (a spl
 ### Things that sit on the conversation column (or on the composer's text line)
 
 - **Toasts and notices** start their text at 16 (a compact session strip too), full width.
-- **Split panes**: a neutral border marks the active pane; the accent marks the drop destination; a completed pane keeps its green title. Dividers have a 12px hit area centred on the gutter. At a T junction, the continuous divider owns the intersection.
+- **Split panes**: a neutral border marks the active pane; the accent marks the drop destination; a completed pane keeps its green title. Dividers have a 12px hit area centred on the gutter. The centred 4px grip on pane and side dividers scales with its own span (`--split-grip-length`), capped at half the segment. At a T junction, the continuous divider owns the intersection.
 - **Terminal**: the screen's text and the key bar's first key start at 16, like the tab label above.
   Its scrollbar is the app's 8px one in `--border-strong` (not xterm's 14px). What floats over the screen stays inside `.view`, above the key bar: the 36px jump-to-bottom button as in a conversation (bottom 12, every screen size) and the connection note (top 12, one wording for the whole outage; a first connection is named only after 400ms). While the connection is lost the helper keys are dimmed and send nothing. An ended shell normally closes its own tab; when that event is late or lost, a strip in the key bar's place says so and offers "터미널 닫기", never a box over the last output.
 - **Composer**: the text line is 16 (12 in a narrow pane) from the box's inner edge; the attach button's glyph, the reply badge, the file and image strips, the placeholder

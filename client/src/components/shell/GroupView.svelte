@@ -362,10 +362,10 @@
 	}
 	.div.row::before {
 		width: 4px;
-		height: min(40px, 50%);
+		height: var(--split-grip-length);
 	}
 	.div.col::before {
-		width: min(40px, 50%);
+		width: var(--split-grip-length);
 		height: 4px;
 	}
 	.div::after {
