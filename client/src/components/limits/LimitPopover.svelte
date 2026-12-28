@@ -244,8 +244,8 @@
 		border-radius: var(--radius-sm);
 		font-size: var(--fs-xs);
 		line-height: 16px;
-		font-weight: 600;
-		color: var(--text);
+		font-weight: 400;
+		color: var(--text-dim);
 	}
 	.issue { color: var(--warn); }
 	@media (pointer: coarse) {
