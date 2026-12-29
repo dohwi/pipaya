@@ -21,6 +21,7 @@
 	import Notice from "../ui/Notice.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 	import Switch from "../ui/Switch.svelte";
+	import { isRetiredCli } from "@shared/cli-kinds";
 	import { Api, ApiError, errorText } from "../../lib/api";
 	import { AcpLoginWatches, type LoginView } from "../../lib/acp-login";
 	import { MAX_CONCURRENT, parseLimit } from "../../lib/connection-form";
@@ -98,13 +99,15 @@
 	});
 
 	const info = $derived(list && list.id === serverId ? list.data : null);
-	const agents = $derived(info?.agents ?? []);
+	const agents = $derived(info?.agents.filter(a => !isRetiredCli(a.provider)) ?? []);
 	const agentById = $derived(new Map(agents.map((a) => [a.id, a])));
 	const agentNameOf = (id: string) => agentById.get(id)?.name ?? id;
 	/** Every account of every CLI, in saved order. */
 	const all = $derived(info?.profiles.map(pendingProfile) ?? null);
-	const groups = $derived(all ? groupProfilesByAgent(agents, all) : []);
-	const hasEnabled = $derived(!!all?.some((p) => p.enabled));
+	// Keep older servers' hidden rows in whole-list saves; never present them as a fallback group.
+	const visible = $derived(all?.filter(p => !isRetiredCli(p.provider)) ?? []);
+	const groups = $derived(groupProfilesByAgent(agents, visible));
+	const hasEnabled = $derived(visible.some((p) => p.enabled));
 	const usage = accountUsage(() => hasEnabled ? apiOf(serverId) : null);
 
 	const hasCliSettings = (a: AcpAgentInfo) => Boolean(info?.failover?.[a.id] || (a.compaction && info?.compaction?.[a.id]));
@@ -161,8 +164,8 @@
 	});
 	$effect(() => {
 		const controller = watches;
-		const profiles = all;
-		if (profiles) untrack(() => controller?.sync(profiles));
+		const profiles = visible;
+		if (all) untrack(() => controller?.sync(profiles));
 	});
 
 	/** An account by its name (its email once signed in), never its internal id. */
@@ -424,7 +427,10 @@
 		refreshingAll = true;
 		error = "";
 		try {
-			await applyRefresh(a.refreshAcp());
+			if (all && visible.length !== all.length) {
+				// Older servers still include retired accounts in a bulk refresh.
+				for (const p of visible) if (p.enabled) await applyRefresh(a.refreshAcp(p.id));
+			} else await applyRefresh(a.refreshAcp());
 			// limits show in the header strip now; asking again here still refreshes what it reads
 			await usageFeedOf(a).fetch();
 		} catch (e) {
@@ -435,7 +441,7 @@
 	}
 
 	/** While any CLI installs or reads its models, the list is asked again now and then (the server also says when it is done). */
-	const installing = $derived((all ?? []).some((p) => p.setup.installing || p.models.loading));
+	const installing = $derived(visible.some((p) => p.setup.installing || p.models.loading));
 	$effect(() => {
 		if (!installing) return;
 		const timer = setInterval(() => app.configTick++, 4000);
@@ -487,26 +493,6 @@
 
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === "visible") watches?.refresh(); }} />
 
-{#snippet manualNote(agent: string)}
-	<span class="advisory">
-		<Icon name="alert" />
-		<span>{t("승인 없이 도구를 실행할 수 있으니 신뢰하는 폴더에서만 사용하세요.")}{#if agent === "pi"}{" "}{t("Pi는 pipaya MCP 도구를 지원하지 않습니다.")}{/if}</span>
-	</span>
-{/snippet}
-
-{#snippet terminalSetup(command: string, agent: string)}
-	<div class="flow">
-		<p class="note">{agent === "pi" ? t("서버 터미널에서 명령을 실행하고 /login으로 로그인한 뒤 모델을 새로고치세요. PI SDK와는 별개입니다.") : t("서버 터미널에서 명령을 실행하고 공급자에 로그인한 뒤 모델을 새로고치세요.")}</p>
-		<div class="row">
-			<Button size="sm" onclick={() => copy(command)}><Icon name="copy" /> {t("설정 명령 복사")}</Button>
-		</div>
-		<Accordion variant="text">
-			{#snippet head()}{t("설정 명령 보기")}{/snippet}
-			<code class="setup-command">{command}</code>
-		</Accordion>
-	</div>
-{/snippet}
-
 <div class="body" bind:this={root}>
 	<ExtrasIntro
 		what={t("서버에 설치된 CLI로 대화합니다. 계정을 추가하면 설치와 로그인 방법을 안내합니다.")}
@@ -520,7 +506,7 @@
 		<section class="set-group">
 			<div class="head">
 				<span class="section-label">{t("계정")}</span>
-				{#if all.length}<span class="count">{t("{n}개", { n: all.length })}</span>{/if}
+				{#if visible.length}<span class="count">{t("{n}개", { n: visible.length })}</span>{/if}
 				{#if hasEnabled}<Button size="sm" variant="ghost" disabled={refreshingAll} title={t("모델 목록은 몇 시간마다, 잔량은 쓰는 계정이면 몇 분마다 서버가 저절로 갱신합니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingAll}><Icon name="retry" /></span> {refreshingAll ? t("불러오는 중…") : t("모든 계정 새로고침")}</Button>{/if}
 			</div>
 			{#if missingFocusAgent && !all.some((p) => p.agent === missingFocusAgent)}
@@ -550,9 +536,6 @@
 								</span>
 							{/if}
 						</div>
-						{#if g.profiles.some((p) => p.setup.manual)}
-							{@render manualNote(g.agent.id)}
-						{/if}
 						<ul class="plist" aria-label={g.agent.name}>
 							{#each g.profiles as p, i (p.id)}
 								{@const request = loginViews[p.id]}
@@ -562,8 +545,6 @@
 								{@const signing = l?.status === "running" || request?.pending}
 								{@const login = profileLogin(p, usage.readings.get(`${p.provider}\0${p.id}`)?.status)}
 								{@const needsLogin = login === "first" || login === "again"}
-								{@const manual = p.setup.manual && p.setup.installed && !p.setup.installing && !signing}
-								{@const setupNeeded = manual && (needsLogin || !p.models.list.length)}
 								{@const repeat = repeatOf(p)}
 								{@const limit = limits[`${serverId}:${p.id}`] ?? String(p.maxConcurrent ?? "")}
 								{@const parsedLimit = parseLimit(limit)}
@@ -595,7 +576,6 @@
 											{:else if needsLogin}<Badge tone="warn">{login === "again" ? t("다시 로그인 필요") : t("로그인 필요")}</Badge>
 											{:else if p.spent?.reason === "limit"}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
 											{:else if !p.enabled}<Badge>{t("사용 안 함")}</Badge>
-											{:else if p.setup.manual && p.models.list.length}<Badge>{t("모델 확인됨")}</Badge>
 											{:else if login === "ready"}<Badge tone="ok">{t("사용 가능")}</Badge>
 											{:else}<Badge>{login === "local" ? t("로그인 기록 있음") : t("로그인 미확인")}</Badge>{/if}
 										</div>
@@ -614,7 +594,7 @@
 											{#if p.proxy}<span class="mono" data-tip={p.proxy}><Icon name="globe" /> {p.proxy}</span>{/if}
 										</p>
 									{/if}
-									{#if needsLogin && !p.setup.manual && !signing && p.setup.installed && !p.setup.installing}
+									{#if needsLogin && !signing && p.setup.installed && !p.setup.installing}
 										<div class="row"><Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{login === "again" || l?.status === "error" ? t("다시 로그인") : t("로그인")}</Button></div>
 									{/if}
 									{#if p.spent?.reason === "limit"}
@@ -633,7 +613,7 @@
 										<p class="note status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>
 									{:else if !p.setup.installed}
 										{#if p.setup.installError}<Notice tone="danger" size="sm">{p.setup.installError}</Notice>{/if}
-										<details class="manual" open={p.setup.manual && !p.setup.canInstall}>
+										<details class="manual">
 											<summary>{t("직접 설치")}</summary>
 											<div class="cmd">
 												<code>{p.binary.install}</code>
@@ -681,9 +661,6 @@
 											</div>
 										</div>
 									{:else}
-										{#if setupNeeded}
-											{@render terminalSetup(p.loginCommand, p.agent)}
-										{/if}
 										{#if l?.status === "error"}
 											<Notice tone="danger" size="sm">{!l.error || l.error === "the sign-in took too long; start it again" ? t("로그인 요청이 만료됐습니다. 다시 로그인하세요.") : l.error}</Notice>
 										{/if}
@@ -733,19 +710,15 @@
 										{#if p.setup.installing}
 											<!-- nothing to press while the server installs -->
 										{:else if !p.setup.installed}
-											{#if p.setup.manual && !p.setup.canInstall}
-												<Button size="sm" onclick={() => refreshModels(p)}>{t("설치 확인")}</Button>
-											{:else}
-												<Button size="sm" variant="primary" disabled={installingAgent[p.agent]} onclick={() => install(p)}>{p.setup.installError ? t("다시 시도") : t("설치")}</Button>
-											{/if}
+											<Button size="sm" variant="primary" disabled={installingAgent[p.agent]} onclick={() => install(p)}>{p.setup.installError ? t("다시 시도") : t("설치")}</Button>
 										{:else if !signing}
-											{#if !p.setup.manual && login === "unknown"}
+											{#if login === "unknown"}
 												<Button size="sm" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button>
 											{/if}
-											{#if p.setup.manual || (!needsLogin && (p.setup.loggedIn === true || p.models.list.length))}
+											{#if !needsLogin && (p.setup.loggedIn === true || p.models.list.length)}
 												<Button size="sm" disabled={!p.enabled || p.models.loading} onclick={() => refreshModels(p)}><span class="spinwrap" class:spin={p.models.loading}><Icon name="retry" /></span> {p.models.loading ? t("불러오는 중…") : t("모델 새로고침")}</Button>
 											{/if}
-											{#if !p.setup.manual && !needsLogin && p.setup.loggedIn === true}
+											{#if !needsLogin && p.setup.loggedIn === true}
 												<Button size="sm" variant="ghost" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button>
 											{/if}
 										{/if}
@@ -755,9 +728,6 @@
 									</div>
 									{#if managing[p.id]}
 										<div class="account-tools">
-											{#if manual && !setupNeeded}
-												{@render terminalSetup(p.loginCommand, p.agent)}
-											{/if}
 											<form class="row" onsubmit={(e) => { e.preventDefault(); void saveLimit(p); }}>
 												<label class="turn-limit lbl">
 													{t("동시 실행 수")}
@@ -798,7 +768,7 @@
 </div>
 
 {#if picking}
-	<Modal onclose={() => (picking = false)} title={t("계정 추가")} sub={t("OpenCode와 Pi Coding Agent는 서버 터미널에서 설정합니다. 나머지는 앱에서 로그인하세요.")} width="s" layer={4} portal safeArea>
+	<Modal onclose={() => (picking = false)} title={t("계정 추가")} width="s" layer={4} portal safeArea>
 		<DialogBody>
 			<ul class="cli-pick">
 				{#each agents as a (a.id)}
@@ -806,9 +776,7 @@
 					<li>
 						<button type="button" class="cli-opt wide" disabled={busy} onclick={() => { picking = false; void add(a.id); }}>
 							<ModelLogo icon={a.logo ?? a.icon} provider={a.provider} size={18} colored />
-							<span class="cli-name">{a.name}
-								{#if a.id === "opencode" || a.id === "pi"}{@render manualNote(a.id)}{/if}
-							</span>
+							<span class="cli-name">{a.name}</span>
 							{#if count}<span class="cli-count">{t("{n}개", { n: count })}</span>{/if}
 							<Icon name="chevron-right" />
 						</button>
@@ -887,9 +855,6 @@
 	.msummary { display: inline-flex; align-items: center; gap: 8px; line-height: 20px; }
 	.msummary .gone { color: var(--text-faint); }
 	.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-	.advisory { display: flex; align-items: flex-start; gap: 8px; color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; font-weight: 400; }
-	.advisory :global(.ic) { flex: none; width: 16px; height: 16px; color: var(--warn); stroke: currentColor; }
-	.setup-command { display: block; margin-top: 8px; padding: 8px; border-radius: var(--radius-xs); background: var(--bg-code); font: var(--fs-xs)/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 	.manage-toggle { margin-left: auto; }
 	.manage-toggle :global([aria-expanded="true"] .ic) { transform: rotate(180deg); }
 	.account-tools { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--border); }

@@ -34,6 +34,7 @@ import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
 import { SessionSuggester } from "./session-suggestions.ts";
+import { isRetiredCli } from "./shared/cli-kinds.ts";
 import { needsEarlyPrepare } from "./shared/acp-prepare.ts";
 import { nonCacheTokens } from "./shared/token-budget.ts";
 import { GOAL_TOOL } from "./goal-tool.ts";
@@ -2436,6 +2437,7 @@ export class SessionManager {
 
 	async send(id: string, input: SendInput): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
+		if (isRetiredCli(record.provider)) throw badRequest("This agent CLI is no longer supported. Start a new chat on another model.");
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
 			this.pruneRecentSends();
@@ -4207,8 +4209,7 @@ export class SessionManager {
 		const deps = this.acp!;
 		const history = this.projectedMessages(record.id, true);
 		const closing = this.acpClosingById.get(record.id);
-		// pi-acp accepts MCP entries but does not connect them. Do not issue a lease.
-		const bridge = model.provider === "acp-pi" ? undefined : deps.bridge?.open(record.id);
+		const bridge = deps.bridge?.open(record.id);
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			const restriction = this.store.cliRestriction(record.id);

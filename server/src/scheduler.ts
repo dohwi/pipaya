@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import Type, { type Static, type TSchema } from "typebox";
 import { badRequest, conflict, HttpError, notFound } from "./errors.ts";
 import { DAY_MS } from "./retention.ts";
+import { isRetiredCli } from "./shared/cli-kinds.ts";
 import { DEFAULT_HISTORY_DAYS, HISTORY_KEEP_MS, MAX_EVERY_MS, MAX_HISTORY_DAYS, MAX_PROMPT, MAX_TASKS, MAX_TITLE, MIN_EVERY_MS } from "./shared/schedules.ts";
 
 export { DEFAULT_HISTORY_DAYS, HISTORY_KEEP_MS, MAX_EVERY_MS, MAX_HISTORY_DAYS, MAX_PROMPT, MAX_TASKS, MAX_TITLE, MIN_EVERY_MS };
@@ -138,7 +139,7 @@ const toRecord = (r: Row): ScheduleRecord => ({
 /** What the scheduler needs from the session manager; the app wires it, a test fakes it. */
 export interface SchedulerHost {
 	/** undefined = no such session. */
-	session(id: string): { closed: boolean } | undefined;
+	session(id: string): { closed: boolean; provider?: string } | undefined;
 	isRunning(id: string): boolean;
 	/** `ownerTask`: the owner made the task as it stands (no agent made or changed it), so nobody need be asked during its run. */
 	send(id: string, input: { text: string; mode: "prompt"; origin: "schedule"; ownerTask: boolean }): Promise<unknown>;
@@ -269,6 +270,7 @@ export class Scheduler {
 		const createdBySessionId = opts?.createdBySessionId ?? null;
 		const target = this.host.session(input.sessionId);
 		if (!target) throw notFound("session");
+		if (isRetiredCli(target.provider)) throw badRequest("This agent CLI is no longer supported");
 		let runAt: number | null = null;
 		let everyMs: number | null = null;
 		let next: number;
@@ -320,6 +322,7 @@ export class Scheduler {
 		}
 		const wasOn = cur.enabled === 1;
 		const on = patch.enabled ?? wasOn;
+		if (on && !wasOn && isRetiredCli(this.host.session(cur.session_id)?.provider)) throw badRequest("This agent CLI is no longer supported");
 		// Switching a finished task back on makes it pending again: it takes a place under the limit.
 		if (on && !wasOn && cur.kind === "once" && cur.last_status !== null) {
 			const { n } = this.db.query(`SELECT COUNT(*) AS n FROM scheduled_tasks WHERE NOT (${FINISHED})`).get() as { n: number };
@@ -464,6 +467,15 @@ export class Scheduler {
 			// Deleted under us (the foreign key normally took the row along already).
 			this.busyRetries.delete(id);
 			this.db.query("DELETE FROM scheduled_tasks WHERE id = $id").run({ id });
+			return;
+		}
+		if (isRetiredCli(session.provider)) {
+			const message = "This agent CLI is no longer supported";
+			if (trigger === "manual") throw conflict(message);
+			// Keep the task for inspection, but never send or retry it on a different account.
+			this.busyRetries.delete(id);
+			this.db.query("UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL, updated_at = $now WHERE id = $id").run({ id, now });
+			this.record(id, now, "error", message, true);
 			return;
 		}
 		const skip: ScheduleStatusValue | null = session.closed ? "skipped_closed" : this.inflight.has(id) || this.host.isRunning(cur.session_id) ? "skipped_busy" : null;

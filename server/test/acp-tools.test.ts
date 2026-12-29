@@ -24,14 +24,6 @@ function release(payload: Uint8Array, sha512 = createHash("sha512").update(paylo
 }
 
 describe("AcpTools", () => {
-	for (const kind of ["opencode", "pi"] as const) test(`${kind} isolates account directories and inherited provider settings`, () => {
-		const env = agentEnv(AGENT_SPECS[kind], dir, {
-			PATH: "bin", HOME: "other", USERPROFILE: "other", XDG_DATA_HOME: "other", XDG_CONFIG_HOME: "other",
-			OPENCODE_CONFIG: "other", PI_CODING_AGENT_DIR: "other", PI_ACP_PI_COMMAND: "other", OTHER_API_KEY: "other",
-		});
-		expect(env).toMatchObject({ HOME: dir, USERPROFILE: dir, PATH: "bin" });
-		expect(Object.values(env)).not.toContain("other");
-	});
 	test.skipIf(process.platform === "win32")("downloads Antigravity from its release manifest and checks the SHA-512", async () => {
 		const body = new TextEncoder().encode("#!/bin/sh\necho agy\n");
 		const { fetcher, calls } = release(body);
@@ -119,38 +111,6 @@ process.stdout.write(spawnSync(sh[0], sh.slice(1)).stdout.toString() + "," + Bun
 });
 
 describe("AcpProfiles with server-installed CLIs", () => {
-	test.skipIf(!Bun.which("node"))("terminal setup and chat use the same managed binaries, never an incomplete Pi pair", () => {
-		const db = new Database(":memory:", { strict: true });
-		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");
-		const data = join(dir, "terminal data");
-		const profiles = new AcpProfiles(db, data);
-		const tools = profiles.tools;
-		const put = (...parts: string[]) => {
-			const path = join(tools.dir, "node_modules", ...parts);
-			mkdirSync(join(path, ".."), { recursive: true });
-			writeFileSync(path, "", { mode: 0o755 });
-			return path;
-		};
-		const exe = process.platform === "win32" ? ".exe" : "";
-		const platform = process.platform === "win32" ? "windows" : process.platform;
-		const adapter = put("pi-acp", "dist", "index.js");
-		expect(tools.installed("pi")).toBe(false);
-		const cli = put(".bin", `pi${exe}`);
-		put("opencode-ai", "bin", "opencode.exe");
-		expect(tools.installed("opencode")).toBe(false);
-		const native = put(`opencode-${platform}-${process.arch}`, "bin", `opencode${exe}`);
-		for (const agent of ["opencode", "pi"] as const) {
-			const p = profiles.addPending(agent);
-			const v = profiles.view(p);
-			expect(v.setup).toMatchObject({ installed: true, manual: true, canInstall: true });
-			expect(v.loginCommand).toContain(agent === "pi" ? cli : native);
-			expect(profiles.launch(p.id)).toMatchObject(agent === "pi"
-				? { command: Bun.which("node"), args: [adapter], env: { PI_ACP_PI_COMMAND: cli } }
-				: { command: native, args: ["acp"] });
-		}
-		db.close();
-	});
-
 	test("Copilot login and ACP share one native binary and profile, never inherited credentials", () => {
 		const db = new Database(":memory:", { strict: true });
 		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");

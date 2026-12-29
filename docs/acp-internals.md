@@ -1,12 +1,12 @@
 # Agent CLI internals (ACP)
 
-How `server/src/acp/` runs a chat on an agent CLI (Claude Code, Codex, Antigravity, Copilot, OpenCode, Pi Coding Agent). For what users see and configure, read [agent-clis.md](agent-clis.md). For the rest of the server, read [architecture.md](architecture.md).
+How `server/src/acp/` runs a chat on an agent CLI (Claude Code, Codex, Antigravity, Copilot CLI). For what users see and configure, read [agent-clis.md](agent-clis.md). For the rest of the server, read [architecture.md](architecture.md).
 
 ## The idea
 
 A normal chat runs on pi's agent loop inside the server. A CLI chat runs on the CLI's own loop in a child process, and pipaya talks to it over the Agent Client Protocol (NDJSON over stdio).
 
-The new-chat menu can start one short-lived standby process for the selected Claude, Codex, Antigravity, Copilot or OpenCode profile. It overlaps initialization with menu time, without opening a conversation or sending a prompt. Only Antigravity also primes its deferred startup with a supported session list. A cold existing tab can instead use that same standby slot after a longer pointer rest. The server resolves the saved session id, checks the account, binding and workdir, and runs only `initialize`. Resume hints never displace a draft, evict a live CLI or renew the slot. Only the matching tab can claim it, after the ordinary pre-start checks. Loading history and attaching the bridge still require an actual open or send. Older servers safely reject the separate hint endpoint.
+The new-chat menu can start one short-lived standby process for the selected Claude, Codex, Antigravity or Copilot profile. It overlaps initialization with menu time, without opening a conversation or sending a prompt. Only Antigravity also primes its deferred startup with a supported session list. A cold existing tab can instead use that same standby slot after a longer pointer rest. The server resolves the saved session id, checks the account, binding and workdir, and runs only `initialize`. Resume hints never displace a draft, evict a live CLI or renew the slot. Only the matching tab can claim it, after the ordinary pre-start checks. Loading history and attaching the bridge still require an actual open or send. Older servers safely reject the separate hint endpoint.
 
 A new peer has an immediate first prompt. That session reports its default model, so creation skips a redundant catalog probe.
 
@@ -20,7 +20,7 @@ Only consistent per-prompt usage counters on `session/prompt` count toward billi
 
 | Name | Meaning |
 |---|---|
-| kind | `claude`, `codex`, `agy`, `copilot`, `opencode` or `pi` (`shared/cli-kinds.ts`) |
+| kind | `claude`, `codex`, `agy` or `copilot`. `opencode` and `pi` remain only as retired kinds that keep their names (`shared/cli-kinds.ts`) |
 | profile | One account: a CLI bound to its own config folder |
 | provider | `acp-<kind>` |
 | model id | `<profile>` or `<profile>/<CLI model>` |
@@ -63,6 +63,7 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 - After model selection and mode restoration, ordinary prompts get a turn-scoped hint for matching model files from the session home cwd. Match the live model value, not the profile or cached catalog. Skip slash commands. Headless workers bind the role to the actual `--model` choice before serializing the transcript.
 - CLIs do not get pipaya's default system prompt. Rules they also need, such as how to link files (`FILE_LINK_GUIDE`), are added to `bridgeInstructions` in `runtime.ts`.
 - Identify a tool by its structured fields, never by its display title. Each CLI reports MCP calls differently: see `codexMcpInput` and `agyMcpInput`.
+- The bridge governs pipaya tools, not the CLI’s own tools. Only permission requests the CLI actually sends reach pipaya.
 
 ## Account switching
 
@@ -104,9 +105,9 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 - Mask secrets in CLI error output before showing it (`redactSecrets`).
 - On Windows, keep the preload in `tools.ts` and `windowsHide: true`.
 
-## Terminal-configured CLIs
+## Retired CLIs
 
-`manual` means terminal login without pending expiry, not manual installation. `canInstall` enables managed installation on compatible servers. Resolve the native OpenCode package or the complete Pi adapter/CLI pair before PATH. Pi runs under Node, with its child pinned by `PI_ACP_PI_COMMAND`. No status command means unknown, not signed out. An explicit account refresh retires cached processes just like a completed in-app sign-in, so even resumed conversations pick up new credentials. A bulk refresh does this only for refused accounts. Multi-provider CLIs get an allowlisted environment with a profile HOME; this separates user settings, not project configuration or filesystem access. `opencode acp` speaks ACP directly. `pi-acp` starts the separate `pi` executable in RPC mode, not pipaya’s SDK engine. The adapter does not forward ACP MCP entries, so no servers or bridge lease are supplied.
+`AcpProfiles.list()` exposes only supported kinds. Whole-list saves and background updates preserve inactive rows and reserve their IDs and login folders. Keep `acp-opencode` and `acp-pi` classified as CLI providers to prevent reuse as API providers. Their conversations remain readable without starting a process. Saving failover or compaction settings writes only supported kinds; on downgrade, retired kinds then use defaults for that setting. See [agent-clis.md](agent-clis.md) for the permission and MCP limitations.
 
 ## GitHub Copilot
 
@@ -121,7 +122,7 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 5. Map its tool calls in `transcript.ts`, `native-tools.ts` and `bridge.ts`.
 6. Leave subagent use off in `delegate-capability.ts` until its own tools can be blocked.
 7. In the client, check `acp-profiles.ts`, `brand.ts` and `limit-strip.ts`.
-8. Search for the existing kinds to find anything this list misses: `grep -rnE '"(claude|codex|agy|copilot|opencode|pi)"' server/src client/src`.
+8. Search for the existing kinds to find anything this list misses: `grep -rnE '"(claude|codex|agy|copilot)"' server/src client/src`.
 9. Test with the real CLI: login, a chat with a tool call, a permission question, stop, resume after a server restart, and a spent limit if you can.
 
 The automated tests are `server/test/acp-*.test.ts`.

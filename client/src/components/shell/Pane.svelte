@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick } from "svelte";
 	import Guard from "../ui/Guard.svelte";
+	import { isRetiredCli } from "@shared/cli-kinds";
 	import { needsCliChatUpdate } from "../../lib/agent-family";
 	import { sessionTitle } from "../../lib/session-title";
 	import { mouseNavDirection } from "../../lib/back-trail";
@@ -277,6 +278,11 @@
 		<div class="detached-actions">
 			<Button size="sm" onclick={() => void routeWindow("open", route)}>{t("세션 창으로 이동")}</Button>
 			<Button size="sm" onclick={() => void routeWindow("dock", route)}>{t("메인 창으로 가져오기")}</Button>
+		</div>
+	{:else if isRetiredCli(session?.provider)}
+		<div class="detached-actions">
+			{t("이 CLI는 더 이상 지원하지 않습니다. 기존 대화는 읽을 수 있습니다.")}
+			{#if id && chat?.running}<Button size="sm" disabled={chat.stopping} onclick={() => void app.abort(id)}>{t("중지")}</Button>{/if}
 		</div>
 	{:else}
 	<Guard name="composer" shape="composer"><Composer {centered} /></Guard>

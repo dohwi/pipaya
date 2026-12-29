@@ -30,7 +30,7 @@ function rig(list: AcpRefreshProfile[], opts: { readThrows?: boolean } = {}) {
 }
 
 test("only counter-bearing providers need automatic quota work; all still refresh models", async () => {
-	for (const agent of ["claude", "codex", "agy", "copilot", "opencode", "pi"] as const) {
+	for (const agent of ["claude", "codex", "agy", "copilot"] as const) {
 		const expected = ["claude", "codex", "agy"].includes(agent);
 		expect(reportsQuotaWindows(`acp-${agent}`)).toBe(expected);
 		const x = rig([{ ...base, agent }]);
@@ -143,7 +143,7 @@ describe("AcpQuotas.listen", () => {
 		let now = 0;
 		const q = new AcpQuotas(
 			{ command: () => ({ agent: "claude", cwd: "/", cmd: { command: "x", args: [], env: {} } }) },
-			{ claude: async () => ({ status: "ok", windows: [{ id: "five_hour", label: "5-hour", usedPercent: used, windowMinutes: 300, resetsAt: null }] }), copilot: async () => ({ status: "unavailable", windows: [] }), opencode: async () => ({ status: "unavailable", windows: [] }), pi: async () => ({ status: "unavailable", windows: [] }), codex: async () => ({ status: "error", windows: [] }), agy: async () => ({ status: "error", windows: [] }) },
+			{ claude: async () => ({ status: "ok", windows: [{ id: "five_hour", label: "5-hour", usedPercent: used, windowMinutes: 300, resetsAt: null }] }), copilot: async () => ({ status: "unavailable", windows: [] }), codex: async () => ({ status: "error", windows: [] }), agy: async () => ({ status: "error", windows: [] }) },
 			() => now,
 		);
 		const heard: string[] = [];

@@ -72,6 +72,20 @@ const status = (e: unknown) => (e as HttpError).status;
 const fails = (fn: () => unknown): number => { try { fn(); } catch (e) { return status(e); } return 0; };
 
 describe("Scheduler: running", () => {
+	for (const provider of ["acp-opencode", "acp-pi"]) test(`${provider} schedules cannot be created, run or re-enabled`, async () => {
+		const s1 = { closed: false, provider: "acp-claude" };
+		const { scheduler, clock, sent } = setup({ sessions: { s1 } });
+		const task = every(scheduler, 10 * MIN);
+		s1.provider = provider;
+		expect(() => once(scheduler, T0 + MIN)).toThrow(/no longer supported/);
+		await expect(scheduler.runNow(task.id)).rejects.toThrow(/no longer supported/);
+		scheduler.start();
+		await clock.advance(10 * MIN);
+		expect(scheduler.get(task.id)).toMatchObject({ enabled: false, lastStatus: "error", nextRunAt: null });
+		expect(() => scheduler.update(task.id, { enabled: true })).toThrow(/no longer supported/);
+		expect(sent).toEqual([]);
+	});
+
 	test("a one-time task sends its prompt as a schedule run at its time, then switches itself off", async () => {
 		const { scheduler, clock, sent } = setup();
 		scheduler.start();

@@ -32,7 +32,7 @@ export type AcpQuotaWindow = Static<typeof AcpQuotaWindow>;
 
 export const AcpQuotaView = Type.Object({
 	profileId: Type.String(),
-	agent: Type.String({ description: "claude, codex, agy, copilot, opencode or pi" }),
+	agent: Type.String({ description: "claude, codex, agy or copilot" }),
 	label: Type.String({ description: "The profile's display name (its public name for extensions and paired devices)" }),
 	status: Type.Union([Type.Literal("ok"), Type.Literal("unavailable"), Type.Literal("auth"), Type.Literal("error")], {
 		description: "ok: windows read; unavailable: this login has no plan limits (API key) or the CLI has no answer; auth: not signed in; error: the CLI failed",
@@ -318,7 +318,6 @@ export interface AcpQuotaSource {
 }
 
 type Reader = (cmd: AcpQuotaCommand, cwd: string, signal?: AbortSignal) => Promise<ReadOut>;
-const unavailable: Reader = async () => ({ status: "unavailable", windows: [] });
 /** Copilot has no quota windows. Only ask for a display handle on marked, auto-named profiles. */
 const readCopilot: Reader = async (cmd, cwd, signal) => {
 	const empty: ReadOut = { status: "unavailable", windows: [] };
@@ -346,8 +345,6 @@ const READERS: Record<AcpAgentKind, Reader> = {
 	claude: (cmd, cwd, signal) => readClaudeQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
 	codex: (cmd, cwd, signal) => readCodexQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
 	copilot: readCopilot,
-	opencode: unavailable,
-	pi: unavailable,
 	agy: (cmd, cwd, signal) => readAgyQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
 };
 

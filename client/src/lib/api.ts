@@ -1,4 +1,5 @@
 import { PREVIEW_TEXT_LIMIT, previewPrefixBytes } from "./files";
+import { isRetiredCli } from "@shared/cli-kinds";
 import { EVENT_TYPES as SHARED_EVENT_TYPES } from "@shared/events";
 import type { SidebarIcon, SidebarIconMap } from "@shared/sidebar-icons";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
@@ -679,7 +680,7 @@ export class Api {
 	eventHead = () => this.req<{ latestId: number; prunedThrough?: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity&recovery=1");
 
 	tools = (signal?: AbortSignal) => this.req<{ tools: ToolInfo[]; defaults: string[] }>("GET", "/tools", undefined, signal);
-	models = () => this.req<{ models: ModelInfo[] }>("GET", "/models?configured=true").then((r) => r.models);
+	models = () => this.req<{ models: ModelInfo[] }>("GET", "/models?configured=true").then((r) => r.models.filter(m => !isRetiredCli(m.provider)));
 	providers = () => this.req<{ providers: ProviderInfo[] }>("GET", "/providers").then((r) => r.providers);
 	setCredential = (id: string, key: string) =>
 		this.req<{ ok: boolean }>("PUT", `/providers/${encodeURIComponent(id)}/credential`, { key });

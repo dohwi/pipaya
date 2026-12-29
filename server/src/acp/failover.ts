@@ -28,10 +28,10 @@ const Entry = Type.Object({
 	distribute: Type.Optional(Type.Boolean({ description: "Start a new chat on the account of this CLI with free turns (least over its limit when all are full) instead of always the first one; absent = off, and independent of `enabled`" })),
 }, { additionalProperties: false });
 export type AcpFailoverEntry = Static<typeof Entry>;
-export const AcpFailoverSchema = Type.Object({ claude: Entry, codex: Entry, agy: Entry, copilot: Entry, opencode: Entry, pi: Entry }, { additionalProperties: false });
+export const AcpFailoverSchema = Type.Object({ claude: Entry, codex: Entry, agy: Entry, copilot: Entry }, { additionalProperties: false });
 export type AcpFailoverSettings = Record<Kind, AcpFailoverEntry>;
 const Patch = Type.Optional(Type.Partial(Entry));
-export const AcpFailoverBody = Type.Object({ claude: Patch, codex: Patch, agy: Patch, copilot: Patch, opencode: Patch, pi: Patch }, { additionalProperties: false });
+export const AcpFailoverBody = Type.Object({ claude: Patch, codex: Patch, agy: Patch, copilot: Patch }, { additionalProperties: false });
 export type AcpFailoverPatch = Partial<Record<Kind, Partial<AcpFailoverEntry>>>;
 export const DEFAULT_ACP_FAILOVER = (): AcpFailoverSettings => Object.fromEntries(ACP_FAILOVER_KINDS.map((k) => [k, { enabled: false, onSignedOut: false }])) as AcpFailoverSettings;
 

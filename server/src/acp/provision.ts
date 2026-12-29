@@ -39,8 +39,6 @@ export function agentLayout(agent: AcpAgentKind, configDir: string): AgentLayout
 	switch (agent) {
 		// CLAUDE_CONFIG_DIR replaces ~/.claude: user memory is <dir>/CLAUDE.md, user skills <dir>/skills
 		case "claude": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "CLAUDE.md") };
-		case "opencode": return { skillsDir: join(configDir, ".config", "opencode", "skills"), instructions: join(configDir, ".config", "opencode", "AGENTS.md") };
-		case "pi": return { skillsDir: join(configDir, ".pi", "agent", "skills"), instructions: join(configDir, ".pi", "agent", "AGENTS.md") };
 		case "copilot": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "copilot-instructions.md") };
 		// CODEX_HOME replaces ~/.codex: global AGENTS.md and skills live there
 		case "codex": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "AGENTS.md") };

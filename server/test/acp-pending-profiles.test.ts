@@ -29,6 +29,31 @@ function setup(status = 1) {
 	return { profiles, db, advance: (ms: number) => { now += ms; }, idle: () => false };
 }
 
+test("retired accounts never launch or reappear, but keep their saved data, ids and folders", () => {
+	const { profiles, db } = setup();
+	const kept = [
+		{ id: "claude-1", agent: "pi", enabled: true, label: "old", pendingSince: 1 },
+		{ id: "second", agent: "opencode", enabled: true, label: "other", configDir: join(root, "reserved") },
+	];
+	const current = { id: "work", agent: "codex" as const, enabled: true, label: "work" };
+	db.query("INSERT INTO settings VALUES ('acp_profiles', ?)").run(JSON.stringify([...kept, current]));
+	try {
+		expect(profiles.list()).toEqual([current]);
+		expect(profiles.providers().map(p => p.id)).toEqual(["acp-claude", "acp-codex", "acp-agy", "acp-copilot"]);
+		for (const p of kept) {
+			expect(profiles.refreshModels(p.id)).toBe(false);
+			expect(() => profiles.launch(p.id)).toThrow();
+			expect(() => profiles.set([{ ...current, id: p.id }])).toThrow(/duplicate/);
+			expect(() => profiles.set([{ ...current, configDir: profiles.configDir(p) }])).toThrow(/folder/);
+		}
+		expect(profiles.addPending("claude").id).toBe("claude-2");
+		profiles.set([]);
+		expect(profiles.list()).toEqual([]);
+		const row = db.query("SELECT data FROM settings WHERE key = 'acp_profiles'").get() as { data: string };
+		expect(JSON.parse(row.data)).toEqual(kept);
+	} finally { db.close(); }
+});
+
 test("disabling stops probes without orphaning live chat health after re-enable", async () => {
 	const { profiles, db } = setup();
 	const p = { id: "work", agent: "claude" as const, enabled: true, label: "Work" };

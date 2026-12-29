@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
-import { AGENT_SPECS, ACP_AGENT_KINDS, publicLabel, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { ACP_AGENT_KINDS, publicLabel, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { AcpFailoverBody, AcpFailoverSchema, DEFAULT_ACP_FAILOVER, type AcpFailover } from "../acp/failover.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
 import { checkProxy, normalizeProxyUrl, ALL_PROXY_SCHEMES, restoreProxyPassword } from "../proxy-url.ts";
@@ -224,10 +224,6 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return { quotas: list };
 		},
 	});
-	const restartManual = (id: string) => {
-		profiles.catalogs.cancel(id);
-		restartProfile?.(id);
-	};
 	/**
 	 * The settings' "새로고침": every switched-on account (or only `id`) reads its model list and, when limits are read
 	 * here, its plan limits again now, in the background. The apps hear of new models (configuration_updated) and changed
@@ -242,12 +238,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			await Promise.race([profiles.refreshStatus(id), Bun.sleep(STATUS_WAIT_MS)]);
 			for (const p of profiles.list()) {
 				if ((id && p.id !== id) || !p.enabled) continue;
-				const manual = AGENT_SPECS[p.agent].manual;
-				const refused = profiles.cachedLogin(p) === false;
-				if (refused && !manual) continue;
-				// Terminal sign-in has no callback. A deliberate account refresh must also replace
-				// existing CLI processes: both adapters can retain the previous credentials in memory.
-				if (manual && (id || refused)) restartManual(p.id);
+				if (profiles.cachedLogin(p) === false) continue;
 				profiles.refreshModels(p.id, changed);
 				if (quotas) { refresher?.noteInterest(); void quotas.read(p.id, true).catch(() => {}); }
 			}
@@ -260,7 +251,6 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			reply.header("cache-control", "no-store");
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
-			if (AGENT_SPECS[p.agent].manual && p.enabled) restartManual(p.id);
 			// the login check answers quickly; a model read that starts the CLI reports on its own when it ends
 			await Promise.race([profiles.recheck(p.id, changed), Bun.sleep(STATUS_WAIT_MS)]);
 			changed();
@@ -272,7 +262,6 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		handler: async (req) => {
 			const agent = req.params.agent as AcpAgentKind;
 			if (!ACP_AGENT_KINDS.includes(agent)) throw badRequest(`unknown agent ${agent}`);
-			if (AGENT_SPECS[agent].manual && profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed) return view();
 			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 			return view();
 		},

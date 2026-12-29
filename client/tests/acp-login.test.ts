@@ -229,7 +229,7 @@ test("afterInstall starts nothing by itself; sync signs the account in only once
 test("listing pending accounts alone never starts a sign-in", async () => {
 	const f = fixture(), w = f.mount();
 	try {
-		const list = [pendingAccount("a"), pendingAccount("b", { agent: "opencode" }), installing("c")];
+		const list = [pendingAccount("a"), pendingAccount("b", { agent: "copilot" }), installing("c")];
 		w.sync(list);
 		w.sync(list);
 		await settle();
@@ -268,7 +268,7 @@ test("nothing starts once the pending account is deleted, disabled, dropped from
 	await stops([installing("a")], []);
 	await stops([installing("a")], [pendingAccount("a", { enabled: false })]);
 	await stops([installing("a")], [pendingAccount("a", { pending: false })]);
-	await stops([installing("a")], [pendingAccount("a", { agent: "opencode" })]);
+	await stops([installing("a")], [pendingAccount("a", { agent: "copilot" })]);
 });
 
 test("closing the pane stops a requested sign-in from ever starting", async () => {

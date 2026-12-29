@@ -506,7 +506,7 @@ export interface AcpProfile extends AcpProfileInput {
 	/** Left out of automatic switching until `until` (epoch ms): its usage limit was spent in a chat. */
 	spent?: { until: number; reason: "limit" | "auth" };
 	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
-	setup: { manual?: boolean; canInstall?: boolean; installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string; /** added in the apps and not signed in yet: removed when nobody signs in for five minutes */ pending?: boolean; /** the CLI failed to start or died the last time it was used; cleared once it works again */ fault?: { message: string; at: number } };
+	setup: { manual?: boolean; installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string; /** added in the apps and not signed in yet: removed when nobody signs in for five minutes */ pending?: boolean; /** the CLI failed to start or died the last time it was used; cleared once it works again */ fault?: { message: string; at: number } };
 }
 /** A profile's in-app login: the server runs the official CLI's login and relays its link, code and question. */
 export interface AcpLoginState {

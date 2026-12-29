@@ -10,6 +10,7 @@
 	import Modal from "../ui/Modal.svelte";
 	import ModalHeader from "../ui/ModalHeader.svelte";
 	import { app } from "../../lib/store.svelte";
+	import { isRetiredCli } from "@shared/cli-kinds";
 	import { Api, errorText } from "../../lib/api";
 	import { copyText } from "../../lib/clipboard";
 	import { openExternal } from "../../lib/tauri";
@@ -102,7 +103,7 @@
 		} catch (e) {
 			error = errorText(e);
 		}
-		if (!clis) void a.acpProfiles().then((r) => (clis = r.agents.map((x) => ({ id: x.id, name: x.name })))).catch(() => {});
+		if (!clis) void a.acpProfiles().then((r) => (clis = r.agents.filter(x => !isRetiredCli(x.provider)).map((x) => ({ id: x.id, name: x.name })))).catch(() => {});
 	}
 	void load();
 	onDestroy(() => {
@@ -338,7 +339,7 @@
 				</form>
 			{:else}
 				<Segmented tabs label={t("연결 방식")} value={tab} onchange={(id) => { tab = id; query = ""; }} options={[{ id: "key", label: "API" }, { id: "cli", label: "CLI" }, { id: "oauth", label: "PI SDK" }]} />
-				<p class="hint lead">{tab === "oauth" ? t("구독 계정으로 로그인해 pipaya가 PI SDK로 모델을 직접 부릅니다. API 키를 다룰 필요가 없습니다.") : tab === "cli" ? t("OpenCode와 Pi Coding Agent는 서버 터미널에서 설정합니다. 나머지는 앱에서 로그인하세요.") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
+				<p class="hint lead">{tab === "oauth" ? t("구독 계정으로 로그인해 pipaya가 PI SDK로 모델을 직접 부릅니다. API 키를 다룰 필요가 없습니다.") : tab === "cli" ? t("계정을 추가할 CLI를 선택하세요.") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
 				<div class="search"><Icon name="search" /><input class="field" placeholder={t("검색")} bind:value={query} aria-label={t("검색")} autocomplete="off" spellcheck="false" /></div>
 
 				{#key tab}
@@ -371,7 +372,6 @@
 								<li>
 									<button class="item wide" onclick={() => agentCli()}>
 										<span class="pname">{t("에이전트 CLI로 로그인")}</span>
-										<span class="sub">{t("OpenCode와 Pi Coding Agent는 서버 터미널에서 설정합니다. 나머지는 앱에서 로그인하세요.")}</span>
 										<Icon name="chevron-right" />
 									</button>
 								</li>
