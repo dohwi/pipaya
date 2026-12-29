@@ -33,6 +33,8 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ProviderInfo,
 	SendMode,
 	UploadFile,
+	ImageBlock,
+	RecoveryHead,
 	Session,
 	SessionDetail,
 	SessionContext,
@@ -99,7 +101,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
 		(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && m === "GET")) ||
-		/^\/sessions\/[^/]+\/(?:clear|copy-settings|queue\/change)$/.test(path) ||
+		/^\/sessions\/[^/]+\/(?:clear|copy-settings|queue\/change|queue\/drafts\/[^/]+)$/.test(path) ||
 		/^\/sessions\/[^/]+\/acp\/(?:mode|approval)$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
@@ -1260,6 +1262,10 @@ export class Api {
 		this.req<{ changed: boolean }>("POST", `/sessions/${id}/queue/change`, { mode, text, ...patch });
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
 		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
+	queueDraft = (id: string, draft: number) =>
+		this.req<{ text: string; images: ImageBlock[]; files: UploadFile[] }>("GET", `/sessions/${id}/queue/drafts/${draft}`);
+	ackQueueDraft = (id: string, draft: number) =>
+		this.req<{ head: RecoveryHead | null }>("DELETE", `/sessions/${id}/queue/drafts/${draft}`);
 	/** Queue a command behind the current run (it runs when the run ends, in order with the follow-ups). */
 	queueCommand = (id: string, text: string, instructions?: string, expectedRunId?: string, mode: "prompt" | "follow_up" = "follow_up") =>
 		this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, {

@@ -46,6 +46,8 @@ export const queuedShown = (text: string): string => text.replace(/<pipaya-([a-z
  */
 export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<string, unknown>): QueuedItem[] {
 	switch (type) {
+		case "queue_recovery":
+			return d.reset ? [] : items;
 		case "queue_changed": {
 			const index = (text: unknown) => items.findIndex(q => !q.deferred && q.mode === d.mode && q.text === text);
 			const i = index(d.text);
@@ -77,7 +79,7 @@ export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<str
 		}
 		case "run_finished":
 			if (d.queuePreserved === true) return items;
-			return items.filter((x) => x.deferred && d.status !== "aborted");
+			return items.filter((x) => x.deferred && d.status !== "aborted" && d.status !== "error");
 		default:
 			return items;
 	}

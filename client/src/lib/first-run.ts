@@ -4,7 +4,8 @@ import type { Platform } from "./notifications";
 export const INSTALL_SERVER_CMD = "curl -fsSL https://raw.githubusercontent.com/dohwi/pipaya/main/install.sh | bash";
 export const INSTALL_WINDOWS_CMD = "irm https://raw.githubusercontent.com/dohwi/pipaya/main/install.ps1 | iex";
 /** install.sh prints this line itself; its data dir defaults to ~/.pipaya. */
-export const TOKEN_CMD = "cat ~/.pipaya/token";
+export const TOKEN_PATH = "~/.pipaya/token";
+export const TOKEN_CMD = `cat ${TOKEN_PATH}`;
 
 export type FirstRunWay = "local" | "scan" | "manual";
 

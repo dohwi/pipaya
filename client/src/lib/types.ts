@@ -607,6 +607,8 @@ export interface AcpState {
 	context?: { used: number; size: number };
 }
 
+export interface RecoveryHead { id: number; count: number }
+
 export interface SessionDetail extends Session {
 	/** Only for view=chat. Older servers omit this, so callers fall back to individual reads. */
 	chat?: { questions: Question[]; hasEntries: boolean; hasCheckpoints: boolean };
@@ -626,6 +628,7 @@ export interface SessionDetail extends Session {
 		queued: boolean;
 		/** Absent on servers from before this field. */
 		queueCursor?: number;
+		queueRecovery?: RecoveryHead;
 		queuedMessages?: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 		lastError: string | null;
 		/** System-model suggested follow-up prompts for the latest completed reply (absent when none or on older servers). */

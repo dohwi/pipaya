@@ -629,8 +629,10 @@ export class ChatState {
 	private earlierToken = 0;
 	// A queue swap is not idempotent. A snapshot may include events still buffered here or in transit.
 	private queueCursor = 0;
+	queueRecovery = $state.raw<SessionDetail["status"]["queueRecovery"]>();
 	private queueSnapshot(st: SessionDetail["status"]) {
 		this.queueCursor = st.queueCursor ?? 0;
+		this.queueRecovery = st.queueRecovery;
 		this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
 	}
 	private queueEvent(e: PipayaEvent, type: string = e.type, data = e.data) {
@@ -1423,7 +1425,7 @@ export class ChatState {
 				this.waitingSlot = null;
 				this.running = false;
 				this.settled = true;
-				this.stopped = d.status === "aborted";
+				this.stopped = d.status === "aborted" || d.status === "error";
 				this.stopping = false;
 				this.runStartedAt = null;
 				this.startMeter();
@@ -1494,6 +1496,12 @@ export class ChatState {
 				this.measure(e.ts, d.event as StreamDelta);
 				break;
 
+			case "queue_recovery":
+				if (e.id > 0 && e.id <= this.queueCursor) break;
+				this.queueEvent(e);
+				this.queueRecovery = d.head ?? undefined;
+				if (d.reset) this.mine = this.mine.filter(m => m.pending);
+				break;
 			case "queue_changed": {
 				const own = this.mine.find(m => m.text === d.text);
 				if (own && typeof d.replacement === "string") { own.text = d.replacement; own.reply = null; own.replyBody = undefined; }

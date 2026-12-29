@@ -230,7 +230,14 @@
 	function custom(id?: string) {
 		formStart = { kind: "new", preset: locals.find((l) => l.id === id) };
 	}
-	function leaveForm() {
+	let editor: ConnectionForm | undefined = $state();
+	function dismiss() {
+		if (isBusy) return;
+		if (formStart) editor?.requestDismiss();
+		else onclose();
+	}
+	function leaveForm(_stale = false, dismissHost = false) {
+		if (dismissHost) return onclose();
 		formStart = null;
 		formHead = null;
 	}
@@ -252,14 +259,14 @@
 	});
 </script>
 
-<Modal onclose={() => !isBusy && onclose()} onescape={() => (inFlow ? void back() : onclose())} dismissible={!isBusy} label={t("연결 추가")} height={!inFlow ? "720px" : undefined} width="m" maxHeight="720px" layer={3} portal>
+<Modal onclose={dismiss} onescape={() => (inFlow ? void back() : onclose())} dismissible={!isBusy} label={t("연결 추가")} height={!inFlow ? "720px" : undefined} width="m" maxHeight="720px" layer={3} portal>
 	<!-- the two provider lists, a login, a key and the address form are steps of different heights: centre again on each -->
 	<div class="cm" use:recentreOn={formStart ? "form" : login ? "login" : keyFor ? "key" : tab}>
-		<ModalHeader {title} {sub} divider onback={inFlow ? back : undefined} {onclose} closeDisabled={isBusy} />
+		<ModalHeader {title} {sub} divider onback={inFlow ? back : undefined} onclose={dismiss} closeDisabled={isBusy} />
 
 		{#if formStart}
 			<div class="body form" in:paneIn={{ x: 18 }}>
-				<ConnectionForm embedded api={() => api()} start={formStart} onhead={(h) => (formHead = h)} onclose={leaveForm} {onsaved} />
+				<ConnectionForm embedded bind:this={editor} api={() => api()} start={formStart} onhead={(h) => (formHead = h)} onclose={leaveForm} {onsaved} />
 			</div>
 		{:else}
 		<div class="body" class:browse={!inFlow}>

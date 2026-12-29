@@ -271,6 +271,8 @@ export class SessionStore {
 		this.appendMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			const t = Date.now();
 			this.stmtAppendMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message), t });
+			// The pending prompt (including a promoted follow-up) must survive until this append commits.
+			if (message.role === "user") db.query("UPDATE active_runs SET pending_prompt=NULL WHERE session_id=? AND pending_prompt IS NOT NULL").run(sessionId);
 			if (message.role === "toolResult") saveToolPreview(db, sessionId, seq, message);
 			touchHistory.run({ id: sessionId, t });
 		});
@@ -628,10 +630,6 @@ export class SessionStore {
 				 ON CONFLICT(session_id) DO UPDATE SET origin = excluded.origin, started_at = excluded.started_at, pending_prompt = excluded.pending_prompt`,
 			)
 			.run({ sid: sessionId, origin: run.origin, at: run.startedAt, prompt: run.pendingPrompt ? JSON.stringify(run.pendingPrompt) : null });
-	}
-
-	clearPendingPrompt(sessionId: string): void {
-		this.db.query("UPDATE active_runs SET pending_prompt = NULL WHERE session_id = $sid AND pending_prompt IS NOT NULL").run({ sid: sessionId });
 	}
 
 	clearActiveRun(sessionId: string): void {

@@ -73,6 +73,7 @@ export interface SessionStatus {
 	queued: boolean;
 	/** Persisted events up through this id are already reflected in queuedMessages. */
 	queueCursor: number;
+	queueRecovery?: import("./queue-drafts.ts").RecoveryHead;
 	/** Texts still waiting in the steer / follow-up queues, so a client that reloads can show them again. */
 	queuedMessages: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 	lastError: string | null;
@@ -164,6 +165,8 @@ export interface Live {
 	omittedImages?: Set<string>;
 	/** A session model change not yet used for a request in this run. Never set by automatic fallback. */
 	retrySelection?: ModelChoiceValue;
+	/** Temporarily withheld from pi while retrying the same request on a new model. */
+	retrySteers?: AgentMessage[];
 	/** Wake a retry on either a stop or a model change; only a stop cancels the run. */
 	retryWait?: AbortController;
 	/** Follow-ups that wait for the run to end, in the order they were typed: `/compact` and whatever was typed after it. */

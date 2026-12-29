@@ -127,6 +127,7 @@ export function applyLiveEvent(d: LinkData, e: PipayaEvent): void {
 			if (typeof queueReads.get(d)?.get(sid) === "object") queueReads.get(d)?.delete(sid);
 			queue(d, sid, e);
 			break;
+		case "queue_recovery":
 		case "queue_changed":
 		case "message_queued":
 		case "message_dequeued":

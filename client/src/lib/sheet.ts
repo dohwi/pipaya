@@ -80,9 +80,12 @@ export function sheetPull(node: HTMLElement, initial: SheetPullOpts) {
 		delete sheet!.dataset.dragging;
 		if (e.timeStamp - lastT > STALE) v = 0;
 		const dismiss = e.type === "pointerup" && (y > Math.min(DISTANCE, sheet!.offsetHeight * RATIO) || v > FLICK);
-		// On dismiss the offset stays, so the exit animation continues from the finger's position.
-		if (dismiss) opts.onclose();
-		else set(0); // eased back by the CSS transition
+		if (!dismiss) return set(0);
+		// Let the outro sample --pull first. A guard may open a confirmation instead of closing.
+		opts.onclose();
+		requestAnimationFrame(() => {
+			if (id === -1 && sheet!.isConnected && !sheet!.hasAttribute("data-closing")) set(0);
+		});
 	}
 
 	node.addEventListener("pointerdown", down);

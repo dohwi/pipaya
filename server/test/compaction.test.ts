@@ -776,6 +776,10 @@ describe("/compact queued as a follow-up", () => {
 		expect(summaryAt).toBeGreaterThan(-1);
 		expect(followAt).toBeGreaterThan(summaryAt);
 		expect(sent.some((b) => b.includes("dropped"))).toBe(false);
+		// Neither a consumed command nor a delivered or cancelled follow-up can be recovered twice.
+		const db = new Database(join(dir, "db.sqlite"), { readonly: true });
+		try { expect(db.query("SELECT id FROM queue_drafts WHERE session_id=?").all(id)).toEqual([]); }
+		finally { db.close(); }
 		// The model never saw the command text as a prompt.
 		expect(sent.some((b) => b.includes('"/compact"'))).toBe(false);
 	});

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
+	import { TOKEN_PATH } from "../../lib/first-run";
 	import { isAcpChat } from "../../lib/agent-family";
 	import SessionLaunchSetting from "../settings/SessionLaunchSetting.svelte";
 	import Button from "../ui/Button.svelte";
@@ -335,7 +336,7 @@
 							type={showToken ? "text" : "password"}
 							bind:value={token}
 							readonly={busy}
-							placeholder={t("서버의 액세스 토큰을 붙여넣으세요")}
+							placeholder={t("토큰 붙여넣기")}
 							autocapitalize="off"
 							autocomplete="off"
 							spellcheck="false"
@@ -346,7 +347,7 @@
 					</div>
 				</FormField>
 
-				<p class="hint">{editing && !sameServerOrigin(saved()?.baseUrl ?? "", url) ? t("서버 주소가 바뀌었습니다. 토큰을 다시 입력하세요.") : t("서버의 server/data/token에서 확인하세요. 토큰은 이 기기에만 저장됩니다.")}</p>
+				<p class="hint">{editing && !sameServerOrigin(saved()?.baseUrl ?? "", url) ? t("서버 주소가 바뀌었습니다. 토큰을 다시 입력하세요.") : t("서버의 기본 토큰 위치는 {path}입니다. 토큰은 이 기기에만 저장됩니다.", { path: TOKEN_PATH })}</p>
 				<FormField label={`${t("이름")} (${tc("optional", "선택")})`}>
 					<input class="field" bind:value={name} readonly={busy} placeholder={t("예: 집 서버")} autocomplete="off" maxlength="40" />
 				</FormField>
@@ -516,8 +517,15 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.field.mono {
-		font-size: var(--fs-md);
+	.fields .field:not(:focus-visible) {
+		border-color: color-mix(in srgb, var(--text) 54%, var(--bg));
+	}
+	.fields .field::placeholder {
+		color: var(--text-faint);
+		opacity: 1;
+	}
+	@media (pointer: fine) {
+		.field.mono { font-size: var(--fs-md); }
 	}
 	.fields { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.tokenrow .field { flex: 1; min-width: 0; }

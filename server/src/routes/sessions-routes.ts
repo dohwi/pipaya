@@ -257,6 +257,21 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		schema: { params: S.IdParams, response: { 200: Type.Object({ aborted: Type.Boolean() }), ...S.errors(401, 404) } },
 		handler: async (req) => ({ aborted: await sessions.abortAndWait(req.params.id) }),
 	});
+	const draftParams = Type.Object({ id: Type.String(), draft: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }) });
+	app.get("/sessions/:id/queue/drafts/:draft", {
+		schema: { params: draftParams, response: { 200: Type.Object({
+			text: Type.String(), images: Type.Array(Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() })),
+			files: Type.Array(Type.Object({ name: Type.String(), data: Type.String(), size: Type.Integer(), mimeType: Type.String() })),
+		}), ...S.errors(400, 401, 403, 404) } },
+		handler: async ({ params }, reply) => {
+			reply.header("Cache-Control", "no-store");
+			return sessions.queueDrafts.read(params.id, params.draft);
+		},
+	});
+	app.delete("/sessions/:id/queue/drafts/:draft", {
+		schema: { params: draftParams, response: { 200: Type.Object({ head: S.Nullable(S.RecoveryHead) }), ...S.errors(400, 401, 403) } },
+		handler: async ({ params }) => sessions.queueDrafts.ack(params.id, params.draft),
+	});
 	app.post("/sessions/:id/queue/change", {
 		schema: { params: S.IdParams, body: Type.Object({
 			mode: Type.Union([Type.Literal("steer"), Type.Literal("follow_up")]), text: Type.String({ maxLength: 1_000_000 }),

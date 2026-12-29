@@ -41,7 +41,7 @@
 	}: {
 		api: () => Api | null;
 		start: { kind: "new"; preset?: LocalPreset } | { kind: "edit"; provider: CustomProvider };
-		onclose: (stale: boolean) => void;
+		onclose: (stale: boolean, dismiss: boolean) => void;
 		onsaved: () => void;
 		/**
 		 * Draw only the form (body and footer) for a dialog that already exists, which owns the header and the close button:
@@ -245,6 +245,7 @@
 
 	function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (editing !== null) return closeModel(); // Enter in a model only goes up one level.
 		void save();
 	}
 
@@ -267,7 +268,7 @@
 		const a = api();
 		const f = form;
 		if (!a || !f || busy || discovering) return;
-		if (editing !== null) return closeModel(); // Enter inside a model page just goes back
+		if (editing !== null) closeModel(); // An explicit Save commits the whole connection.
 		formError = "";
 		confirmClose = false;
 		const header = headerError(f);
@@ -302,20 +303,26 @@
 	else begin(newForm(start.preset));
 	// svelte-ignore state_referenced_locally
 	if (form) initial = snapshot(form);
-	/** Closing with unsaved edits asks first (save / discard / keep editing); `force` discards. */
-	const close = (force = false) => {
-		if (!force && !busy && dirty()) {
-			confirmClose = true;
-			return;
-		}
+	// Back returns to the provider list. Closing the host must ask about the same draft first.
+	let dismissHost = false;
+	function discard() {
 		form = null;
-		onclose(stale);
-	};
+		onclose(stale, dismissHost);
+	}
+	function close(dismiss = false) {
+		if (busy) return;
+		dismissHost = dismiss;
+		if (dirty()) confirmClose = true;
+		else discard();
+	}
+	export function requestDismiss() {
+		close(true);
+	}
 </script>
 
 {#snippet pickers(form: Form)}
 		{#if confirmClose}
-			<DiscardConfirm onsave={() => { confirmClose = false; void save(); }} oncancel={() => (confirmClose = false)} ondiscard={() => close(true)} />
+			<DiscardConfirm onsave={() => { confirmClose = false; void save(); }} oncancel={() => (confirmClose = false)} ondiscard={discard} />
 		{/if}
 		{#if matchFor !== null && form.rows[matchFor]}
 			{@const mr = form.rows[matchFor]!}
