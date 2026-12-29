@@ -27,7 +27,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   grip      window splitter grips must use the shared responsive length
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
   draftfit  folded Send must keep its space so typing never reflows the composer toolbar
-  viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
+  viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
             Model options and short scale questions share the Segmented scale control.
@@ -217,6 +217,9 @@ def main():
                 for m in VAR_USE.finditer(line):
                     if m.group(1) not in defined_tokens:
                         (allowed if commented(lines, i) else hits).append((where, "token", f"undefined var({m.group(1)})"))
+                if f.name in {"App.svelte", "Settings.svelte", "WorkspaceFileTree.svelte"}:
+                    if re.search(r"\b(?:min-|max-)?width\s*:[^;{}]*?\b(?:[1-9]\d?(?:\.\d+)?)vw\b", line):
+                        hits.append((where, "viewport", "Size panels with --vw, not a second CSS zoom"))
                 if f != SRC / "app.css":
                     for m in RAW_VP.finditer(line):
                         (allowed if commented(lines, i) else hits).append((where, "viewport", f"raw {m.group(0)} (use --vw / --dvh)"))

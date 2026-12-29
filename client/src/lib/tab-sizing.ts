@@ -3,7 +3,11 @@
  * is full the longest ones shrink first, down to a readable floor, after which the strip scrolls sideways.
  * The result is written as `--tab-max` on the strip (a `<length>` in px, never `none`: `calc(var(--tab-max) - X)`
  * inside `clamp()` would turn invalid and reopen the pill overflow bug of ec1415f0).
+ * Everything is measured in layout px: with the CSS root zoom of `ui-scale.ts` `getBoundingClientRect` is in viewport px,
+ * while `clientWidth`, `scrollLeft` and the length we write stay in layout px (a CSS `zoom` multiplies rects only).
  */
+
+import { cssZoom } from "./ui-scale";
 
 /** The cap while everything fits: far wider than any tab */
 export const TAB_UNBOUNDED = 9999;
@@ -82,8 +86,8 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean; openMin?
 	};
 	const slots = () => (bar ? Array.from(bar.children).filter((c) => c.classList.contains("ctlslot")) : []);
 
-	/** The bar's width without its padding and the controls beside the strip */
-	function available(): number {
+	/** The bar's width without its padding and the controls beside the strip, in layout px (`zoom` divides the rects) */
+	function available(zoom: number): number {
 		if (!bar) return 0;
 		const cs = view.getComputedStyle(bar);
 		let w = bar.clientWidth - num(cs.paddingLeft) - num(cs.paddingRight);
@@ -92,9 +96,9 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean; openMin?
 			if (s.display === "none") continue;
 			if (slot.classList.contains("count")) {
 				// flex: 1 0 auto stretches it: only its padding and its button count
-				w -= num(s.paddingLeft) + num(s.paddingRight) + (slot.firstElementChild?.getBoundingClientRect().width ?? 0);
+				w -= num(s.paddingLeft) + num(s.paddingRight) + (slot.firstElementChild?.getBoundingClientRect().width ?? 0) / zoom;
 			} else {
-				w -= slot.getBoundingClientRect().width;
+				w -= slot.getBoundingClientRect().width / zoom;
 			}
 		}
 		return w;
@@ -109,7 +113,9 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean; openMin?
 			raf = 0;
 		}
 		if (disposed || paused || !bar) return;
-		const avail = available();
+		// one root read per measure (never per tab): resizes keep reusing the cached natural geometry
+		const zoom = cssZoom(strip.ownerDocument);
+		const avail = available(zoom);
 		const prevScrollLeft = strip.scrollLeft;
 		let geom = recalcNatural ? null : natural;
 		const touchedUnbounded = geom === null;
@@ -117,12 +123,12 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean; openMin?
 			strip.style.setProperty("--tab-max", px(TAB_UNBOUNDED));
 			const cs = view.getComputedStyle(strip);
 			const padRight = num(cs.paddingRight);
-			const origin = strip.getBoundingClientRect().left - strip.scrollLeft;
+			const origin = strip.getBoundingClientRect().left / zoom - strip.scrollLeft;
 			let maxRight = -Infinity;
 			const items: HTMLElement[] = [];
 			for (const child of Array.from(strip.children) as HTMLElement[]) {
 				if (child.classList.contains("slide-ind")) continue;
-				maxRight = Math.max(maxRight, child.getBoundingClientRect().right);
+				maxRight = Math.max(maxRight, child.getBoundingClientRect().right / zoom);
 				if (child.classList.contains("tab")) {
 					if (!child.querySelector(".inline-rename")) items.push(child);
 				} else if (child.classList.contains("gbox")) {
@@ -130,7 +136,7 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean; openMin?
 				}
 			}
 			const totalNatural = Number.isFinite(maxRight) ? Math.max(0, maxRight - origin + padRight) : 0;
-			const widths = items.map((e) => e.getBoundingClientRect().width);
+			const widths = items.map((e) => e.getBoundingClientRect().width / zoom);
 			const fixed = Math.max(0, totalNatural - widths.reduce((s, w) => s + w, 0));
 			geom = { fixed, widths, open: items.findIndex((e) => e.classList.contains("on")) };
 			natural = geom;

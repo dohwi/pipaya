@@ -1,3 +1,4 @@
+import { cssZoom } from "./ui-scale";
 import { released } from "./pointer";
 
 const THRESHOLD = 4;
@@ -29,7 +30,7 @@ export function dragScroll(node: HTMLElement) {
 			node.style.cursor = "grabbing";
 			node.style.userSelect = "none";
 		}
-		node.scrollLeft = startLeft - dx;
+		node.scrollLeft = startLeft - dx / cssZoom(node.ownerDocument);
 	}
 	function end(e: PointerEvent) {
 		if (e.pointerId !== pointerId) return;

@@ -2,7 +2,7 @@
 """Audit focus rings: walk every screen with the keyboard and report each ring that is cut off by a scroll box or a clipping
 parent (`overflow: hidden / auto / clip`), or that runs off the window.
 
-Usage: python3 scripts/ui-focus.py [--size 1440x900]... [--seed [--echo]] [--only a,b] [--out DIR] [--max-tabs 256]
+Usage: python3 scripts/ui-focus.py [--size 1440x900]... [--seed [--echo]] [--only a,b] [--out DIR] [--max-tabs 384]
 Needs .agents/bin/dev-up.sh to have run (this worktree's own dev pair). `--seed` adds a few conversations, a terminal and a
 split tab first, so the tab strip and the tab overview have cards.
 
@@ -31,7 +31,7 @@ ap.add_argument("--echo", action="store_true", help="with --seed: also run a too
 ap.add_argument("--only", help="comma-separated screen names")
 ap.add_argument("--theme", default="dark", choices=["dark", "light"], help="colour scheme (rings and clipping do not change with it; light is a spot check)")
 ap.add_argument("--out", help="screenshots of each cut ring (default: <worktree>/tmp/ui-focus)")
-ap.add_argument("--max-tabs", type=int, default=256, help="Tab presses per screen")
+ap.add_argument("--max-tabs", type=int, default=384, help="Tab presses per screen (the catalogue has up to 150 pairs of controls)")
 a = ap.parse_args()
 sizes = a.size or ["1440x900", "820x1180", "390x844"]
 out = pathlib.Path(a.out).resolve() if a.out else root / "tmp/ui-focus"
@@ -84,7 +84,7 @@ MODELS = settings("모델") + ['.subtabs button:has-text("API")']
 CONNECT = MODELS + ['button:text-is("API 연결 추가")']
 API_KEY = CONNECT + ['.cm [role="tab"]:text-is("API")']
 EDIT = MODELS + ['[data-provider="fake"] button:text-is("수정")']
-MODEL = EDIT + [".mopen"]
+MODEL = EDIT + ['.fform [role="tab"]:has-text("모델")', ".fform .mopen"]
 GRAPH = ['button.navbtn[aria-label="그래프 뷰"]']
 # The last selector is a postcondition: a successful click need not mean that the intended page actually opened.
 SCREENS = [
@@ -92,13 +92,13 @@ SCREENS = [
     ("main", CHAT, '.statusline'),
     ("work", ["open:도구 실행"], '.work'),
     ("tab-overview", CHAT + ['[data-part="tab-count"] >> visible=true'], '[role="dialog"] .card'),
-    *[(f"settings-{n}", settings(n), f'.pane[role="tabpanel"]:has(> .phead h3:text-is("{n}")), .modal:has(.layout.phone) > .mh h2:text-is("{n}")') for n in SETTINGS],
+    *[(f"settings-{n}", settings(n), f'.pane[role="tabpanel"]:has(> .phead h3:text-is("{n}")), .layout.strip .nav button.on:has(.nl:text-is("{n}")), .modal:has(.layout.phone) > .mh h2:text-is("{n}")') for n in SETTINGS],
     ("settings-search", ["button.settings", 'fill:.searchbar input|모델'], '.hits button'),
     ("server-add", ["button.settings", 'button[aria-label="서버 추가"]'], '[role="dialog"][aria-label="서버 추가"]'),
     ("connect", CONNECT, '.cm .tabpane'),
     ("connect-api", API_KEY, '.cm .item:has-text("OpenAI 호환")'),
     ("connection-new", API_KEY + ['.cm .item:has-text("OpenAI 호환")'], '.cm .fform'),
-    ("connection-edit", EDIT, '.fform .mopen'),
+    ("connection-edit", EDIT, '.fform [role="tab"]:has-text("연결 정보")'),
     ("discard-connection", EDIT + ['fill:.fform input[placeholder="예: 내 프록시"]|audit', "key:Escape"], '[role="alertdialog"]'),
     ("connection-model", MODEL, '.fform .iconpick'),
     ("model-strength", MODEL + ['.caprow:has-text("추론") [role="switch"]'], '[aria-label="새 대화 기본 강도"] button[aria-pressed="true"]'),

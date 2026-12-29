@@ -205,6 +205,29 @@ describe("store/ui-overlay", () => {
 });
 
 describe("shell/sidebar-resize", () => {
+  test("CSS zoom scales the panel delta, not the pointer threshold", () => {
+    const before = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", { configurable: true, value: {
+      documentElement: {style: {getPropertyValue: (key: string) => key === "--ui-zoom" ? "1.5" : ""}},
+    }});
+    try {
+      for (const side of ["left", "right"] as const) {
+        let width = 300;
+        const ctrl = new EdgeResizeController({
+          isCollapsed: () => false, setCollapsed: () => {}, shownWidth: () => width,
+          setWidth: w => { width = w; },
+        }, { side, minWidth: 200, maxWidth: 420, collapsedWidth: 40 });
+        ctrl.down({clientX: 300} as PointerEvent);
+        ctrl.move({clientX: 360, buttons: 1, pointerType: "mouse"} as PointerEvent);
+        ctrl.up();
+        expect(width).toBe(side === "left" ? 340 : 260);
+      }
+    } finally {
+      if (before) Object.defineProperty(globalThis, "document", before);
+      else Reflect.deleteProperty(globalThis, "document");
+    }
+  });
+
   test("snaps shut mid-drag with hysteresis, unfolds by dragging from rail, toggles on click, and handles keyboard", () => {
     let width = 288;
     let persistedW = 288;

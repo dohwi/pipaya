@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { cssZoom } from "../../lib/ui-scale";
 	import { chatIntent } from "../../lib/chat-intent";
 	import { sessionTitle } from "../../lib/session-title";
 	import { parentLabel, peerLabel } from "../../lib/peers";
@@ -265,8 +266,8 @@
 		if (!strip || !(e.target instanceof HTMLElement) || !e.target.matches(":focus-visible")) return;
 		const r = e.target.getBoundingClientRect();
 		const box = strip.getBoundingClientRect();
-		if (r.left < box.left) strip.scrollLeft -= box.left - r.left + 8;
-		else if (r.right > box.right) strip.scrollLeft += r.right - box.right + 8;
+		if (r.left < box.left) strip.scrollLeft -= (box.left - r.left) / cssZoom() + 8;
+		else if (r.right > box.right) strip.scrollLeft += (r.right - box.right) / cssZoom() + 8;
 	}
 	/** A double click on the strip's empty part (not a tab, chip, label or button): a new chat where "+" would start one */
 	function blankDouble(e: MouseEvent) {
@@ -901,6 +902,12 @@
 		}
 		.tab.on .x {
 			color: var(--text-dim);
+		}
+		/* Extend towards the edge, not over the title. Leave 1px for fractional zoom / hit rounding. */
+		.x.tap::after {
+			left: -3px;
+			width: calc(100% + 7px);
+			transform: translateY(-50%);
 		}
 	}
 	/* where the × sits after the title (touch, the phone strip) it has room of its own: no backing, no fade */

@@ -3,6 +3,7 @@
 	import StatusDot from "./StatusDot.svelte";
 	import Icon, { type IconName } from "./Icon.svelte";
 	import { verticalFade } from "../../lib/edge-fade";
+	import { popupListHeight, popupViewport } from "../../lib/ui-scale";
 	import { portal } from "../../lib/dialog";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
@@ -106,7 +107,7 @@
 	/** where focus goes back to: the trigger, or the button the anchor sits in */
 	const home = () => (anchored ? (anchor?.closest<HTMLElement>("button") ?? anchor) : editable ? trigger?.querySelector("input") : trigger);
 	let active = $state(-1);
-	let pos = $state({ left: 0, top: 0, width: 0, maxHeight: 280, up: false });
+	let pos = $state({ left: 0, inset: 0, width: 0, maxWidth: 0, maxHeight: 280, up: false });
 	let draft = $state<string | null>(null);
 
 	const selected = $derived(options.findIndex((o) => o.value === value));
@@ -119,18 +120,21 @@
 		const at = anchored ? anchor : trigger;
 		if (!at) return;
 		const r = at.getBoundingClientRect();
-		const below = window.innerHeight - r.bottom - 12;
-		const above = r.top - 12;
+		const v = popupViewport();
+		const top = r.top / v.zoom, bottom = r.bottom / v.zoom;
+		const above = top - v.top - 14, below = v.bottom - bottom - 14; // 6px to the field, 8px to the edge
 		const want = Math.min(320, options.length * (hinted ? 54 : 35) + 10 + (note ? 48 : 0));
 		const up = below < want && above > below;
-		// hinted lists get a fixed width so the hints wrap there; any list stays 8px inside the window
-		const w = Math.min(Math.max(r.width, !centerMenu && (hinted || note) ? 280 : 160), window.innerWidth - 16);
+		const triggerWidth = r.width / v.zoom;
+		const width = Math.min(Math.max(triggerWidth, !centerMenu && (hinted || note) ? 280 : 160), v.width - 16);
+		const desired = r.left / v.zoom + (centerMenu ? (triggerWidth - width) / 2 : 0);
+		const left = Math.max(v.left + 8, Math.min(desired, v.right - width - 8));
+		const maxHeight = popupListHeight(v.height, up ? above : below, want, note ? 320 : 280);
 		pos = {
-			left: Math.max(8, Math.min(centerMenu ? r.left + (r.width - w) / 2 : r.left, window.innerWidth - w - 8)),
-			top: up ? r.top - 6 : r.bottom + 6,
-			width: w,
-			maxHeight: Math.max(120, Math.min(note ? 320 : 280, up ? above : below)),
-			up,
+			left, width, up, maxHeight, maxWidth: v.right - left - 8,
+			inset: up
+				? window.innerHeight / v.zoom - Math.max(v.top + 8 + maxHeight, Math.min(top - 6, v.bottom - 8))
+				: Math.min(v.bottom - 8 - maxHeight, Math.max(bottom + 6, v.top + 8)),
 		};
 	}
 	async function show() {
@@ -277,6 +281,16 @@
 			hide();
 		}
 	}
+	$effect(() => {
+		if (!open || !window.visualViewport) return;
+		const viewport = window.visualViewport;
+		viewport.addEventListener("resize", place);
+		viewport.addEventListener("scroll", place);
+		return () => {
+			viewport.removeEventListener("resize", place);
+			viewport.removeEventListener("scroll", place);
+		};
+	});
 	function onresize() {
 		if (!open) return;
 		if (editable && document.activeElement === trigger?.querySelector("input")) {
@@ -370,9 +384,10 @@
 		in:surfaceIn={{ y: pos.up ? 4 : -4 }}
 		out:surfaceOut={{ y: pos.up ? 4 : -4 }}
 		style:left="{pos.left}px"
-		style:top={pos.up ? undefined : `${pos.top}px`}
-		style:bottom={pos.up ? `${window.innerHeight - pos.top}px` : undefined}
+		style:top={pos.up ? undefined : `${pos.inset}px`}
+		style:bottom={pos.up ? `${pos.inset}px` : undefined}
 		style:min-width="{pos.width}px"
+		style:max-width="{pos.maxWidth}px"
 		style:width={centerMenu || hinted || note ? `${pos.width}px` : undefined}
 		style:max-height="{pos.maxHeight}px"
 		onpointerdown={(e) => e.preventDefault()}

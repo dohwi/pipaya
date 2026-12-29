@@ -248,7 +248,7 @@
 
 <svelte:window onkeydowncapture={onKey} onkeyupcapture={onKeyUp} onblur={stop} />
 
-<section>
+<section class="bindings">
 	<div class="tools">
 		<SearchField label={t("단축키 검색")} bind:value={filter} />
 		<Button size="sm" onclick={() => { stop(); searching = true; view = "all"; app.prefs.recordingKey = true; }}>{searching ? t("키를 누르세요…") : t("키로 찾기")}</Button>
@@ -584,18 +584,58 @@
 		justify-content: flex-end;
 		margin-top: 4px;
 	}
-	/* phones: the description gets the full width and the key controls sit on their own line under it */
-	@media (max-width: 640px) {
+	.bindings { container: bindings / inline-size; }
+	/* A long translation may borrow space from a short neighbour. At the smallest widths use two rows. */
+	.bindings > :global(.seg.full) {
+		display: flex;
+		flex-wrap: wrap;
+	}
+	.bindings > :global(.seg.full > button) {
+		flex: 1 0 0;
+		min-width: min-content;
+		padding-inline: 8px;
+	}
+	@container bindings (max-width: 320px) {
+		.bindings > :global(.seg.full > button) { padding-inline: 4px; }
+	}
+	@container bindings (max-width: 260px) {
+		.bindings > :global(.seg.full > button) {
+			flex-basis: 50%;
+			min-width: 0;
+			white-space: normal;
+			overflow-wrap: anywhere;
+			min-height: var(--control-h-sm);
+			height: auto;
+			padding-block: 4px;
+		}
+	}
+	@container bindings (max-width: 184px) {
+		.bindings > :global(.seg.full > button) { flex-basis: 100%; }
+	}
+	/* Let the content decide: the settings column may be narrow even on a tablet. */
+	@container bindings (max-width: 460px) {
 		li {
 			flex-wrap: wrap;
 			row-gap: 8px;
 		}
 		.what {
 			flex-basis: 100%;
+			overflow-wrap: anywhere;
 		}
 		.key {
 			flex: 1;
+			min-width: 0;
+			height: auto;
+			min-height: var(--control-h-sm);
+			white-space: normal;
+			overflow-wrap: anywhere;
+			padding-inline: 4px;
 		}
+	}
+	@container bindings (max-width: 212px) {
+		.key { flex-basis: 100%; }
+		.slot { display: none; }
+		li { justify-content: flex-end; }
 	}
 	/* touch: the 44px hit box fills the 8px gap edge to edge (height stays 44px) without covering a neighbour */
 	@media (pointer: coarse) {

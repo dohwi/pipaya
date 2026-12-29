@@ -68,7 +68,7 @@
 		variant === "cards"
 			? { selector: "button.on", variant: "outline" as const, radius: "var(--radius-control)", mirror: ["data-tone"] }
 			: variant === "underline"
-				? { selector: "button.on", variant, edge: "bottom" as const, thickness: 2 }
+				? { selector: "button.on", revealX: full, variant, edge: "bottom" as const, thickness: 2 }
 				: { selector: "button.on", variant: variant === "ring" ? ("ring" as const) : ("fill" as const), radius: "0" }, // a cell's fill: square, the frame clips its outer corners
 	);
 	const box = $derived(variant === "cards" ? "cards" : variant === "underline" ? "utabs" : "seg");
@@ -193,7 +193,8 @@
 		outline-offset: -2px;
 	}
 	.utabs.full > button {
-		flex: 1 0 auto;
+		flex: 1 0 0;
+		min-width: max-content; /* equal when they fit; long translations keep the strip scrollable */
 	}
 	@media (hover: hover) {
 		.utabs > button:hover:not(:disabled) {

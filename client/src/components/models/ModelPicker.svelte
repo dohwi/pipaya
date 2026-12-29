@@ -103,6 +103,7 @@
 	/* Query the room left after attach, voice, lock and the current send actions, not the pane. */
 	.model-slot {
 		container: model-slot / inline-size;
+		line-height: 20px;
 		flex: 1;
 		min-width: 0;
 	}

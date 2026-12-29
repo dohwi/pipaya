@@ -856,7 +856,8 @@
 	let numberWidths = $state<Partial<Record<Activity, number>>>({});
 	const workFit = $derived.by(() => {
 		const digits = URGENCY.flatMap((s) => (s !== "idle" && app.workSummary.counts[s] ? [String(Math.min(app.workSummary.counts[s], 100)).length] : []));
-		if (!workW || !digits.length) return "";
+		if (!workW) return "";
+		if (!digits.length) return workW < workNameW + 48 ? "nameless" : "";
 		const need = (icon: number) => digits.reduce((w, d) => w + 8 + icon + 2 + d * 7, (digits.length - 1) * 4);
 		const room = workW - 44;
 		if (need(12) <= room - workNameW - 4) return "";
@@ -894,7 +895,7 @@
 	<!-- the logo is the app's own: no extension part or style hook here (lib/pipaya-logo.ts) -->
 	<div class="brandrow" data-logo-frame>
 		<PipayaMark tone="color" size={26} />
-		<Wordmark size={16} />
+		<span class="brandname"><Wordmark size={16} /></span>
 		<!-- folds the sidebar into the rail; on a phone it closes the drawer instead (it had no visible way out but the scrim) -->
 		<div class="brandactions">
 			<IconButton icon="search" label={t("대화 찾기")} title={app.prefs.bindings.findChat ? `${t("대화 찾기")} (${formatCombo(app.prefs.bindings.findChat)})` : t("대화 찾기")} onclick={() => { app.sidebar.open = false; findChat(); }} />
@@ -971,7 +972,13 @@
 		padding-top: var(--sat);
 		padding-left: var(--sal);
 	}
+	.brandname { display: flex; }
+	/* A zoomed drawer can be narrower than the desktop grip minimum. Keep both actions and the mark. */
+	@container brand (max-width: 160px) {
+		.brandname { display: none; }
+	}
 	.brandrow {
+		container: brand / inline-size;
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -1015,6 +1022,7 @@
 		--fade-h: 32px;
 	}
 	.list {
+		container: sidebar-list / inline-size;
 		--band: color-mix(in srgb, var(--text) 3.5%, var(--bg-side));
 		position: relative;
 		flex: 1;
@@ -1236,6 +1244,7 @@
 		gap: 4px;
 	}
 	.wcount {
+		flex: none; /* The last count wraps out whole, never part of its icon. */
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -1387,6 +1396,22 @@
 	}
 	:global(:where(.side) .grp .item.member.active .title) {
 		color: var(--text);
+	}
+	/* CSS-zoomed drawers can be narrower than the 220px desktop minimum. Give the name back
+	   one indentation step at a time. Move the elbow with its parent, never the action column. */
+	@container sidebar-list (width < 212px) {
+		.list :global(.dirblock.inproj) { --project-step: 0px; }
+	}
+	@container sidebar-list (width < 188px) {
+		.list :global(.grp.railed > .members > .panes .item.member .open),
+		.list :global(.item.nested:not(.grprow) .open) { padding-left: 19px; } /* one column in from the fold */
+		.list :global(.grp:not(.railed) .item.member .open),
+		.list :global(.grp.railed > .members > .item.member .open) { padding-left: 39px; } /* children only, not the panes */
+		.list :global(.gfold) { margin-left: 1px; } /* fold arrow centred on the first column */
+		.list :global(.grprail) { left: 4px; }
+		.list :global(.members .item .branch) { left: 26.25px; }
+		.list :global(.members .tree-path) { left: 30.25px; }
+		.list :global(.srvhead .sicon.online) { display: none; }
 	}
 	/* the row in the air: it keeps its place, faded (dropping it on itself does nothing) */
 	:global(:where(.side) .item.carried),

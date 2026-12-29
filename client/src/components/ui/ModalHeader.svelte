@@ -58,7 +58,7 @@
 	{/if}
 	{#if lead}<span class="mh-lead">{@render lead()}</span>{/if}
 	<div class="mh-title">
-		<h2 {id} class:detail={!!detail} data-tip={detail?.title}>{detail?.title ?? title}{#if !detail}{@render titleExtra?.()}{/if}</h2>
+		<h2 {id} class:detail={!!detail || (!!onback && !sub && !titleExtra)} data-tip={detail?.title}>{detail?.title ?? title}{#if !detail}{@render titleExtra?.()}{/if}</h2>
 		{#if !detail && sub}<span class="mh-sub" class:mono={subMono}>{sub}</span>{/if}
 	</div>
 	{#if actions || onclose}
@@ -105,7 +105,7 @@
 		min-width: 0;
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
+		align-items: center;
 		column-gap: 8px;
 	}
 	.mh-title > h2,
@@ -124,7 +124,7 @@
 		white-space: nowrap;
 	}
 	h2.detail {
-		/* A long extension name must not crowd the scrollable body out of a short sheet. */
+		/* Long page and extension names get a second line but must leave room for the body. */
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 2;

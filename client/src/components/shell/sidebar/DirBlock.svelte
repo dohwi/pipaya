@@ -192,7 +192,7 @@
 	}
 	.dirblock.inproj.before::before,
 	.dirblock.inproj.after::after {
-		left: 20px; /* aligns with the indented folder row (.dirblock.inproj > .dir margin-left: 20px) */
+		left: var(--project-step, 20px); /* align with the indented folder row */
 	}
 	.dirblock.before::before {
 		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the block */
@@ -279,8 +279,11 @@
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	.dparent.twin {
-		min-width: 32px; /* keep twin disambiguation visible even beside a long folder name */
+		min-width: min(32px, 100%); /* the distinguishing path must not run into the list button */
 		text-overflow: ellipsis;
+	}
+	@container sidebar-list (width < 188px) {
+		.dlabel:has(.twin) .dname { display: none; } /* the repeated name yields to the distinguishing path */
 	}
 	/* Branch subpaths reveal the branch on hover; disambiguating paths stay visible. */
 	@media (hover: hover) {
@@ -324,7 +327,7 @@
 	/* a folder inside a project: one step in, under the project's icon (x 48 -> chevron, x 68 -> branch icon) */
 	.dirblock.inproj > .dir {
 		margin-top: 0;
-		margin-left: 20px; /* the 20px column step; a margin, so the highlight starts at the folder's own column, not the project's */
+		margin-left: var(--project-step, 20px); /* the 20px column step; a margin, so the highlight starts at the folder's own column, not the project's */
 	}
 	.dirblock.inproj:first-child > .dir {
 		margin-top: 1px; /* rows sit 1px apart, like .item */
