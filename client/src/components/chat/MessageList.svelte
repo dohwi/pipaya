@@ -540,6 +540,7 @@
 							<div class="notice-row">
 								<Notice
 									tone={u.item.tone === "warn" ? "warn" : u.item.tone === "ok" ? "ok" : "danger"}
+									icon={u.item.resumable && u.item.tone === "error" ? "alert-circle" : undefined}
 									role={u.item.tone === "warn" || u.item.tone === "ok" ? "status" : "alert"}
 								>
 									{u.item.text}
@@ -767,26 +768,8 @@
 		line-height: 24px;
 	}
 	.notice-row {
+		container: notice-actions / inline-size;
 		margin: 8px 0;
-	}
-	@media (max-width: 640px) {
-		.notice-row :global(.notice:has(> .action .btn)) {
-			flex-wrap: wrap;
-			align-items: flex-start;
-			padding: 8px 12px;
-		}
-		.notice-row :global(.notice:has(> .action .btn) > svg) {
-			margin-top: 2px; /* 16px icon centred on the 20px first line: (20 - 16) / 2 = 2px */
-		}
-		.notice-row :global(.notice:has(> .action .btn) > .text) {
-			flex: 1 1 0; /* keeps the icon on the text line; only the button wraps */
-		}
-		.notice-row :global(.notice:has(> .action .btn) > .action) {
-			flex-basis: 100%;
-		}
-		.notice-row :global(.notice:has(> .action .btn) > .action .btn) {
-			width: 100%;
-		}
 	}
 	.seeking {
 		position: absolute;

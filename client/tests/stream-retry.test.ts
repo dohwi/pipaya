@@ -144,6 +144,34 @@ describe("a reply cut off mid-stream", () => {
 		expect(note?.kind === "notice" && !note.resumable && note.text.includes("/budget off")).toBe(true);
 	});
 
+	test("a loop failure has one persistent, retryable error, not an extra run_limit notice", () => {
+		const chat = setup();
+		const reason = "Stopped: the same tool call was repeated 6 times in a row.";
+		chat.apply(event("run_started", { mode: "prompt" }));
+		chat.apply(event("message_end", { seq: 1, message: assistant("checking", "toolUse") }));
+		chat.apply(event("run_limit", { reason }));
+		chat.apply(event("message_end", { seq: 2, message: { ...assistant("", "error"), content: [], errorMessage: reason } }));
+		chat.apply(event("run_finished", { status: "error", cause: "limit", error: reason, queuePreserved: true }));
+		expect(chat.items).toHaveLength(2);
+		expect(chat.items.at(-1)).toMatchObject({ kind: "assistant", seq: 2, stopReason: "error", error: reason });
+		chat.apply(event("run_started", { mode: "retry", droppedSeq: 2 }));
+		chat.apply(event("message_end", { seq: 2, message: assistant("finished") }));
+		expect(chat.items).toHaveLength(2);
+		expect(chat.items.at(-1)).toMatchObject({ seq: 2, stopReason: "stop" });
+	});
+
+	test("a loop stop upgrades a partial CLI abort and keeps its text", () => {
+		const chat = setup();
+		const reason = "Stopped: the same tool error repeated 5 times in a row.";
+		chat.apply(event("run_started"));
+		chat.apply(event("run_limit", { reason }));
+		chat.apply(event("message_end", { seq: 1, message: assistant("partial", "aborted") }));
+		chat.apply(event("run_finished", { status: "error", cause: "limit", error: reason }));
+		expect(chat.items).toHaveLength(1);
+		expect(chat.lastAssistant).toMatchObject({ kind: "assistant", stopReason: "error", error: reason });
+		expect(chat.lastAssistant?.blocks[0]).toEqual({ type: "text", text: "partial" });
+	});
+
 	test("run_limit drops empty failed reply, rolls back lastSeq, and manual retry clears the limit notice", () => {
 		const chat = setup();
 		chat.apply(event("message_end", { seq: 1, message: { role: "user", content: [{ type: "text", text: "go" }], timestamp: Date.now() } }));

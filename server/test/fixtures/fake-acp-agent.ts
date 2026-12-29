@@ -472,6 +472,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "ignore cancel": text("waiting"); continue;
 				// End on punctuation: a trailing base64url character can be buffered by stream redaction until the next chunk.
 				case "hang": hanging = id; text("waiting…"); continue;
+				case "repeat tool until cancelled":
+					hanging = id;
+					for (let i = 0; i < 6; i++) {
+						update("tool_call", { toolCallId: `poll-${i}`, kind: "execute", title: "Poll", rawInput: { command: "poll" }, status: "completed" });
+						text("checking…");
+					}
+					continue;
 				// a long turn: one tool runs for a while, then the turn keeps going (text) until cancelled
 				case "slow tool then hang": {
 					hanging = id;
