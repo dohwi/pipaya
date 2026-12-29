@@ -28,6 +28,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
   draftfit  folded Send must keep its space so typing never reflows the composer toolbar
+  footerfit empty metrics must not push a lone setup button to the edge
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
@@ -203,6 +204,8 @@ def main():
                 row = "interrupt" if f.name == "AssistantMessage.svelte" else "notice-row"
                 if not re.search(rf"\.{row}\s*\{{[^{{}}]*container:\s*notice-actions\s*/\s*inline-size", nc):
                     hits.append((str(f.relative_to(ROOT)), "noticefit", f"Use the shared notice-actions container on .{row}"))
+            if f.name == "StatusLine.svelte" and re.search(r'\[data-align[^]]*\]\s+\.metrics:not\(:has\(', nc):
+                hits.append((str(f.relative_to(ROOT)), "footerfit", "Collapse empty metrics independently of footer alignment"))
             if f.name == "SendControls.svelte":
                 for m in re.finditer(r"\.slot\.folded\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:display|position|(?:min-|max-)?(?:width|inline-size)|flex(?:-basis)?|padding[\w-]*|margin[\w-]*)\s*:", m[1]):

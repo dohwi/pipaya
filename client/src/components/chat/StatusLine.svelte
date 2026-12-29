@@ -393,6 +393,7 @@
 	.statusline {
 		display: flex;
 		align-items: center;
+		justify-content: center; /* A lone setup button; populated start-aligned metrics fill the spare width. */
 		column-gap: 8px;
 		min-height: 32px; /* Reserve one 24px item plus the top gap before readings arrive. */
 		padding-top: 8px; /* Composer already provides both horizontal gutters. */
@@ -446,14 +447,11 @@
 		color: var(--text);
 		background: var(--bg-active);
 	}
-	.statusline[data-align="center"] {
-		justify-content: center;
-	}
 	.statusline[data-align="center"] .metrics {
 		flex: 0 1 auto;
 		justify-content: safe center;
 	}
-	.statusline[data-align="center"] .metrics:not(:has(> *)) { display: none; }
+	.statusline .metrics:not(:has(> *)) { display: none; }
 	/* Only the metrics scroll, never the pane. */
 	.metrics {
 		display: flex;

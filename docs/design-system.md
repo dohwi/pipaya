@@ -308,6 +308,7 @@ Applies to `ToolCard`, `QuestionReply` and the work box. Measured on 320 / 390 /
 - **Input space.** In a multi-question block with free text, a question without an input holds the input's 40px. Allow the height to grow with the options and descriptions.
 - **Answers can be given in any order**: after an answer the block goes to the next unanswered question, else the first unanswered one before it; it sends only when every question has an answer.
 - **Follow-up suggestions**: plus to fill the composer, standard icon button with an arrow to send directly. Both have separate 44px touch targets. **Side questions** (`/btw`): give the question a full row up to 600px pane width. It scrolls after three lines, separately from the answer, which follows rendered content until the reader scrolls up.
+- **Composer footer** (`StatusLine`): when no readings are visible, center the lone setup button under its own input. Keep the row height and hit area stable. With readings, respect the chosen start or center alignment.
 - **Chat actions** (`.chat-actions`): message footers and side-question headers use contiguous 32px `sm` buttons on every device. No extra gap or overlapping targets. Keep 14px glyphs beside message metadata and 16px in the header. Bleed only a trailing glyph to the content edge, never a timestamp. Match the side-question card to the composer’s 16px gutters and narrow the inner padding to 12px at 420px.
 
 ## 5. Breakpoints and touch
