@@ -1848,7 +1848,7 @@
 		{:else if uploadActive && sendingState}
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
-		<div class="bar" class:mic-only={micOnly} data-part="composer.bar">
+		<div class="bar" data-part="composer.bar">
 			<div class="tools" class:compact-tools={compactTools} class:busy-tools={running} inert={locked}>
 			{#if useAttachmentMenu}
 				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={compactTools ? t("첨부 및 입력창 잠금") : t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
@@ -2082,20 +2082,24 @@
 	.tools, .send-slot {
 		display: flex;
 		align-items: center;
-		gap: inherit;
+		gap: 4px;
 		min-width: 0;
-		transition: opacity var(--motion-normal) var(--ease-std), margin var(--motion-fast) var(--ease-std);
+		transition: opacity var(--motion-normal) var(--ease-std);
 	}
 	/* Reserve the full send stack, including both sets while they crossfade. */
 	.send-slot {
 		flex: none;
 	}
-	/* Cancel the flex gap on the wrapper, not inside its zero-width content. */
-	.mic-only .send-slot {
-		margin-inline-start: -4px;
+	/* Only the built-in folded Send lends its place to the mic. Both keep their layout width. */
+	.bar > :global(.voice) {
+		transition: translate var(--motion-fast) var(--ease-std);
+	}
+	.bar:has(> .send-slot :global(.slot.folded)) > :global(.voice) {
+		translate: calc(100% + var(--composer-action-gap));
+		z-index: 1; /* keep the mic clickable above the inert send slot */
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.tools, .send-slot { transition: none; }
+		.tools, .send-slot, .bar > :global(.voice) { transition: none; }
 	}
 	.tools {
 		flex: 1;
@@ -2181,22 +2185,18 @@
 		--glow-base: var(--border-strong);
 	}
 	.bar {
+		--composer-action-gap: 4px;
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: var(--composer-action-gap);
 		padding: 4px 8px 8px;
 	}
-	.tools > :global(.iconbtn:first-child) {
-		/* Keep the entire 38px target inside the box; offset only the clip ink. */
-		margin-inline-start: -8px;
-		outline-offset: -2px;
-	}
-	.tools > :global(.iconbtn:first-child svg) {
-		transform: translateX(-3px);
-		transition: transform var(--motion-fast) var(--ease-std);
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.tools > :global(.iconbtn:first-child svg) { transition: none; }
+	/* Separate adjacent 44px touch targets, including the running stack and its 32px variant. */
+	@media (pointer: coarse) {
+		.bar { --composer-action-gap: 8px; }
+		@container (max-width: 340px) {
+			.bar { --composer-action-gap: 12px; }
+		}
 	}
 	.capture-status {
 		min-width: 0;
@@ -2218,12 +2218,6 @@
 	}
 	/* narrow pane (split group, small window): tighter paddings and smaller type instead of wrapping or overlapping */
 	@container (max-width: 480px) {
-		.tools > :global(.iconbtn:first-child) {
-			margin-inline-start: -4px;
-		}
-		.tools > :global(.iconbtn:first-child svg) {
-			transform: translateX(-7px);
-		}
 		.input-surface {
 			--stop-inset: 4px;
 		}
@@ -2231,7 +2225,6 @@
 			padding: 0 16px max(16px, calc(10px + var(--sab))); /* safe bottom spacing on mobile so statusline never clips */
 		}
 		.bar {
-			gap: 4px;
 			padding: 4px;
 			min-width: 0;
 		}
@@ -2241,21 +2234,11 @@
 			--composer-line: 12px;
 			--composer-radius: calc(var(--radius-panel) * 1.125); /* 18 at the default 16, a narrow pane's smaller box */
 		}
-
-	}
-
-	/* Two unfilled icons: center both in their targets instead of matching a filled send rim. */
-	.mic-only .tools {
-		margin-inline-start: 8px;
-	}
-	@container (max-width: 480px) {
-		.mic-only .tools { margin-inline-start: 4px; }
 	}
 	@container (max-width: 340px) {
-		.mic-only .tools { margin-inline-start: 1px; } /* 32px mic vs 38px clip: half the difference */
-	}
-	.mic-only .tools > :global(.iconbtn:first-child svg) {
-		transform: none;
+		/* Match the 32px end control's center while preserving the 38px attach target. */
+		.bar:has(> .tools) { padding-inline-start: 1px; }
+		.tools > :global(.iconbtn:first-child) { outline-offset: -2px; }
 	}
 
 	/* persistent side panel: the scrollbar thumb shows only while hovered or focused (no layout shift) */
