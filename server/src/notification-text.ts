@@ -7,6 +7,7 @@
  * can be judged without opening the app.
  */
 import { FORCE_STOP_ERROR, RESTART_RUN_ERROR, SHUTDOWN_RUN_ERROR } from "./run-guard.ts";
+import { loopError } from "./shared/loop-error.ts";
 
 export type Lang = "ko" | "en";
 
@@ -69,7 +70,11 @@ const head = (icon: string, label: string, chat: string) => `${icon} ${isDefault
 export function runText(f: RunFacts, l: Lang): Text {
   const w = WORDS[l];
   if (f.status === "error") {
-    const err = f.error === SHUTDOWN_RUN_ERROR ? w.shutdown : f.error === RESTART_RUN_ERROR ? w.restart : f.error === FORCE_STOP_ERROR ? w.forced : (f.error || w.noReason);
+    const loop = l === "ko" && loopError(f.error);
+    const err = loop ? (loop.kind === "calls" ? `같은 도구 호출이 ${loop.n}회 연속 반복돼 작업을 중단했습니다.`
+      : loop.kind === "errors" ? `같은 도구 오류가 ${loop.n}회 연속 발생해 작업을 중단했습니다.`
+      : `${loop.n}단계의 도구 호출이 3회 연속 반복돼 작업을 중단했습니다.`)
+      : f.error === SHUTDOWN_RUN_ERROR ? w.shutdown : f.error === RESTART_RUN_ERROR ? w.restart : f.error === FORCE_STOP_ERROR ? w.forced : (f.error || w.noReason);
     return { title: head("⚠️", w.failed, f.title), body: preview(err, 140) };
   }
   const lead = f.answer ? preview(f.answer) : w.noAnswer;

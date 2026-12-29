@@ -9,6 +9,7 @@ import {
 	BG_RING_BUFFER_BYTES,
 	cancelProcessStreams,
 	isProcessGroupAlive,
+	MAX_IMPLICIT_OUTPUT_WAITS,
 	OutputRingBuffer,
 } from "../src/bg-bash.ts";
 import type { Config } from "../src/config.ts";
@@ -129,6 +130,55 @@ describe("background bash tool & manager", () => {
 			expect((await poll("output", 1, 0)).waited).toBe(false);
 			expect((await poll("output", 0.02, ready.nextOffset)).waited).toBe(true);
 			expect((await poll("wait", 0)).waited).toBe(false);
+		} finally {
+			await mgr.shutdown();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("only identical output reads of a running job wait implicitly; progress and exit wake them", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pipaya-bg-implicit-"));
+		const mgr = new BackgroundBashManager();
+		try {
+			const ops = mgr.forSession("s1");
+			const { jobId } = ops.start({ cwd: dir, env: buildChildEnv(), command: "while [ ! -f go ]; do sleep 0.02; done; echo ready; sleep 60" });
+			expect((await ops.output(jobId)).waited).toBe(false);
+			const pending = ops.output(jobId);
+			await Bun.write(join(dir, "go"), "go");
+			const read = await pending;
+			expect(read.waited).toBe(true);
+			expect(read.output).toContain("ready");
+			// An incremental read is immediate at a new position. Explicit zero always wins.
+			const offset = read.nextOffset;
+			expect((await ops.output(jobId, { offset: 0 })).waited).toBe(false);
+			expect((await ops.output(jobId, { offset })).waited).toBe(false);
+			expect((await ops.output(jobId, { offset, waitSeconds: 0 })).waited).toBe(false);
+			expect((await ops.output(jobId)).waited).toBe(false);
+			// The same nonempty tail is still a stale snapshot.
+			const untilExit = ops.output(jobId);
+			await ops.stop(jobId);
+			expect(await untilExit).toMatchObject({ waited: true, job: { status: "killed" } });
+			expect((await ops.output(jobId)).waited).toBe(false);
+		} finally {
+			await mgr.shutdown();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("implicit waits at an idle offset are cancellable and bounded, without stopping the job", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pipaya-bg-poll-"));
+		const mgr = new BackgroundBashManager();
+		try {
+			const ops = mgr.forSession("s1");
+			const { jobId } = ops.start({ cwd: dir, env: buildChildEnv(), command: "sleep 60" });
+			expect((await ops.output(jobId, { offset: 0 })).waited).toBe(false);
+			for (let i = 0; i < MAX_IMPLICIT_OUTPUT_WAITS; i++) {
+				const ctl = new AbortController();
+				const pending = ops.output(jobId, { offset: 0, signal: ctl.signal });
+				ctl.abort();
+				await expect(pending).rejects.toThrow(/aborted/i);
+			}
+			expect(await ops.output(jobId, { offset: 0 })).toMatchObject({ waited: false, job: { status: "running" } });
 		} finally {
 			await mgr.shutdown();
 			rmSync(dir, { recursive: true, force: true });
