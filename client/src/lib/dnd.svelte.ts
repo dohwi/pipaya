@@ -189,7 +189,7 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		window.addEventListener("pointercancel", cancel);
 		window.addEventListener("touchmove", block, { passive: false });
 		window.addEventListener("contextmenu", menu);
-		window.addEventListener("keydown", key);
+		window.addEventListener("keydown", key, true);
 	}
 	function move(e: PointerEvent) {
 		if (!st || e.pointerId !== st.pid) return;
@@ -236,7 +236,9 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		if (st?.touch || active) e.preventDefault();
 	}
 	function key(e: KeyboardEvent) {
-		if (e.key !== "Escape" || !active) return;
+		if (e.key !== "Escape" || !active || e.defaultPrevented) return;
+		e.preventDefault();
+		e.stopPropagation();
 		drag.end(false);
 		cleanup();
 	}
@@ -249,7 +251,7 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		window.removeEventListener("pointercancel", cancel);
 		window.removeEventListener("touchmove", block);
 		window.removeEventListener("contextmenu", menu);
-		window.removeEventListener("keydown", key);
+		window.removeEventListener("keydown", key, true);
 	}
 	/** Images and links inside would start a native drag of their own. */
 	const native = (e: Event) => e.preventDefault();

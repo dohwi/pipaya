@@ -291,8 +291,7 @@ describe("audioPlayer", () => {
 			expect(box.classList.contains("open")).toBe(false);
 			await wait(150); // let the swallowed-click window pass
 			await openIt();
-			const e = new win.KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true });
-			window.dispatchEvent(e as unknown as Event);
+			expect(key(w, { key: "Escape", code: "Escape" }).defaultPrevented).toBe(true);
 			expect(box.classList.contains("open")).toBe(false);
 			expect(document.activeElement).toBe(m as unknown as Element);
 			disposeAudioPlayer(w);

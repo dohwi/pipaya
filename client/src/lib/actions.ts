@@ -34,6 +34,7 @@ import {
 } from "./back-trail";
 import {
   ACTIONS, formatCombo, isActionId, actionFor,
+  bindingsOutsidePane,
   buildCombo,
   escapeShouldStop,
   escapeShouldUnzoom,
@@ -48,7 +49,9 @@ import {
   MAX_KEYS,
   nextChord,
   OVERLAY_SELECTOR,
+  PANE_NAV_ACTIONS,
   RENAME_KEY,
+  type ShortcutScope,
   renameShouldFallThrough,
   splitCombo,
   tabComboYieldsFocus,
@@ -58,6 +61,7 @@ import {
 import { handleBack, hasBackLayer, topLayer } from "./dialog";
 import { renameNow } from "./rename-places";
 import { chord } from "./chord.svelte";
+import { fileKeyTarget } from "./focus-guard";
 import { extensions } from "./extensions/host.svelte";
 import { composing, releasedByKeyUp, type ShortcutUpReason } from "./extensions/shortcuts";
 import { voice, voiceKeyPress } from "./voice.svelte";
@@ -414,8 +418,24 @@ async function closeAppWindow() {
   await invoke("close_window").catch(() => {});
 }
 
+/** The store keeps the last chat active even when a file has replaced its pane. */
+function shortcutScope(target: EventTarget | null): ShortcutScope {
+  if (app.graphOpen || (viewport.narrow && app.filesOpen)) return "covered";
+  if (workspaceViewer.activeFile) return "file";
+  const surface = fileKeyTarget(target);
+  if (surface === "viewer") return "split";
+  return surface ?? "pane";
+}
+
+function shortcutBindings(scope: ShortcutScope, e?: KeyboardEvent) {
+  if (scope === "pane") return e ? followUps.forEvent(e) : followUps.bindings;
+  return bindingsOutsidePane(app.prefs.bindings, scope);
+}
+
+export const chordBindings = () => shortcutBindings(chord.scope);
+
 /** Another shortcut uses the close key too, so the usual key rules decide. Not over a dialog, where none of them run. */
-const closeKeyShared = (e: KeyboardEvent) => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, followUps.forEvent(e));
+const closeKeyShared = (e: KeyboardEvent) => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, shortcutBindings(shortcutScope(e.target), e));
 
 /**
  * ⌘W may be the first half of W+Y, so then the window closes when W or ⌘ comes up without a Y. When the shortcut is
@@ -602,11 +622,16 @@ const RUN: Record<Exclude<ActionId, FollowUpId>, () => void | Promise<void>> = {
     app.sidebar.toggleTabPinned(app.serverId, app.activeTab.tab.id);
   },
   closeSession: () => {
+    if (app.graphOpen) return;
     if (workspaceViewer.activeFile) {
       workspaceViewer.closeFile(workspaceViewer.activeFile);
       return;
     }
-    if (app.graphOpen) return; // the chat behind the graph is not on screen
+    if (workspaceViewer.splitEdge && fileKeyTarget(document.activeElement) === "viewer") {
+      // Match the docked viewer's ×, which leaves the file tab (and any draft) intact.
+      if (!workspaceViewer.paneControl?.editing) workspaceViewer.deactivateFile();
+      return;
+    }
     void app.closeActive();
   },
   closeWindow: () => void closeAppWindow(),
@@ -712,7 +737,15 @@ export function runAction(id: ActionId, fromKey = false) {
     return;
   }
   remember(id);
+  const fromFiles = fromKey && PANE_NAV_ACTIONS.has(id) && fileKeyTarget(document.activeElement);
+  const previous = app.activeId;
   void RUN[id]();
+  if (fromFiles && previous !== app.activeId && !isTouch()) {
+    // Explicit pane navigation, unlike a late automatic focus request, leaves the file surface.
+    void tick().then(() => {
+      if (!topLayer() && fileKeyTarget(document.activeElement)) paneInput(app.activeId)?.focus({ preventScroll: true });
+    });
+  }
 }
 
 /** Plain keys currently held, by physical code. Cleared on blur so a missed keyup cannot stick. */
@@ -780,7 +813,7 @@ function armPrefixAction(id: ActionId | null) {
     if (!chord.prefix) return;
     chord.prefix = null;
     clearHeldKeys();
-    if (!id || app.prefs.recordingKey || topLayer()) return;
+    if (!id || app.prefs.recordingKey || topLayer() || shortcutScope(document.activeElement) !== chord.scope) return;
     if (isFollowUp(id) && (target !== followUps.target || combo !== followUps.bindings[id])) return;
     runAction(id, true);
   }, PREFIX_WAIT_MS);
@@ -816,7 +849,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
       !topLayer() &&
       !app.prefs.recordingKey &&
       !MODIFIER_CODE.test(e.code) &&
-      !isNavShortcutEvent(e, followUps.forEvent(e), { typing: typingTarget(e), terminal: inTerminal(e) })
+      !isNavShortcutEvent(e, shortcutBindings(shortcutScope(e.target), e), { typing: typingTarget(e), terminal: inTerminal(e) })
     ) {
       navChain.clear();
     }
@@ -830,11 +863,11 @@ export function onShortcutCapture(e: KeyboardEvent) {
   disarmPrefixAction();
   chord.prefix = null;
   clearHeldKeys();
-  if (e.key === "Escape") {
+  if (e.key === "Escape" || shortcutScope(e.target) !== chord.scope) {
     navChain.clear();
     return;
   }
-  const bindings = followUps.forEvent(e);
+  const bindings = shortcutBindings(chord.scope, e);
   if (e.key === "Enter") {
     const id = actionFor(buildCombo(prefix, prefix.keys), bindings);
     if (id && !(id === "closeWindow" && chord.noClose)) runAction(id, true);
@@ -875,6 +908,7 @@ export function onShortcut(e: KeyboardEvent) {
   // AltGr arrives as Ctrl+Alt on Windows and Linux: on a German layout AltGr+ß types "\", which must not run Ctrl+Alt+-.
   // Where text is typed, a key with AltGr down is a character, not a shortcut.
   if (e.getModifierState?.("AltGraph") && (fromTerminal || typingTarget(e))) return;
+  const scope = shortcutScope(e.target);
   // Esc is fixed to "stop the agent". It only acts when nothing else wants the key: an open dialog/menu keeps it
   // (it closes them), and so does a text field other than the composer. Handlers that already used the key
   // (e.g. the composer's slash menu) called preventDefault, which returned above.
@@ -883,7 +917,7 @@ export function onShortcut(e: KeyboardEvent) {
     // the zoomed pane or stop the agent behind it.
     const overlayOpen = !!document.querySelector(OVERLAY_SELECTOR);
     // An open drawer closes itself on this Esc, and the graph covers the chat: nothing behind them may react.
-    if (!overlayOpen && (app.graphOpen || (viewport.narrow && (app.sidebar.open || app.filesOpen)))) return;
+    if (scope !== "pane" || (viewport.narrow && app.sidebar.open)) return;
     // A dialog that could not open left a toast instead: this Esc was meant for the dialog, so it only puts the toast away.
     if (escapeShouldStop({ busy: true, overlayOpen, target: e.target as HTMLElement | null }) && app.feedback.dismissFailedPart()) {
       e.preventDefault();
@@ -913,6 +947,7 @@ export function onShortcut(e: KeyboardEvent) {
   // handled it already (preventDefault, returned above); this is the rest of the window: a click on a row leaves focus on
   // the body in a macOS webview (WebKit bug 22261), and a folded sidebar has no row to focus at all.
   if (e.key === RENAME_KEY) {
+    if (scope !== "pane") return;
     const now = renameNow(pressed);
     if (
       now &&
@@ -973,7 +1008,7 @@ export function onShortcut(e: KeyboardEvent) {
     (!fromTerminal && !(navChain.active && isNavAction(id)) && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })));
   // Keys held together are one shortcut (J+K+L). Fall back to this key alone so a shortcut still works while
   // another plain key happens to be down.
-  const bindings = followUps.forEvent(e);
+  const bindings = shortcutBindings(scope, e);
   for (const keys of [[...held], [key]]) {
     if (!keys.length || keys.length > MAX_KEYS) continue;
     const combo = buildCombo(mods, keys);
@@ -999,6 +1034,7 @@ export function onShortcut(e: KeyboardEvent) {
     e.preventDefault();
     if (starts) {
       const prefix = { ...mods, keys };
+      chord.scope = scope;
       chord.prefix = prefix;
       chord.noClose = ctrlClose;
       if (id === "closeWindow") {

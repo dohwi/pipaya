@@ -6,6 +6,7 @@
 	import { listenForGraph } from "./lib/graph-window";
 	import { observeDraftServers } from "./lib/composer/saved-drafts";
 	import { installFocusRescue, paneInput } from "./lib/focus-rescue";
+	import { noteFileFocus } from "./lib/focus-guard";
 	import { isTouch } from "./lib/format";
 	import { warmMarkdown } from "./lib/markdown";
 	import { backLayer, handleBack } from "./lib/dialog";
@@ -516,6 +517,7 @@
 	ontouchcancel={drawerSwipe.cancel}
 	onscrollcapture={drawerSwipe.noteScroll}
 	onpagehide={() => (endExtensionHold("hidden"), settleOnHide())}
+	onfocusincapture={noteFileFocus}
 	onkeydowncapture={onShortcutCapture}
 	onkeydown={onShortcut}
 	onkeyup={onShortcutUp}
@@ -534,6 +536,7 @@
 		}
 		// dragging / swiping the chord strip's options must not close it or clobber the F2 rename target
 		if (e.target instanceof Element && e.target.closest('[data-part="chord-strip"]')) return;
+		noteFileFocus(e);
 		notePress(e);
 		cancelChord();
 	}}

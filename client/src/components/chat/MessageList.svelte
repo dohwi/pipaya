@@ -29,6 +29,7 @@
 	import { promptDuration } from "../../lib/prompt-duration";
 	import { app } from "../../lib/store.svelte";
 	import { getPane, setPane } from "../../lib/pane";
+	import { fileKeyTarget } from "../../lib/focus-guard";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { canContinueRun, hasUnansweredPrompt } from "../../lib/reply-blocks";
 
@@ -185,7 +186,7 @@
 	// Keys that scroll the list upward unpin too (otherwise onScroll would pin the view back at once). Typing fields keep
 	// their own arrows, so a key only counts when the focus is not in one.
 	const onKeyDown = (e: KeyboardEvent) => {
-		if (e.defaultPrevented || e.ctrlKey || e.altKey) return;
+		if (e.defaultPrevented || e.ctrlKey || e.altKey || fileKeyTarget(e.target)) return;
 		if (hold) endHold();
 		const up = e.key === "PageUp" || e.key === "Home" || e.key === "ArrowUp" || (e.key === " " && e.shiftKey);
 		if (!up || !scroller) return;
