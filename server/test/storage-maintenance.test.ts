@@ -243,6 +243,32 @@ describe("SQLite openDb, convertToIncrementalAutoVacuum & maintainDb", () => {
 });
 
 describe("SessionStore toolResult image replacement", () => {
+	test("file-backed generated previews shrink stored JSON over 500x without changing live results", () => {
+		const db = openDb(":memory:");
+		try {
+			const store = new SessionStore(db);
+			makeSession(db, store, "s1");
+			const path = ".pipaya/generated/abc-123456.png";
+			const text = { type: "text" as const, text: `Saved ${path}` };
+			const image = { type: "image" as const, mimeType: "image/jpeg", data: "AAAA".repeat(65536) };
+			const result = { role: "toolResult" as const, toolCallId: "call", toolName: "generate_image", timestamp: Date.now(),
+				isError: false, details: { paths: [path], model: "mock/image" }, content: [text, image] };
+			store.appendMessage("s1", 0, result);
+			const stored = store.messages("s1")[0]!.message;
+			expect(stored).toEqual({ ...result, content: [text] });
+			expect(JSON.stringify(result).length).toBeGreaterThan(500 * JSON.stringify(stored).length);
+			expect(result.content).toHaveLength(2);
+			store.replaceMessage("s1", 0, { ...result, details: { paths: [] } });
+			expect(contentOf(store, "s1")).toHaveLength(2);
+			store.replaceMessage("s1", 0, result);
+			expect(contentOf(store, "s1")).toEqual([text]);
+			store.appendMessage("s1", 1, { ...result, toolName: "read" });
+			expect(contentOf(store, "s1", 1)).toHaveLength(2);
+		} finally {
+			db.close();
+		}
+	});
+
 	test("replaceToolMessageImages preserves non-empty content via placeholder and leaves non-image messages untouched", () => {
 		const imageOnly = toolResultWithImage("t0");
 		const replaced = replaceToolMessageImages(imageOnly) as unknown as { content: { type: string; text?: string }[] };
