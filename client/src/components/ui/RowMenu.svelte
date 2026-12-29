@@ -411,14 +411,15 @@
 			{@render menuItem(it)}
 		{/each}
 	</div>
-	{#if flyout && extras.length}
-		<div use:portal use:keepKeyboard bind:this={submenu} class="sbmenu" class:touch={shown.touch}
-			role="menu" aria-label={more.label} tabindex="-1"
-			style:top="{flyout.top}px" style:left="{flyout.left}px" style:width="{flyout.width}px"
-			onpointerenter={() => { clearTimeout(foldTimer); clearLeave(); }} onpointerleave={leave} onkeydown={keys}>
-			{#each extras as it}{@render menuItem(it)}{/each}
-		</div>
-	{/if}
+{/if}
+<!-- Separate blocks: Svelte removes a transitioning block's sibling range, but each portal lives in the shared overlay host. -->
+{#if shown && position && flyout && extras.length}
+	<div use:portal use:keepKeyboard bind:this={submenu} class="sbmenu" class:touch={shown.touch}
+		role="menu" aria-label={more.label} tabindex="-1"
+		style:top="{flyout.top}px" style:left="{flyout.left}px" style:width="{flyout.width}px"
+		onpointerenter={() => { clearTimeout(foldTimer); clearLeave(); }} onpointerleave={leave} onkeydown={keys}>
+		{#each extras as it}{@render menuItem(it)}{/each}
+	</div>
 {/if}
 
 <style>
