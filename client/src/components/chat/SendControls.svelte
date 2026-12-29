@@ -14,8 +14,7 @@
 	 * The right end of the composer bar. Idle: send. While the agent works: queue (after the run), steer (into it) and
 	 * stop. While compacting: a status and cancel. Switching between them crossfades instead of jumping.
 	 *
-	 * `folded`: idle with nothing to send and a microphone beside it. The send circle then folds to nothing so the
-	 * microphone sits in its place, and unfolds (pushing the microphone left) once there is text or an attachment.
+	 * `folded`: fade the idle Send in place. The composer moves the microphone over its reserved slot.
 	 */
 	let {
 		compacting,
@@ -308,29 +307,13 @@
 		grid-area: 1 / 1;
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: var(--composer-action-gap);
 	}
-	/* Idle send circle in a box that folds to zero width (see `folded`); the circle keeps its size and only fades.
-	   The 4px padding, cancelled by the margin, keeps the clip off the focus ring (2px outline + 2px offset). */
 	.slot {
-		--slot-w: 38px; /* the send circle */
 		display: flex;
-		justify-content: flex-end;
-		box-sizing: content-box;
-		width: var(--slot-w);
-		padding: 4px;
-		margin: -4px; /* cancels the ring padding above: the box takes exactly the circle's place */
-		overflow: hidden;
-		transition:
-			width var(--motion-fast) var(--ease-std),
-			padding var(--motion-fast) var(--ease-std),
-			margin var(--motion-fast) var(--ease-std),
-			opacity var(--motion-fast) var(--ease-std);
+		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	.slot.folded {
-		width: 0;
-		padding-inline: 0;
-		margin-inline: 0;
 		opacity: 0;
 	}
 	@media (prefers-reduced-motion: reduce) {
@@ -399,7 +382,7 @@
 	.stack {
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: var(--composer-action-gap);
 	}
 	.stack .mode {
 		width: 38px;
@@ -636,9 +619,6 @@
 		}
 	}
 	@container (max-width: 340px) {
-		.slot {
-			--slot-w: 32px; /* the narrow send circle below */
-		}
 		.stack.merged .mode.primary {
 			--diameter: 32px;
 			--overlap: 8px;
@@ -647,17 +627,6 @@
 		.stack .mode {
 			width: 32px;
 			height: 32px;
-		}
-	}
-	/* Adjacent 44px hit areas must not share pixels with Stop, even in a 32px stack. */
-	@media (pointer: coarse) {
-		.stack, .set {
-			gap: 8px;
-		}
-		@container (max-width: 340px) {
-			.stack, .set {
-				gap: 12px;
-			}
 		}
 	}
 </style>

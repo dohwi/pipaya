@@ -3161,6 +3161,40 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(bar.locator('[data-opt="level"]')).to_be_visible()
             expect(bar.locator('[data-opt="tier"]')).to_be_visible()
             editor = pane.locator("[data-composer]")
+            # Empty → first character → clear must not move Attach (including its ink), Lock or model shortcuts.
+            def toolbar():
+                return bar.evaluate("""async b => {
+                    await document.fonts.ready;
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    await Promise.allSettled(b.getAnimations({subtree:true})
+                        .filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished));
+                    const box = b.closest('[data-part="composer.box"]').getBoundingClientRect();
+                    const left = [...b.querySelectorAll('.tools > button, .tools > button svg, .model-slot, .trigger, .mname, .tag')]
+                        .filter(e => e.offsetWidth || e.getBoundingClientRect().width).map(e => {
+                            const r = e.getBoundingClientRect();
+                            return [r.left - box.left, r.width];
+                        });
+                    const mic = b.querySelector('.mic'), send = b.querySelector('.send');
+                    const active = b.querySelector('.slot.folded') ? mic : send;
+                    const r = active.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+                    const hit = el => { const t = el.getBoundingClientRect();
+                        return el.contains(document.elementFromPoint(t.left + t.width / 2, t.top + t.height / 2)); };
+                    if (!hit(mic) || !hit(active)) throw new Error('mic or send covered');
+                    const clip = b.querySelector('.tools > button svg').getBoundingClientRect();
+                    if (Math.abs(clip.left + clip.width / 2 - box.left - (box.right - x)) > 0.5)
+                        throw new Error('unequal toolbar insets');
+                    return {left, end: [box.right - x, box.bottom - y]};
+                }""")
+
+            for width in (320, 341, 390, 480, 481, 820):
+                pp.set_viewport_size({"width": width, "height": 900})
+                empty = toolbar()
+                editor.fill("ㄴ")
+                expect(bar.locator(".slot:not(.folded) .send")).to_be_visible()
+                typed = toolbar()
+                editor.fill("")
+                expect(bar.locator(".slot.folded")).to_have_count(1)
+                assert empty == typed == toolbar(), f"composer moved at {width}px: {empty} → {typed}"
             api.call("POST", f"/sessions/{sid}/messages", {"text": "!bash sleep 60", "mode": "prompt"})
             stop = bar.get_by_role("button", name="중지", exact=True)
             expect(stop).to_be_visible()

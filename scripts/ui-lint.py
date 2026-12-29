@@ -25,6 +25,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   grip      window splitter grips must use the shared responsive length
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
+  draftfit  folded Send must keep its space so typing never reflows the composer toolbar
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
@@ -192,6 +193,11 @@ def main():
                     axis = "width" if m[1] == "div.col" else "height"
                     if re.search(rf"\b{axis}\s*:", m[2]) and "var(--split-grip-length)" not in m[2]:
                         hits.append((str(f.relative_to(ROOT)), "grip", f"Use --split-grip-length for {m[1]} {axis}"))
+            if f.name == "SendControls.svelte":
+                for m in re.finditer(r"\.slot\.folded\s*\{([^{}]*)\}", nc):
+                    if re.search(r"\b(?:display|position|(?:min-|max-)?(?:width|inline-size)|flex(?:-basis)?|padding[\w-]*|margin[\w-]*)\s*:", m[1]):
+                        line_no = offset + nc[:m.start()].count("\n") + 1
+                        hits.append((f"{f.relative_to(ROOT)}:{line_no}", "draftfit", "Fade Send without resizing its slot"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):
