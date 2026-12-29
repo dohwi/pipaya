@@ -23,7 +23,7 @@ export class QueueDrafts {
 			files: files.map(({ name, data }) => ({ name, data, size: Buffer.byteLength(data, "base64"), mimeType: "application/octet-stream" })),
 		});
 		const result = this.db.query(`INSERT INTO queue_drafts(session_id, position, text, attachments)
-			VALUES (?, (SELECT COALESCE(MAX(position),0)+1 FROM queue_drafts WHERE session_id=? AND recovered=0), ?, ?)`).run(session, session, text, attachments);
+			VALUES (?, (SELECT COALESCE(MAX(position),0)+1 FROM queue_drafts WHERE session_id=?), ?, ?)`).run(session, session, text, attachments);
 		this.ids.set(item, Number(result.lastInsertRowid));
 		try { accept(); }
 		catch (e) { this.forget(item); throw e; }

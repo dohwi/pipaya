@@ -272,6 +272,21 @@ describe("abort prompt recall", () => {
 		expect(drafts.read(id, drafts.head(id)!.id).text).toBe("retained");
 	});
 
+	test("successive failures keep earlier recovered batches first", async () => {
+		const { app, api } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const drafts = app.sessions.queueDrafts;
+		for (const batch of [["a", "b"], ["c", "d"]]) {
+			for (const text of batch) drafts.admit(id, {}, text, () => {});
+			drafts.park(id);
+		}
+		for (const text of ["a", "b", "c", "d"]) {
+			const head = drafts.head(id)!;
+			expect(drafts.read(id, head.id).text).toBe(text);
+			drafts.ack(id, head.id);
+		}
+	});
+
 	test("Stop retires drained and retry-held steers, without deleting previously parked drafts", async () => {
 		const { app, api, upstream } = await setup();
 		const id = (await api("POST", "/sessions", {})).json.id;
