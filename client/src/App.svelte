@@ -41,7 +41,6 @@
 	import Pane from "./components/shell/Pane.svelte";
 	import GroupView from "./components/shell/GroupView.svelte";
 	import TabBar from "./components/shell/TabBar.svelte";
-	import NoServer from "./components/shell/NoServer.svelte";
 	import ConversationDialogs from "./components/shell/ConversationDialogs.svelte";
 	import Toasts from "./components/shell/Toasts.svelte";
 	import LimitWatch from "./components/limits/LimitWatch.svelte";
@@ -90,6 +89,7 @@
 
 	// Dialogs and settings panels load on first open, keeping them (and ModelConnections, Extensions, Backup…) out of the start-up chunk.
 	const load = {
+		noServer: () => import("./components/shell/NoServer.svelte"),
 		settings: () => import("./components/settings/Settings.svelte"),
 		tabOverview: () => import("./components/shell/TabOverview.svelte"),
 		graph: () => import("./components/graph/GraphView.svelte"),
@@ -196,6 +196,7 @@
 	const setAttention = createAttention();
 	const setTray = createTrayStatus();
 	$effect(() => {
+		if (!isTauri() || mobile) return;
 		// every connected server, not only the one in view
 		const total: Record<Activity, number> = { asking: 0, failed: 0, done: 0, working: 0, idle: 0 };
 		for (const l of Object.values(app.links)) {
@@ -572,7 +573,7 @@
 	<!-- The desktop app starts its own server, so it never shows a start screen: wait for it. Only a phone (or a build without the bundled server) needs to ask. -->
 	{#if app.localChecked || !isTauri() || mobile}
 		<div class="extension-launcher fixed">{@render launcher()}</div>
-		<NoServer />
+		<Lazy load={load.noServer} whole />
 	{/if}
 {:else}
 	<div class="app" class:has-tabbar={Boolean(app.serverId && app.net !== "idle")} data-part="app">

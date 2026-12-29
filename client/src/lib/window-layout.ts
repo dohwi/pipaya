@@ -1,3 +1,5 @@
+import { visibleClock } from "./visible-clock";
+
 type Bounds = { x: number; y: number; width: number; height: number };
 const storageKey = (id: string) => `pipaya.window.bounds.${id}`;
 export function bounds(id: string): Bounds | null {
@@ -21,7 +23,7 @@ export function rememberBounds(id: string) {
 		try { localStorage.setItem(storageKey(id), box); } catch { /* Best effort. */ }
 	};
 	// There is no move event in browsers. Do not depend on pagehide on native teardown.
-	const interval = setInterval(save, 1200);
+	const stop = visibleClock(1200)(save);
 	window.addEventListener("pagehide", save);
-	return () => { clearInterval(interval); window.removeEventListener("pagehide", save); };
+	return () => { stop(); window.removeEventListener("pagehide", save); };
 }

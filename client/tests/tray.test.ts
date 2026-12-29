@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { createAttention } from "../src/lib/attention";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Activity } from "../src/lib/activity";
 import { setLang } from "../src/lib/i18n";
 import { bindingsFrom, DEFAULT_BINDINGS, inLongerShortcut, macCloseWindowKey } from "../src/lib/keys";
@@ -100,4 +101,53 @@ describe("close window shortcut", () => {
 		expect(bindingsFrom({ nope: "Mod+W" })).toEqual(DEFAULT_BINDINGS);
 	});
 	test("outside the Mac app it has no default key", () => expect(DEFAULT_BINDINGS.closeWindow).toBe(""));
+});
+
+test("Windows releases overlay handles even on failure and sends each distinct count in order", async () => {
+	await on(WINDOWS, true, async () => {
+		mockWindows("main");
+		const sent: string[] = [];
+		const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+		const ctx = { beginPath() {}, arc() {}, fill() {}, fillText() {}, getImageData: () => ({ data: new Uint8ClampedArray(4096) }) };
+		Object.defineProperty(globalThis, "document", { configurable: true, value: {
+			hasFocus: () => true, createElement: () => ({ getContext: () => ctx }),
+		} });
+		try {
+			mockIPC(command => {
+				sent.push(command);
+				if (sent.length === 2) throw new Error("unavailable");
+				return 1;
+			});
+			const update = createAttention();
+			for (const count of [1, 1, 2, 2, 0, 0]) update(count);
+			await update(0);
+			const icon = ["plugin:image|new", "plugin:window|set_overlay_icon", "plugin:resources|close"];
+			expect(sent).toEqual([...icon, ...icon, "plugin:window|set_overlay_icon"]);
+		} finally {
+			if (saved) Object.defineProperty(globalThis, "document", saved);
+			else Reflect.deleteProperty(globalThis, "document");
+		}
+	});
+});
+
+
+test("a failed badge write can retry without treating a lower count as growth", async () => {
+	await on(MAC, true, async () => {
+		mockWindows("main");
+		const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+		Object.defineProperty(globalThis, "document", { configurable: true, value: { hasFocus: () => false } });
+		try {
+			const commands: string[] = [];
+			mockIPC(command => {
+				commands.push(command);
+				if (commands.length <= 2) throw new Error("unavailable");
+			});
+			const update = createAttention();
+			for (const count of [5, 5, 3, 3]) await update(count);
+			expect(commands).toEqual(Array(3).fill("plugin:window|set_badge_count"));
+		} finally {
+			if (saved) Object.defineProperty(globalThis, "document", saved);
+			else Reflect.deleteProperty(globalThis, "document");
+		}
+	});
 });

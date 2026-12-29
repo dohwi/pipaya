@@ -44,8 +44,8 @@ function f${i}(x: number): number {
 
 // Measure the expensive end of a single block, not the many cheap frames at the start.
 // Includes DOM patching but not browser layout: happy-dom has no layout engine.
-function benchTail(name: string, header: string, row: string) {
-	const size = 40 * 1024;
+function benchTail(name: string, header: string, row: string, kib = 40) {
+	const size = kib * 1024;
 	const src = header + row.repeat(Math.ceil(size / row.length));
 	const patch = patchHtml(dom.document.createElement("div"), "");
 	const times: number[] = [];
@@ -57,7 +57,7 @@ function benchTail(name: string, header: string, row: string) {
 	}
 	times.sort((a, b) => a - b);
 	const p = (q: number) => times[Math.ceil(times.length * q) - 1]!.toFixed(2);
-	console.log(`${name} size=40KiB step=4 frames=${times.length} p50=${p(0.5)}ms p95=${p(0.95)}ms max=${p(1)}ms >=50ms=${times.filter(t => t >= 50).length}`);
+	console.log(`${name} size=${kib}KiB step=4 frames=${times.length} p50=${p(0.5)}ms p95=${p(0.95)}ms max=${p(1)}ms >=50ms=${times.filter(t => t >= 50).length}`);
 }
 
 const kb = Number(process.argv[2] ?? 40);
@@ -79,3 +79,4 @@ console.log(`size=${(text.length / 1024).toFixed(1)}kB frames=${frames.length} t
 
 benchTail("table", "| one | two |\n|-----|-----|\n", "| 2 | three |\n");
 benchTail("list", "", "- task marked **finished** with `code`\n");
+benchTail("dense list", "", "- hello **world** 12345\n", 10);

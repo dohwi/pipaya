@@ -65,6 +65,20 @@ test("while an answer is written the one before it keeps the model's name", () =
 	expect(named(derive(items, hide, false))).toEqual(["a3"]);
 });
 
+test("a growing answer leaves the rows above its prompt untouched", () => {
+	const derive = transcriptRows();
+	const items: ChatItem[] = [user(0), reply(1), user(2), reply(3)];
+	const before = derive(items, hide, true);
+	const grown = { ...(items[3] as AssistantItem), blocks: [{ type: "text", text: "x" } as const] };
+	const after = derive([...items.slice(0, 3), grown], hide, true);
+	expect(after[0]).toBe(before[0]!);
+	expect(after[1]).toBe(before[1]!);
+	// the prompt's span holds the answer that grew, so only its own row changes with it
+	expect(after[2]).not.toBe(before[2]!);
+	expect(after[3]!.previousTs).toBe(before[3]!.previousTs);
+	expect(after[3]!.unit.kind === "turn" && after[3]!.unit.items[0]).toBe(grown);
+});
+
 test("an account switch ends the run even when the model stays the same", () => {
 	const derive = transcriptRows();
 	const by = (n: number): AssistantItem => ({ ...reply(n), provider: "p", model: "a" });

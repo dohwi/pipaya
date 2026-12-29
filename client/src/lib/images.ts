@@ -1,3 +1,4 @@
+import { dataUrl } from "./blob-encoding";
 import type { Annotation } from "./image-annotations";
 
 /** Device-local, editable source of an unsent attachment; never part of an outbound image block. */
@@ -37,12 +38,18 @@ export async function fileToAttachment(file: File): Promise<Attachment> {
 	canvas.width = w;
 	canvas.height = h;
 	const ctx = canvas.getContext("2d")!;
-	ctx.drawImage(bitmap, 0, 0, w, h);
-	bitmap.close();
+	try {
+		ctx.drawImage(bitmap, 0, 0, w, h);
+	} finally {
+		bitmap.close();
+	}
 	// Keep PNG for small screenshots and transparent PNGs; JPEG for big opaque photos.
 	const keepPng = file.type === "image/png" && (file.size < 600_000 || hasTransparency(ctx.getImageData(0, 0, w, h).data));
 	const mimeType = keepPng ? "image/png" : "image/jpeg";
-	const preview = canvas.toDataURL(mimeType, 0.85);
+	const encoded = await new Promise<Blob>((resolve, reject) => {
+		canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Image encoding failed")), mimeType, 0.85);
+	});
+	const preview = await dataUrl(encoded);
 	return {
 		id: uid(),
 		name: file.name || "image",

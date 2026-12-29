@@ -6,6 +6,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { localeTag, t } from "../../lib/i18n";
 	import { hostOf, pastLabel } from "../../lib/format";
+	import { visibleClock } from "../../lib/visible-clock";
 	import { livePast } from "../../lib/minute-clock.svelte";
 	import { sessionTitle } from "../../lib/session-title";
 	import { BRAND_LABEL } from "../../lib/brand";
@@ -1116,10 +1117,7 @@
 
 	// ---- text ----
 	let now = $state(Date.now());
-	$effect(() => {
-		const id = setInterval(() => (now = Date.now()), 30_000);
-		return () => clearInterval(id);
-	});
+	$effect(() => visibleClock(30_000)(value => { now = value; }));
 	/** Cards at rest step back with the lines into them (`quietCards`), unless the pointer is on them or what they belong to. */
 	const quiet = $derived(quietCards(graph, now));
 	const faded = (id: string) => quiet.has(id) && !focus?.has(id) && selected !== id;

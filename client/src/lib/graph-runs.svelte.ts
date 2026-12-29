@@ -4,6 +4,7 @@
  * route (older) or that fails keeps `null`: the graph then shows its chats without subagents.
  */
 import { PEER_EVENT_KINDS, type PeerEventData, type PeerEventKind } from "@shared/events";
+import { visibleClock } from "./visible-clock";
 import type { Api } from "./api";
 import type { DelegateRun } from "./graph";
 import { seedQueue, type LinkData } from "./server-link-model";
@@ -64,16 +65,12 @@ export class GraphRuns {
 		}
 		for (const id of Object.keys(this.runs)) if (!servers.has(id)) delete this.runs[id];
 		const readAll = () => { for (const id of this.apis.keys()) void this.read(id); };
-		readAll();
-		const shown = () => { if (!document.hidden) readAll(); };
-		const poll = setInterval(shown, POLL_MS);
-		document.addEventListener("visibilitychange", shown);
+		const stopPoll = visibleClock(POLL_MS)(readAll);
 		return this.stop = () => {
 			if (owner.signal.aborted) return;
 			owner.abort();
 			this.stop = undefined;
-			clearInterval(poll);
-			document.removeEventListener("visibilitychange", shown);
+			stopPoll();
 			for (const t of this.timers.values()) clearTimeout(t);
 			this.timers.clear();
 			this.apis.clear();
@@ -101,14 +98,14 @@ export class GraphRuns {
 		}
 		const tool = (data as { toolName?: unknown } | null)?.toolName;
 		const touches = ((type === "tool_execution_start" || type === "tool_execution_end") && tool === "delegate") || type === "run_finished" || type === "session_updated" || type === "session_deleted";
-		if (!touches) return;
+		if (!touches || globalThis.document?.hidden) return;
 		clearTimeout(this.timers.get(server));
 		this.timers.set(server, setTimeout(() => { this.timers.delete(server); void this.read(server); }, SETTLE_MS));
 	}
 
 	private async read(server: string): Promise<void> {
 		const api = this.apis.get(server);
-		if (!api) return;
+		if (!api || globalThis.document?.hidden) return;
 		if (this.busy.has(server)) { this.again.add(server); return; } // one request at a time per server; the last ask wins
 		this.busy.add(server);
 		try {

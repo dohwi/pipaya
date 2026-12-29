@@ -162,7 +162,14 @@
 	// A code block whose grammar was still loading is drawn plain; when the grammar arrives, draw the text again in colour.
 	let hlTick = $state(0);
 	// While streaming, only the block being written is parsed again; the blocks above it come from the cache.
-	const rendered = $derived((void hlTick, streaming ? renderStreamingParts(shown) : { html: renderMarkdown(text), settled: "", tailChars: 0 }));
+	const rendered = $derived.by(() => {
+		void hlTick;
+		if (!streaming) return { html: renderMarkdown(text), settled: "", tailChars: 0 };
+		const start = performance.now();
+		const result = renderStreamingParts(shown);
+		frames?.parsed(performance.now() - start);
+		return result;
+	});
 	const html = $derived(rendered.html);
 	const waiting = $derived(awaitsHighlight(html));
 	$effect(() => {

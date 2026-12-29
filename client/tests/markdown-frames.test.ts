@@ -49,3 +49,28 @@ test("a large block makes progress during a burst and also delivers a trailing f
 	frame(300);
 	expect(seen).not.toContain("late");
 });
+
+test("expensive short blocks slow down only until a cheap parse or cancellation", () => {
+	const seen: string[] = [];
+	const stream = markdownFrames(s => seen.push(s));
+	stream.push("a", 1);
+	frame(0);
+	stream.parsed(18);
+	stream.push("b", 2);
+	frame(33);
+	stream.push("c", 3);
+	frame(50);
+	stream.parsed(9);
+	stream.push("d", 4);
+	frame(66);
+	expect(seen).toEqual(["a", "c"]);
+	frame(83);
+	stream.parsed(2);
+	stream.push("e", 5);
+	frame(100);
+	stream.parsed(20);
+	stream.cancel();
+	stream.push("next", 4);
+	frame(116);
+	expect(seen).toEqual(["a", "c", "d", "e", "next"]);
+});

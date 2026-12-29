@@ -1,5 +1,4 @@
-import { isTauri } from "./tauri";
-import { notificationPlatform, osFromAgent } from "./notifications";
+import { isDesktopTauri } from "./tauri";
 
 /** Overlay for Windows, which has no numeric badge: a red disc with the count, drawn as raw RGBA. */
 function overlay(count: number): { rgba: Uint8Array; size: number } | null {
@@ -25,26 +24,34 @@ function overlay(count: number): { rgba: Uint8Array; size: number } | null {
  * window is not focused, flashes the taskbar entry (bounces the dock icon) until the window is focused again.
  * Returns the function to call with the new count.
  */
-export function createAttention(): (count: number) => void {
-	if (!isTauri() || ["android", "ios"].includes(notificationPlatform())) return () => {};
-	const os = osFromAgent();
-	let last = 0;
-	return (count) => {
-		const grew = count > last;
+export function createAttention() {
+	if (!isDesktopTauri()) return () => {};
+	const windows = /Windows/i.test(navigator.userAgent);
+	let last: number | undefined;
+	let retry = false;
+	let queue = Promise.resolve();
+	return (count: number) => {
+		if (count === last && !retry) return queue;
+		retry = false;
+		const grew = count > (last ?? 0);
 		last = count;
-		void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
+		queue = queue.then(async () => {
+			const { getCurrentWindow } = await import("@tauri-apps/api/window");
 			const win = getCurrentWindow();
-			if (os === "Windows") {
+			if (windows) {
 				if (!count) return void (await win.setOverlayIcon(undefined));
 				const o = overlay(count);
 				if (o) {
 					const { Image } = await import("@tauri-apps/api/image");
-					await win.setOverlayIcon(await Image.new(o.rgba, o.size, o.size));
+					const image = await Image.new(o.rgba, o.size, o.size);
+					try { await win.setOverlayIcon(image); }
+					finally { await image.close().catch(() => {}); }
 				}
 			} else {
 				await win.setBadgeCount(count || undefined);
 			}
 			if (grew && !document.hasFocus()) await win.requestUserAttention(2); // UserAttentionType.Informational
-		}).catch(() => {});
+		}).catch(() => { if (last === count) retry = true; });
+		return queue;
 	};
 }
