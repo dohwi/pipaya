@@ -499,13 +499,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             items = page.get_by_role("menuitem")
             front = ["새 파일", "새 폴더", "이름 바꾸기", "경로 복사", "더 보기", "삭제"]
             expect(items).to_have_text(front)
-            page.get_by_role("menuitem", name="더 보기", exact=True).click()
-            expect(items.first).to_have_text("뒤로")
+            more = page.get_by_role("menuitem", name="더 보기", exact=True)
+            more.hover()
+            submenu = page.get_by_role("menu", name="더 보기", exact=True)
+            expect(submenu).to_be_visible()
+            expect(more).to_be_visible()
+            submenu.get_by_role("menuitem").last.hover()
+            more.focus()
+            page.keyboard.press("ArrowRight")
             page.keyboard.press("ArrowUp")
             expect(items.last).to_be_focused()
             for action in ("폴더 복사", "잘라내기", "폴더 복제"):
                 expect(page.get_by_role("menuitem", name=action, exact=True)).to_be_visible()
-            items.first.click()
+            page.keyboard.press("ArrowLeft")
+            expect(more).to_be_focused()
             expect(items).to_have_text(front)
             # The tab strip has its own menu host: clicking + must replace, not stack, the folder menu.
             add = page.get_by_role("button", name="새 대화 또는 터미널")

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { anchorShifted, foldMenu, hoverMenuZone, menuPosition, pointInRect } from "../src/lib/row-menu";
+import { anchorShifted, foldMenu, hoverMenuZone, menuPosition, pointInRect, submenuPosition } from "../src/lib/row-menu";
 
 const ANCHOR = { left: 246, right: 266, top: 160, bottom: 180 };
 const MENU_RIGHT = { left: 272, right: 468, top: 156, bottom: 238 };
@@ -69,6 +69,41 @@ describe("placing a floating menu", () => {
 		const point = { left: 200, right: 200, top: 100 };
 		expect(menuPosition(point, { width: 1000, height: 800 }, 1, 100, true)).toEqual({ left: 200, top: 100, width: 196 });
 		expect(menuPosition({ left: 980, right: 980, top: 790 }, { width: 1000, height: 800 }, 1, 100, true)).toEqual({ left: 784, top: 692, width: 196 });
+	});
+});
+
+describe("placing a submenu beside its parent", () => {
+	// layout px already: the frame shrinks with zoom, the parent and row do not
+	const PARENT = { left: 100, width: 196 };
+	const VIEWPORT = { width: 1000, height: 800 };
+
+	test("opens 4px to the right with the first row aligned to the parent row", () => {
+		expect(submenuPosition(PARENT, 200, VIEWPORT, 1, 100)).toEqual({ left: 300, top: 195, width: 196 });
+	});
+
+	test("flips to the parent's left when the right side is short", () => {
+		// right would start at 704 and end at 900, past the 712px frame, so the panel mirrors to 304
+		expect(submenuPosition({ left: 504, width: 196 }, 200, { width: 720, height: 600 }, 1, 100)).toEqual({ left: 304, top: 195, width: 196 });
+	});
+
+	test("gives up when neither side fits", () => {
+		// right would end at 496, past the 492px frame, and left would start at -100
+		expect(submenuPosition(PARENT, 200, { width: 500, height: 600 }, 1, 100)).toBeNull();
+	});
+
+	test("reads the viewport at the current zoom", () => {
+		// at 200% the frame is only 492 layout px wide: the 96px parent still fits on the right
+		expect(submenuPosition({ left: 50, width: 96 }, 105, VIEWPORT, 2, 100)).toEqual({ left: 150, top: 100, width: 96 });
+		// the same parent and row no longer fit anywhere at 200% in a 1000px viewport, since left needs -100
+		expect(submenuPosition(PARENT, 200, VIEWPORT, 2, 100)).toBeNull();
+	});
+
+	test("keeps a tight menu inside the 8px frame", () => {
+		// 690 tall in the 792px tall frame: the first row would sit at 495, so the panel moves up to 102
+		expect(submenuPosition(PARENT, 500, VIEWPORT, 1, 690)).toEqual({ left: 300, top: 102, width: 196 });
+		// a first row near the top and a menu taller than the frame each fall back to the top margin
+		expect(submenuPosition(PARENT, 10, VIEWPORT, 1, 100)?.top).toBe(8);
+		expect(submenuPosition(PARENT, 500, VIEWPORT, 1, 900)?.top).toBe(8);
 	});
 });
 

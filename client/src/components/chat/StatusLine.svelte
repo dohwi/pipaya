@@ -389,7 +389,7 @@
 {/if}
 
 <style>
-	/* Plain text and icons under the input: no pills. Only the context ring turns amber/red as it fills. Items are StatusItem. */
+	/* StatusItem groups each reading on a quieter surface than the round setup button. */
 	.statusline {
 		display: flex;
 		align-items: center;

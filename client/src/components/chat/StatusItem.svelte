@@ -63,7 +63,9 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		padding: 4px 0;
+		padding: 4px 8px;
+		border-radius: calc(var(--radius) / 2);
+		background: var(--bg-group);
 		font: inherit;
 		color: inherit;
 		white-space: nowrap;
@@ -75,7 +77,6 @@
 	}
 	button.b {
 		cursor: pointer;
-		border-radius: var(--radius-xs);
 	}
 	@media (hover: hover) {
 		button.b:hover {

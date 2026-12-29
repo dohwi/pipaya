@@ -128,10 +128,9 @@
 		border-radius: inherit;
 		background: currentColor;
 	}
-	/* Match the mini bars, bringing even pale brand colours to 3:1 against the track. */
 	.fill,
 	.arc {
-		color: color-mix(in srgb, var(--bar) 60%, var(--text));
+		color: var(--bar);
 	}
 	.value {
 		color: var(--text);
