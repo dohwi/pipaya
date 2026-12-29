@@ -294,6 +294,18 @@ describe("shortcut catalogue", () => {
 		expect(actionFor("Mod+Comma", file)).toBe("settings");
 	});
 
+	test("find keeps its toggle but menus, rename and search cannot submit or close a chat", () => {
+		const all = { ...DEFAULT_BINDINGS, queueMessage: "Mod+Y+Q" };
+		for (const scope of ["find", "control", "covered"] as const) {
+			const keys = bindingsOutsidePane(all, scope);
+			expect(hasLongerBinding("Mod+Y", keys)).toBe(false);
+			expect(actionFor("Mod+Shift+Enter", keys)).toBeUndefined();
+			expect(actionFor("Mod+D", keys)).toBeUndefined();
+			expect(actionFor("Mod+F", keys)).toBe(scope === "find" ? "findInChat" : undefined);
+			expect(actionFor("Mod+Comma", keys)).toBe("settings");
+		}
+	});
+
 	test("Esc stops the agent only when nothing else is using it", () => {
 		const composer = { tagName: "DIV", isContentEditable: true, dataset: { composer: "" } };
 		const base = { busy: true, overlayOpen: false, target: composer };

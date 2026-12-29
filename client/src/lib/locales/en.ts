@@ -2788,6 +2788,7 @@ export const en: Record<string, string> = {
 	"음성 입력": "Voice input",
 	"말한 내용을 입력창에 글로 넣습니다. 녹음은 pipaya 서버를 거쳐 설정한 변환 서버로 보내고, 서버는 녹음을 저장하지 않습니다.": "Puts what you say into the message box as text. The recording goes through the pipaya server to the transcription server you configure, and the server never stores it.",
 	"음성 입력 사용": "Use voice input",
+	"음성 입력을 시작하려면 대화 입력창을 선택하세요.": "Select a chat input to start voice input.",
 	"음성 입력을 사용할 수 있을 때 입력창의 마이크가 활성화됩니다": "The microphone in the message box is enabled when voice input is ready",
 	"변환 서버": "Transcription server",
 	"위에서부터 채웁니다: 주소 · 모델 · API 키만 있으면 되고, 경로와 언어는 비워 두어도 됩니다. 다 채운 뒤 연결을 확인하세요.": "Fill it in from the top: the address, model and API key are enough; the path and language can stay empty. Check the connection when it is filled in.",

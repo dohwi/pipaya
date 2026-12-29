@@ -12,6 +12,7 @@ import { app } from "./store.svelte";
 import { sendLocked } from "./composer/send-lock.svelte";
 import { t } from "./i18n";
 import { isVoiceKeyEvent } from "./keys";
+import { isTerminalId } from "./terminal";
 import { swallowClick } from "./press-menu";
 import { microphonePromptOpen, restoredMicFocus, windowsMicrophone } from "./microphone";
 import { mediaDuck } from "./media-duck";
@@ -249,6 +250,12 @@ class VoiceStore extends VoiceRemote {
 
 	/** Starts recording into `paneId`. Returns a failure kind when the microphone could not be opened. */
 	async start(paneId: string): Promise<VoiceFailure | null> {
+		// A terminal has no composer to receive a transcript. Never record into
+		// a different pane or forward dictated text to the shell.
+		if (isTerminalId(paneId)) {
+			app.toast(t("음성 입력을 시작하려면 대화 입력창을 선택하세요."), "info", paneId);
+			return null;
+		}
 		if (sendLocked(app.serverId, paneId || null, app.workdir)) return null;
 		if (this.recording || this.opening || this.transcribing) return null;
 		this.failure = null;

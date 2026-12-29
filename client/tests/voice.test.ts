@@ -183,6 +183,7 @@ describe("press to talk", () => {
 
 describe("VoiceRemote", () => {
 	let VoiceRemote: typeof VoiceRemoteType;
+	let voice: typeof import("../src/lib/voice.svelte").voice;
 	let dir: string;
 
 	beforeAll(async () => {
@@ -214,11 +215,18 @@ describe("VoiceRemote", () => {
 		if (!build.success) throw new Error(build.logs.join("\n"));
 		const file = join(dir, "voice.mjs");
 		await writeFile(file, await build.outputs[0]!.text());
-		VoiceRemote = (await import(file)).VoiceRemote;
+		({ VoiceRemote, voice } = await import(file));
 	});
 
 	afterAll(async () => {
 		if (dir) await rm(dir, { recursive: true, force: true });
+	});
+
+	test("a terminal shortcut cannot start recording without a transcript destination", async () => {
+		expect(await voice.start("term_demo")).toBeNull();
+		expect(voice.paneId).toBeNull();
+		expect(voice.busy).toBe(false);
+		expect(voice.failure).toBeNull();
 	});
 
 	const makeView = (over: Partial<VoiceView> = {}): VoiceView => ({
