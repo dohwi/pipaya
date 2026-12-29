@@ -636,8 +636,31 @@ export class ServerLink {
 		return lookup;
 	}
 
+	/** A create response may carry the first snapshot, but the stream can beat it. Remember
+	 * affected ids, never event bodies. A reconnect or an unusually busy link falls back to GET. */
+	private readonly creating = new Set<Map<string, boolean>>();
+	watchCreation() {
+		const stream = this.unsubscribe;
+		if (!stream || !this.online || this.openingAt !== undefined || this.stopped) return;
+		const touched = new Map<string, boolean>();
+		this.creating.add(touched);
+		return (id?: string) => {
+			if (!this.creating.delete(touched) || !id) return false;
+			if (touched.get(id)) throw new ApiError(404, "not_found", t("대화를 찾을 수 없습니다."));
+			return this.online && stream === this.unsubscribe && this.openingAt === undefined && !touched.has(id);
+		};
+	}
+
 	private receive(e: PipayaEvent): void {
 		if (e.id && e.id <= this.cursor) return;
+		if (this.creating.size && e.type !== "session_created") {
+			const removed = e.type === "session_deleted";
+			const id = removed ? e.data.id : e.sessionId;
+			if (id) for (const ids of this.creating) {
+				ids.set(id, removed || !!ids.get(id));
+				if (ids.size > 128) this.creating.delete(ids);
+			}
+		}
 		this.lastContact = Date.now();
 		if (e.type === "session_deleted") this.lookups.delete((e.data as { id: string }).id);
 		// A chat missing from the lists started working: list it now, so its row and its notice have a title.

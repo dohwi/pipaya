@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { chatIntent, type ChatIntent } from "../../../lib/chat-intent";
 	import type { Snippet } from "svelte";
 
 	/**
@@ -7,27 +8,11 @@
 	 * `.open` / `.wide` rules either way.
 	 * `onintent`: the row is about to be opened (the pointer rests on it, or is pressed), so what it shows can be read ahead.
 	 */
-	let { renaming, onopen, onintent, title, children }: { renaming: boolean; onopen: () => void; onintent?: () => void; title: string; children: Snippet } = $props();
-
-	/** A pointer passing over the list on its way elsewhere is not an intent: only one that rests this long. */
-	const REST_MS = 80;
-	let rest: ReturnType<typeof setTimeout> | undefined;
-	const enter = (e: PointerEvent) => {
-		if (!onintent || e.pointerType !== "mouse") return;
-		clearTimeout(rest);
-		rest = setTimeout(() => onintent?.(), REST_MS);
-	};
-	const leave = () => clearTimeout(rest);
-	// Not on touch: a finger that lands on a row is as likely to scroll the list as to open it.
-	const press = (e: PointerEvent) => {
-		clearTimeout(rest);
-		if (e.pointerType !== "touch") onintent?.();
-	};
-	$effect(() => () => clearTimeout(rest));
+	let { renaming, onopen, onintent, title, children }: { renaming: boolean; onopen: () => void; onintent?: ChatIntent; title: string; children: Snippet } = $props();
 </script>
 
 {#if renaming}
 	<div class="open wide">{@render children()}</div>
 {:else}
-	<button class="open wide" onclick={onopen} onpointerenter={enter} onpointerleave={leave} onpointerdown={press} data-tip={title}>{@render children()}</button>
+	<button class="open wide" onclick={onopen} use:chatIntent={onintent} data-tip={title}>{@render children()}</button>
 {/if}

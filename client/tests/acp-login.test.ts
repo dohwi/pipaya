@@ -33,18 +33,18 @@ const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve()
 function fixture() {
 	const views = new Map<string, LoginView>();
 	const reads: { id: string; signal: AbortSignal; resolve: (s: AcpLoginState) => void; reject: (e: unknown) => void }[] = [];
-	const storage: string[] = [];
+	const storage: string[] = [], fallback: string[] = [];
 	const starts: string[] = [], answers: [string, string][] = [], cancels: string[] = [], done: string[] = [];
 	let now = 0;
 	const api = {
 		startAcpLogin: async (id: string) => { starts.push(id); return state(`flow-${id}`, id); },
 		acpLogin: (id: string, signal: AbortSignal) => new Promise<AcpLoginState>((resolve, reject) => { reads.push({ id, signal, resolve, reject }); }),
-		consentAcpLogin: async (id: string) => { storage.push(id); return { ...state(id, "a"), needsCode: false }; },
+		consentAcpLogin: async (id: string, action?: string) => { (action === "allow-fallback" ? fallback : storage).push(id); return { ...state(id, "a"), needsCode: false }; },
 		answerAcpLogin: async (id: string, code: string) => { answers.push([id, code]); return { ...state(id, "a"), needsCode: false }; },
 		cancelAcpLogin: async (id: string) => { cancels.push(id); return state(id, "a", "cancelled"); },
 	};
 	const mount = () => new AcpLoginWatches(api, (id, view) => { if (view) views.set(id, view); else views.delete(id); }, (s) => done.push(s.id), () => {}, () => now, 5);
-	return { mount, reads, views, storage, starts, answers, cancels, done, advance: (ms: number) => { now += ms; } };
+	return { mount, reads, views, storage, fallback, starts, answers, cancels, done, advance: (ms: number) => { now += ms; } };
 }
 
 test("a new pane restores advertised requests by profile without starting them again; closing aborts pending GETs", async () => {
@@ -297,5 +297,21 @@ test("an advertised sign-in beats the requested one and is resumed, never restar
 		await settle();
 		expect(f.starts).toEqual([]);
 		expect(f.reads.map((r) => r.id)).toEqual(["flow-a"]);
+	} finally { w.close(); }
+});
+
+test("only the explicit owner action for the visible device challenge allows fallback", async () => {
+	const f = fixture();
+	const w = f.mount();
+	try {
+		w.sync([profile("a", "flow-a")]);
+		await w.allowFallback("a", "flow-a");
+		f.reads[0]!.resolve({ ...state("flow-a", "a"), needsCode: false, canAllowFallback: true, userCode: "ABCD-1234", url: "https://github.com/login/device" });
+		await settle();
+		await w.allowFallback("a", "old");
+		expect(f.fallback).toEqual([]);
+		await Promise.all([w.allowFallback("a", "flow-a"), w.allowFallback("a", "flow-a")]);
+		expect(f.fallback).toEqual(["flow-a"]);
+		expect(f.storage).toEqual([]);
 	} finally { w.close(); }
 });

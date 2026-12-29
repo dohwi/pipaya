@@ -83,11 +83,30 @@ describe("ACP chat state", () => {
 		chat.apply(event("tool_execution_update", { toolCallId, partialResult: { content: [{ type: "text", text: "Ready" }] } }));
 		chat.apply(event("tool_execution_update", { toolCallId, toolName: "edit", args: { path: "a.ts", oldText: "", newText: "new" } }));
 		expect(chat.tools[toolCallId]).toMatchObject({ toolName: "edit", args: { path: "a.ts", oldText: "", newText: "new" }, output: "Ready" });
+		chat.apply(event("tool_execution_update", { toolCallId, toolName: "edit", partialResult: { content: [{ type: "text", text: "Done" }] } }));
+		expect(chat.tools[toolCallId]).toMatchObject({ args: { path: "a.ts", newText: "new" }, output: "Done" });
 		const details = { acp: { kind: "edit", title: "Edited", status: "completed", locations: [{ path: "a.ts", line: 1 }] } };
 		chat.apply(event("tool_execution_end", { toolCallId, result: { content: [], details } }));
 		expect(chat.tools[toolCallId]?.state).toBe("done");
 		expect(JSON.parse(JSON.stringify(chat.tools[toolCallId]?.details))).toEqual(details);
 	});
+});
+
+test("reconnecting keeps a running preview without shadowing a newer stored ACP call", async () => {
+	const chat = new ChatState("s", {
+		getSession: async () => ({ runtime: "acp", status: { running: true, pendingToolCalls: ["x"], streamingMessage: null }, usage: {} }),
+		tailMessages: async () => [{ seq: 1, message: { role: "assistant", content: [{ type: "toolCall", id: "x", name: "edit", arguments: { path: "new" } }] } }],
+		questions: async () => [], sessionCheckpoints: async () => [],
+	} as unknown as Api);
+	chat.apply(event("tool_execution_update", { toolCallId: "x", toolName: "read", args: { path: "old" }, partialResult: { content: [{ type: "text", text: "partial" }] } }));
+	await chat.load();
+	expect(chat.tools.x?.output).toBe("partial");
+	expect(chat.tools.x?.toolName).toBeUndefined();
+	chat.apply(event("tool_execution_update", { toolCallId: "x", toolName: "edit", partialResult: { content: [{ type: "text", text: "more" }] } }));
+	expect(chat.tools.x?.args).toBeUndefined();
+	const item = chat.items[0];
+	expect(item?.kind === "assistant" && item.blocks[0]).toMatchObject({ type: "tool", name: "edit", args: { path: "new" } });
+	chat.dispose();
 });
 
 test("the newest ACP status read wins across catch-up and context refresh", async () => {

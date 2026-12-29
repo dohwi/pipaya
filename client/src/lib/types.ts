@@ -516,6 +516,7 @@ export interface AcpLoginState {
 	url?: string;
 	userCode?: string;
 	needsPlaintext?: boolean;
+	canAllowFallback?: boolean;
 	needsCode: boolean;
 	/** Remaining time for the current challenge (older servers omit this). */
 	expiresInMs?: number;

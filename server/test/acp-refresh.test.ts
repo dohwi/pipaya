@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { AcpQuotas, type AcpQuotaReading } from "../src/acp/quota.ts";
-import { AcpRefresher, AFTER_RUN_MS, IDLE_QUOTA_MS, IN_USE_MS, IN_USE_QUOTA_MS, INTEREST_MS, MODELS_MS, type AcpRefreshProfile } from "../src/acp/refresh.ts";
+import { AcpRefresher, AFTER_RUN_MS, reportsQuotaWindows, IDLE_QUOTA_MS, IN_USE_MS, IN_USE_QUOTA_MS, INTEREST_MS, MODELS_MS, type AcpRefreshProfile } from "../src/acp/refresh.ts";
 
-const base: AcpRefreshProfile = { id: "a", enabled: true, loggedIn: true, fault: false, modelsFetchedAt: 0, modelsLoading: false };
+const base: AcpRefreshProfile = { id: "a", agent: "claude", enabled: true, loggedIn: true, fault: false, modelsFetchedAt: 0, modelsLoading: false };
 
 function rig(list: AcpRefreshProfile[], opts: { readThrows?: boolean } = {}) {
 	let now = 1_000_000_000;
@@ -28,6 +28,20 @@ function rig(list: AcpRefreshProfile[], opts: { readThrows?: boolean } = {}) {
 	});
 	return { r, reads, models, cache, updates: () => updates, advance: (ms: number) => { now += ms; }, at: () => now };
 }
+
+test("only counter-bearing providers need automatic quota work; all still refresh models", async () => {
+	for (const agent of ["claude", "codex", "agy", "copilot", "opencode", "pi"] as const) {
+		const expected = ["claude", "codex", "agy"].includes(agent);
+		expect(reportsQuotaWindows(`acp-${agent}`)).toBe(expected);
+		const x = rig([{ ...base, agent }]);
+		x.r.noteInterest();
+		try {
+			await x.r.tick();
+			expect(x.reads).toEqual(expected ? [["a", true]] : []);
+			expect(x.models).toEqual(["a"]);
+		} finally { x.r.stop(); }
+	}
+});
 
 describe("AcpRefresher", () => {
 	test("no limit reads until someone asked for limits, and none a day after the last ask", async () => {

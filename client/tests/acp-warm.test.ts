@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { AcpWarmer } from "../src/lib/acp-warm";
+import { AcpWarmer, needsEarlyPrepare } from "../src/lib/acp-warm";
+
+test("early menu hints stay limited to supported CLI providers", () => {
+	for (const name of ["agy", "claude", "codex", "copilot", "opencode"]) expect(needsEarlyPrepare(`acp-${name}`)).toBe(true);
+	for (const provider of [undefined, "openai", "acp-pi", "acp", "acp-other"]) expect(needsEarlyPrepare(provider)).toBe(false);
+});
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 

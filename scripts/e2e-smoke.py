@@ -1550,7 +1550,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             note.write_text("a note")
             switch_default("seer", "seer-model")
             page.get_by_role("button", name="새 대화 또는 터미널").click()
-            # A fresh session must not paint its composer at the bottom while waiting for history.
+            # Exercise fallback to a server that does not include the optional empty snapshot.
+            # Even there the composer must not paint at the bottom while waiting for history.
+            def legacy_create(route):
+                response = route.fetch()
+                body = response.json()
+                body.pop("bootstrap", None)
+                route.fulfill(response=response, json=body)
+            page.route("**/sessions?view=chat", legacy_create, times=1)
             pending = []
             pattern = "**/sessions/*/messages?*"
             box = page.locator('[data-part="composer.box"]')
@@ -1572,6 +1579,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 for route in pending:
                     route.continue_()
                 page.unroute(pattern, hold_history)
+                page.unroute("**/sessions?view=chat", legacy_create)
             assert pending, "new transcript was not held"
             page.wait_for_timeout(250)
             check_centered_input()

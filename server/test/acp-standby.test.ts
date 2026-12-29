@@ -90,3 +90,62 @@ for (const [agent, list] of [["agy", "ok"], ["agy", "pending"], ["agy", "error"]
 		} finally { requests.mockRestore(); await pool.clear(); }
 	});
 }
+
+test("resume hints never evict a draft or steal another tab's process", async () => {
+	const pool = new AcpStandby();
+	const draft = { ...target, launch: { ...launch, env: { FAKE_ACP_LIST: "ok" } } };
+	const tab = { ...draft, resume: "one" };
+	try {
+		expect(pool.prepare(draft, "claude")).toBe(true);
+		expect(pool.prepare(tab, "claude")).toBe(false);
+		expect(pool.take(tab)).toBeUndefined();
+		const rpc = pool.take(draft);
+		expect(rpc).toBeDefined();
+		await rpc?.close();
+	} finally { await pool.clear(); }
+});
+
+test("a returning tab primes only initialize, not even session/list; claim once by exact id", async () => {
+	const pool = new AcpStandby();
+	const tab = { ...target, launch: { ...launch, env: { FAKE_ACP_LIST: "ok" } }, resume: "one" };
+	const other = { ...tab, resume: "two" };
+	const calls = spyOn(AcpRpc.prototype, "request");
+	try {
+		expect(pool.prepare(tab, "agy")).toBe(true);
+		expect(pool.prepare(tab, "agy")).toBe(true);
+		expect(pool.prepare(other, "agy")).toBe(false);
+		expect(pool.take(other)).toBeUndefined();
+		pool.forgetSession("two");
+		await calls.mock.results[0]!.value;
+		expect(calls.mock.calls.map(([method]) => method)).toEqual(["initialize"]);
+		const rpc = pool.take(tab);
+		expect(rpc).toBeDefined();
+		try { expect(pool.take(tab)).toBeUndefined(); } finally { await rpc?.close(); }
+	} finally { calls.mockRestore(); await pool.clear(); }
+});
+
+test("abandoned tab hints expire even if hovered again", async () => {
+	const pool = new AcpStandby(450);
+	const tab = { ...target, resume: "tab" };
+	try {
+		expect(pool.prepare(tab, "codex")).toBe(true);
+		await Bun.sleep(260);
+		expect(pool.prepare(tab, "codex")).toBe(true);
+		await Bun.sleep(260);
+		expect(pool.take(tab)).toBeUndefined();
+	} finally { await pool.clear(); }
+});
+
+test("closing or replacing the account invalidates a tab hint before it is claimed", async () => {
+	for (const invalidate of ["close", "settings", "login"]) {
+		const pool = new AcpStandby();
+		const tab = { ...target, resume: "s" };
+		try {
+			pool.prepare(tab, "claude");
+			if (invalidate === "close") pool.forgetSession("s");
+			else if (invalidate === "login") await pool.clear(target.profile);
+			else expect(pool.take({ ...tab, launch: { ...launch, args: [] } })).toBeUndefined();
+			expect(pool.take(tab)).toBeUndefined();
+		} finally { await pool.clear(); }
+	}
+});

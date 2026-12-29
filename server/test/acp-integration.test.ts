@@ -188,6 +188,10 @@ describe("agent profiles", () => {
 		const consent = "/acp/logins/example/consent";
 		expect((await api("POST", consent, { allowPlaintext: true }, phone)).status).toBe(403);
 		expect((await api("POST", consent, { allowPlaintext: true }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+		// letting a managed Copilot profile store its token in a file is the owner's alone
+		const allow = "/acp/logins/example/allow-fallback";
+		expect((await api("POST", allow, { allowPlaintext: true }, phone)).status).toBe(403);
+		expect((await api("POST", allow, { allowPlaintext: true }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
 		expect((await api("GET", "/acp/profiles", undefined, phone)).status).toBe(200);
 		expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/profiles", { profiles: [] }, phone)).status).toBe(403);
@@ -608,6 +612,47 @@ describe("agent CLI sessions", () => {
 			calls.mockRestore();
 			for (const id of ids) await api("DELETE", `/sessions/${id}`);
 		}
+	});
+
+	if (process.platform !== "win32") test("returning to a cold tab consumes its idle handshake only on open and loads the saved CLI session", async () => {
+		const target = { cwd: ws, provider: "acp-claude", model: "claude1" };
+		const id = (await api("POST", "/sessions", target)).json.id;
+		const path = `/sessions/${id}`, hint = "/acp/prepare-resume";
+		const manager = app.sessions as any;
+		try {
+			await api("POST", `${path}/messages`, { text: "say hello" });
+			await untilIdle(id);
+			expect((await api("POST", hint, { id })).json.warm).toBe(false);
+			const before = await transcript(id);
+			manager.dispose(id);
+			await manager.acpClosingById.get(id);
+			manager.standby.last = -Infinity; // independent of the preceding launch test's spawn cooldown
+			const request = AcpRpc.prototype.request;
+			const events: [AcpRpc, string][] = [];
+			const calls = spyOn(AcpRpc.prototype, "request").mockImplementation(function (this: AcpRpc, method, params, onReply) {
+				events.push([this, method]);
+				return request.call(this, method, params, onReply);
+			});
+			try {
+				expect((await api("POST", hint, { id }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+				expect((await api("POST", hint, { id: "missing" })).json.warm).toBe(false);
+				expect((await api("POST", hint, { id, cwd: ws })).status).toBe(400);
+				expect(events).toHaveLength(0);
+				for (let n = 0; n < 2; n++) expect((await api("POST", hint, { id })).json.warm).toBe(true);
+				const prepared = events[0]![0];
+				await prepared.initialize();
+				expect(events.map(([, method]) => method)).toEqual(["initialize"]);
+				expect(manager.live.has(id)).toBe(false);
+				expect(await transcript(id)).toEqual(before);
+				expect((await api("POST", `${path}/acp/warm`)).json.warm).toBe(true);
+				await api("POST", `${path}/messages`, { text: "working folder" });
+				await untilIdle(id);
+				expect(events.filter(([rpc]) => rpc === prepared).map(([, method]) => method).filter(m => !m.startsWith("session/set_"))).toEqual(["initialize", "session/load", "session/prompt"]);
+				expect(JSON.parse((await transcript(id)).at(-1).content[0].text)).toMatchObject({ openedBy: "load", openedCwd: ws });
+			} finally { calls.mockRestore(); }
+			await api("PATCH", path, { closed: true });
+			expect((await api("POST", hint, { id })).json.warm).toBe(false);
+		} finally { await api("DELETE", path); }
 	});
 
 	test("publishes ephemeral ACP state, changes mode and sends a known slash command verbatim", async () => {
@@ -1051,6 +1096,7 @@ describe("agent CLI sessions", () => {
 			for (let i = 0; i < 100 && !state.userCode; i++) { await Bun.sleep(20); state = (await api("GET", path)).json; }
 			expect(state).toMatchObject({ url: "https://github.com/login/device", userCode: "ABCD-1234", needsCode: false });
 			expect((await api("POST", `${path}/answer`, { code: "wrong-flow" })).status).toBe(409);
+			writeFileSync(join(dir, "acp-profiles", key, ".fake-account-list"), "");
 			writeFileSync(join(dir, "acp-profiles", key, ".fake-confirm"), "");
 			for (let i = 0; i < 100 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", path)).json; }
 			expect(state.status).toBe("done");
@@ -1062,7 +1108,16 @@ describe("agent CLI sessions", () => {
 			expect(providers.find((p: any) => p.id === "acp-copilot")).toMatchObject({ name: "GitHub Copilot CLI", icon: "copilot" });
 			expect(ready.setup.pending).toBeUndefined();
 			expect(ready.models.list.map((m: any) => m.id)).toEqual([`${key}/big`, `${key}/small`]);
-			expect((await api("GET", `/acp/usage?id=${key}`)).json.quotas[0]).toMatchObject({ status: "unavailable", windows: [] });
+			const usage = `/acp/usage?id=${key}`;
+			const owner = (await api("GET", usage)).json.quotas[0];
+			expect(owner).toMatchObject({ label: "@octo-example", status: "unavailable", windows: [] });
+			expect(owner.ownerHandle).toBeUndefined();
+			const pair = await api("POST", "/pairing");
+			const phone = (await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } })).json().token;
+			for (const response of [await api("GET", usage, undefined, phone), await api("GET", usage, undefined, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })]) {
+				expect(response.json.quotas[0].label).toBe(ready.publicLabel);
+				expect(JSON.stringify(response.json)).not.toContain("octo-example");
+			}
 			const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-copilot", model: key })).json.id;
 			const chat = `/sessions/${id}`;
 			const send = async (text: string) => {
@@ -1114,6 +1169,61 @@ describe("agent CLI sessions", () => {
 		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
 	}, 15_000);
 
+	test("a first sign-in with a complete account record needs no second CLI for the owner label", async () => {
+		const key = (await api("POST", "/acp/profiles/add", { agent: "copilot" })).json.added;
+		const folder = join(dir, "acp-profiles", key);
+		const profiles = (app.sessions as any).acp.profiles;
+		const lookup = spyOn(profiles, "quotaCommand");
+		try {
+			mkdirSync(folder, { recursive: true, mode: 0o700 });
+			writeFileSync(join(folder, ".fake-first-user"), "");
+			writeFileSync(join(folder, ".fake-confirm"), "");
+			const result = await api("POST", `/acp/profiles/${key}/login`);
+			const done = await loginUntil(`/acp/logins/${result.json.id}`, s => s.status !== "running");
+			expect(done.status).toBe("done");
+			expect(JSON.stringify(done)).not.toContain("octo-first");
+			const owner = (await api("GET", `/acp/usage?id=${key}`)).json.quotas[0];
+			expect(owner.label).toBe("@octo-first");
+			expect(lookup.mock.calls.some(([id]) => id === key)).toBe(false);
+		} finally { lookup.mockRestore(); await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	});
+
+	test("the plaintext fallback is allowed for one sign-in only and is never remembered", async () => {
+		const key = (await api("POST", "/acp/profiles/add", { agent: "copilot" })).json.added;
+		const folder = join(dir, "acp-profiles", key);
+		const login = `/acp/profiles/${key}/login`;
+		try {
+			mkdirSync(folder, { recursive: true, mode: 0o700 });
+			writeFileSync(join(folder, ".fake-plaintext-required"), "");
+			writeFileSync(join(folder, ".fake-wait-device"), "");
+			const first = (await api("POST", login)).json;
+			const path = `/acp/logins/${first.id}`;
+			const allow = (body: unknown = { allowPlaintext: true }) => api("POST", `${path}/allow-fallback`, body);
+			expect((await loginUntil(path, s => s.url)).canAllowFallback).toBe(true);
+			expect((await allow({})).status).toBe(400);
+			expect((await allow({ allowPlaintext: false })).status).toBe(400);
+			const allowed = (await allow()).json;
+			expect(allowed).toMatchObject({ id: first.id, status: "running" });
+			expect(allowed.canAllowFallback).toBeUndefined();
+			// one decision per sign-in: a replay is refused, not a second answer
+			expect((await allow()).status).toBe(409);
+			writeFileSync(join(folder, ".fake-confirm"), "");
+			expect((await loginUntil(path, s => s.status !== "running")).status).toBe("done");
+			expect(existsSync(join(folder, "settings.json"))).toBe(false);
+			expect(existsSync(join(folder, MARK))).toBe(true);
+			// the same folder asks again on the next sign-in: nothing was authorized for good
+			let restart = await api("POST", login);
+			for (let i = 0; i < 50 && restart.status === 409; i++) { await Bun.sleep(20); restart = await api("POST", login); }
+			expect(restart.status).toBe(200);
+			expect(restart.json.id).not.toBe(first.id);
+			const second = `/acp/logins/${restart.json.id}`;
+			expect((await loginUntil(second, s => s.needsPlaintext)).needsPlaintext).toBe(true);
+			expect((await api("DELETE", second)).json.status).toBe("cancelled");
+			// a cancelled sign-in has no pending decision left to give
+			expect((await api("POST", `${second}/allow-fallback`, { allowPlaintext: true })).status).toBe(409);
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	}, 15_000);
+
 	test("a custom Copilot folder cannot receive file storage consent", async () => {
 		const configDir = join(dir, "external");
 		mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -1124,6 +1234,7 @@ describe("agent CLI sessions", () => {
 			const path = `/acp/logins/${(await api("POST", "/acp/profiles/external/login")).json.id}`;
 			expect((await loginUntil(path, s => s.status !== "running")).status).toBe("error");
 			expect((await api("POST", `${path}/consent`, { allowPlaintext: true })).status).toBe(400);
+			expect((await api("POST", `${path}/allow-fallback`, { allowPlaintext: true })).status).toBe(400);
 			expect(existsSync(join(configDir, MARK))).toBe(false);
 		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
 	});
@@ -1860,6 +1971,21 @@ describe("agent CLI sessions", () => {
 });
 
 describe("each account's models", () => {
+	test("a peer gets its default from the first prompt without launching a competing probe", async () => {
+		const profiles = (app.sessions as any).acp.profiles;
+		const model = "cold-peer";
+		const list = [...PROFILES, { id: model, label: "Peer account", agent: "claude", enabled: true }];
+		expect((await api("PUT", "/acp/profiles", { profiles: list })).status).toBe(200);
+		const refresh = spyOn(profiles, "refreshModels");
+		try {
+			const parent = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+			const child = await app.sessions.create({ cwd: ws, provider: "acp-claude", model }, parent, { listUnderParent: true });
+			await app.sessions.send(child.id, { text: "hello" });
+			await untilIdle(child.id);
+			expect(profiles.catalogs.get(model)?.defaultModel).toBe("default");
+			expect(refresh.mock.calls.some(([id]) => id === model)).toBe(false);
+		} finally { refresh.mockRestore(); await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	});
 	test("opening empty chats reads the selected account's default from the first chat's own CLI start, even with a pre-upgrade catalog", async () => {
 		const profiles = (app.sessions as any).acp.profiles;
 		const model = "cold-start";

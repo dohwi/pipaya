@@ -75,12 +75,47 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 		handler: async ({ body }) => ({ warm: sessions.prepareAcp(body.provider, body.model, body.cwd) }),
 	});
+	// Separate from /sessions/:id/acp/warm: old servers must not open a chat on hover.
+	app.post("/acp/prepare-resume", {
+		schema: { body: Type.Object({ id: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+			response: { 200: Type.Object({ warm: Type.Boolean() }), ...S.errors(400, 401, 403) } },
+		handler: async ({ body }) => ({ warm: sessions.prepareAcpResume(body.id) }),
+	});
+	const detail = (record: ReturnType<SessionManager["get"]>, chat: boolean) => {
+		const pending = questions.list(record.id);
+		return {
+			status: sessions.statusFor(record, pending.length),
+			...(chat ? { chat: { questions: pending, ...store.chatExtras(record.id) } } : {}),
+			...sessions.detailMetrics(record),
+			compaction: { supported: true, autoEnabled: compactionSettings.forModel(record).auto },
+		};
+	};
+	const chatView = Type.Object({ view: Type.Optional(Type.Literal("chat")) });
 	app.post("/sessions", {
-		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
+		schema: { body: S.CreateSessionBody, querystring: chatView, response: { 201: S.CreatedSession, ...S.errors(400, 401, 403, 404, 409, 502) } },
 		handler: async (req, reply) => {
 			const extensionCaller = Boolean(extensionCallerOf?.has(req.raw));
-			return reply.status(201).send(await requests.run(scope(req.raw), req.body,
-				() => sessions.create(req.body, null, { extensionCaller, warm: !extensionCaller })));
+			let createdHere = false;
+			const session = await requests.run(scope(req.raw), req.body, () => {
+				createdHere = true;
+				return sessions.create(req.body, null, { extensionCaller, warm: !extensionCaller });
+			});
+			// Only the creating request can certify an empty transcript. A manual retry, start
+			// hook or other device may already have put input into the chat. Never retry a write
+			// just because the optional view could not be assembled.
+			if (createdHere && req.query.view === "chat" && !extensionCaller) {
+				try {
+					const current = sessions.get(session.id);
+					if (!current.closed && !current.scheduled && store.nextSeq(current.id) === 0) {
+						const bootstrap = detail(current, true);
+						const s = bootstrap.status;
+						if (!s.running && !s.compacting && !s.pendingQuestions && !s.queued && !s.pendingToolCalls.length && !s.streamingMessage) {
+							return reply.status(201).send({ ...current, bootstrap });
+						}
+					}
+				} catch { /* the client will read the transcript normally */ }
+			}
+			return reply.status(201).send(session);
 		},
 	});
 	app.get("/sessions", {
@@ -110,19 +145,12 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.get("/sessions/:id", {
 		schema: {
 			params: S.IdParams,
-			querystring: Type.Object({ view: Type.Optional(Type.Literal("chat")) }),
+			querystring: chatView,
 			response: { 200: S.SessionDetail, ...S.errors(400, 401, 404) },
 		},
 		handler: async (req) => {
 			const record = sessions.get(req.params.id);
-			const pending = questions.list(record.id);
-			return {
-				...record,
-				status: sessions.statusFor(record, pending.length),
-				...(req.query.view === "chat" ? { chat: { questions: pending, ...store.chatExtras(record.id) } } : {}),
-				...sessions.detailMetrics(record),
-				compaction: { supported: true, autoEnabled: compactionSettings.forModel(record).auto },
-			};
+			return { ...record, ...detail(record, req.query.view === "chat") };
 		},
 	});
 	app.post("/sessions/:id/compact", {

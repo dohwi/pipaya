@@ -701,7 +701,7 @@ export class ChatState {
 		return null;
 	}
 
-	async load(options?: { firstPrompt?: boolean; readingDepth?: number }): Promise<void> {
+	async load(options?: { firstPrompt?: boolean; readingDepth?: number; bootstrap?: SessionDetail }): Promise<void> {
 		this.returnToLatest();
 		const checkpointRevision = this.checkpointsToken;
 		this.awaitingFirstPrompt = !!options?.firstPrompt && !this.ready;
@@ -729,7 +729,11 @@ export class ChatState {
 		const deadline = setTimeout(() => ctl.abort(), LOAD_TIMEOUT_MS);
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api; // test doubles have no scope
 		try {
-			const [msgs, detail] = await Promise.all([api.tailMessages(this.id, want), api.getSession(this.id, "chat")]);
+			// Consume the server-certified empty view synchronously. All subsequent SSE now
+			// reaches this chat; retries, old servers and raced creations take the normal path.
+			const seed = options?.firstPrompt && !this.ready ? options.bootstrap : undefined;
+			const [msgs, detail]: [StoredMessage[], SessionDetail] = seed?.id === this.id && seed.chat && !seed.closed && !seed.status.running && !seed.status.compacting && !seed.status.queued
+				? [[], seed] : await Promise.all([api.tailMessages(this.id, want), api.getSession(this.id, "chat")]);
 			if (token !== this.token) return;
 			// The count and questions share a snapshot. On older servers fetch only if needed;
 			// newer live requests and answers are already buffered for replay below.
@@ -745,7 +749,12 @@ export class ChatState {
 			// and dropping it shrank the live preview to one line until the next update grew it back (a jump on every return).
 			for (const id of st.pendingToolCalls) {
 				const was = this.tools[id];
-				tools[id] ??= was && (was.state === "running" || was.state === "pending") ? was : { state: "running", output: "" };
+				if (tools[id]) continue;
+				if (was && (was.state === "running" || was.state === "pending")) {
+					// The loaded ACP call may include a refinement missed while offline. Keep its
+					// streamed output, but don't shadow the newer block with old name/args overrides.
+					tools[id] = detail.runtime === "acp" ? { ...was, args: undefined, toolName: undefined } : was;
+				} else tools[id] = { state: "running", output: "" };
 			}
 			for (const q of questions) {
 				if (q.sessionId === this.id) tools[q.toolCallId] = { state: "awaiting_input", output: "", question: q };

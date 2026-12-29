@@ -16,7 +16,7 @@ const challenge = {
 	userCode: has(".fake-bad-code") ? "abcd-1234" : "ABCD-1234",
 	expiresIn: 900, interval: 5,
 };
-const finished = { kind: "completed", account: { accountId: "fake" } };
+const finished = { kind: "completed", account: { accountId: "fake", ...(has(".fake-first-user") ? { kind: "gitHub", host: "https://github.com", login: "octo-first", health: "available", supportsInference: true } : {}) } };
 let sid, selected, shown = false, waiting = false, ended = false;
 const done = () => { ended = true; };
 const confirmed = () => new Promise((resolve) => {
@@ -24,6 +24,7 @@ const confirmed = () => new Promise((resolve) => {
 });
 const handle = (message) => {
 	if (message.id === undefined) { if (waiting) done(); return; }
+	if (message.method === "account.list" && has(".fake-account-list")) { done(); return reply(message.id, [{kind:"gitHub",host:"https://github.com",login:"octo-example",health:"available",supportsInference:true}]); }
 	if (message.method === "account.list") return reply(message.id, has(".existing") ? [{accountId:"stale",health:"unavailable"}] : []);
 	if (message.method === "account.authenticate.begin" && message.params.kind === "gitHub" && message.params.method === "device-code") return reply(message.id, { flowId: "flow-1" });
 	if (message.method === "account.authenticate.advance") {
@@ -40,7 +41,9 @@ const handle = (message) => {
 		}
 		if (has(".fake-plaintext-required")) {
 			waiting = true;
-			return setTimeout(() => reply(message.id, { kind: "plaintext-consent-required" }), 100);
+			const ask = () => reply(message.id, { kind: "plaintext-consent-required" });
+			if (has(".fake-wait-device")) return void confirmed().then(ask);
+			return setTimeout(ask, 100);
 		}
 		return void confirmed().then(() => { done(); reply(message.id, finished); });
 	}

@@ -34,6 +34,7 @@ import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
 import { SessionSuggester } from "./session-suggestions.ts";
+import { needsEarlyPrepare } from "./shared/acp-prepare.ts";
 import { nonCacheTokens } from "./shared/token-budget.ts";
 import { GOAL_TOOL } from "./goal-tool.ts";
 import type { GoalManager } from "./goals.ts";
@@ -1277,7 +1278,9 @@ export class SessionManager {
 		if (isAcpProvider(provider) && !fork && !source && (auto || (!input.model && (!input.provider ? isAutoModel(this.registry.defaultSelection?.()?.model) : this.distributes(provider))))) this.freshAuto.add(id);
 		this.ext?.notify("session_start", { sessionId: id }, id);
 		if (fork) this.ext?.notify("session_fork", { sessionId: id, from: fork.from }, id);
-		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
+		// A newly created peer immediately runs its initial message. Its own CLI publishes the catalog;
+		// racing it with a probe for the same profile starts a second process and session/new.
+		if (!opts?.extensionCaller && !opts?.listUnderParent && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
 		// a chat the person just made starts its CLI now, so the first prompt (seconds away) does not wait for it; that start
 		// also reads the CLI's models. Forks and handoffs warm on open instead.
 		if (opts?.warm && !this.warmAcp(id, true) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
@@ -2050,6 +2053,7 @@ export class SessionManager {
 			if (clean.systemPrompt !== undefined || clean.tools || (live.acp && !live.running && (patch.closed || modelChanged))) this.dispose(id);
 		}
 		// another model of an idle CLI chat (or a CLI picked for it): its CLI starts again on that model before the next prompt
+		if (patch.closed || modelChanged) this.standby.forgetSession(id);
 		if (modelChanged) this.acpWarmFailedAt.delete(id); // another account may start fine
 		if (modelChanged && !updated.closed && isAcpProvider(updated.provider) && !this.live.get(id)?.running) this.warmAcp(id);
 		const view = this.view(updated);
@@ -3252,6 +3256,12 @@ export class SessionManager {
 	/** Compaction summaries written before they are due; none without compaction settings. */
 	private ahead?: CompactionAhead;
 
+	private warmPoolFull() {
+		let idle = 0;
+		for (const live of this.live.values()) if (!live.running && live.acp?.warmed && ++idle >= ACP_WARM_MAX) return true;
+		return false;
+	}
+
 	/** A new-chat menu or unsent draft. Do not create directories, session records or bridge leases. */
 	prepareAcp(provider: string, model: string, cwd?: string): boolean {
 		if (!this.acp || this.closing || !isAcpProvider(provider)) return false;
@@ -3262,10 +3272,34 @@ export class SessionManager {
 			const selected = isAutoModel(model) ? this.accountFor(provider, model) : model;
 			const profile = acpProfileOf(selected);
 			if (!this.registry.models.getModel(provider, selected) || !this.acp.profiles.warmable(provider, profile)) return false;
-			if ([...this.live.values()].filter(l => l.acp?.warmed && !l.running).length >= ACP_WARM_MAX) return false;
+			if (this.warmPoolFull()) return false;
 			const { agent, launch } = chatLaunch(this.acp.profiles, profile);
 			return this.standby.prepare({ profile, cwd: dir, launch }, agent);
 		} catch { return false; } // The actual create request validates the choice and reports errors.
+	}
+
+	/** A stationary pointer may start one unbound transport, never a live session or bridge.
+	 * Only previously opened conversations in their original, still-valid workdir qualify. */
+	prepareAcpResume(id: string): boolean {
+		const acp = this.acp;
+		if (!acp || this.closing || this.live.has(id) || this.acpClosingById.has(id) || this.activeSends.has(id) ||
+			this.rewinding.has(id) || this.terminalImports.has(id) || acp.legacy?.has(id)) return false;
+		const record = this.store.get(id);
+		if (!record || record.closed || record.scheduled || !needsEarlyPrepare(record.provider) || !isAcpProvider(record.provider)) return false;
+		if (Date.now() - (this.acpWarmFailedAt.get(id) ?? 0) < ACP_WARM_RETRY_MS) return false;
+		try {
+			const cwd = workDirOf(record);
+			const profile = acpProfileOf(record.model);
+			const binding = acp.ids.get(id, profile);
+			if (!binding || binding.cwd !== cwd || binding.homeModes || !statSync(cwd).isDirectory()) return false;
+			if (!this.registry.models.getModel(record.provider, record.model) || !acp.profiles.warmable(record.provider, profile)) return false;
+			if (this.warmPoolFull()) return false;
+			this.workdirOps.assertCurrent(record, cwd);
+			const p = acp.profiles.get(profile);
+			if (!p || !statSync(acp.profiles.configDir(p)).isDirectory()) return false;
+			const { agent, launch } = chatLaunch(acp.profiles, profile);
+			return this.standby.prepare({ profile, cwd, launch, resume: id }, agent);
+		} catch { return false; }
 	}
 
 	clearAcpStandby(profile: string) { void this.standby.clear(profile); }
@@ -4179,7 +4213,7 @@ export class SessionManager {
 		try {
 			const restriction = this.store.cliRestriction(record.id);
 			acp = createAcpAgent(deps, {
-				standby: newChat ? this.standby : undefined,
+				standby: this.standby, newChat,
 				modelInstructions: id => this.cliRules(record.cwd, model.provider, id),
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
@@ -5729,6 +5763,7 @@ export class SessionManager {
 	}
 
 	private dispose(id: string): void {
+		this.standby.forgetSession(id);
 		const live = this.live.get(id);
 		if (!live) return;
 		if (!live.running && (this.closing || live.stopCause === "limit") && (live.agent.hasQueuedMessages() || live.deferred?.length)) this.dropQueued(id, live);

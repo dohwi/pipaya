@@ -5,8 +5,7 @@
  */
 export const ACP_WARM_EVERY_MS = 20_000;
 
-/** This CLI defers startup until its first session RPC, so only it gets speculative menu hints. */
-export const needsEarlyPrepare = (provider?: string) => provider === "acp-agy";
+export { needsEarlyPrepare } from "@shared/acp-prepare";
 
 /** After the last edit, retry once past the server spawn cooldown, then cover a brief
  * pause before Enter. The store coalesces these with input; never keep an idle CLI alive forever. */

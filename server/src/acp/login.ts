@@ -32,6 +32,7 @@ export interface AcpLoginState {
 	output: string[];
 	error?: string;
 	needsPlaintext?: boolean;
+	canAllowFallback?: boolean;
 }
 
 export const AcpLoginStateSchema = Type.Object({
@@ -45,9 +46,12 @@ export const AcpLoginStateSchema = Type.Object({
 	output: Type.Array(Type.String()),
 	error: Type.Optional(Type.String()),
 	needsPlaintext: Type.Optional(Type.Boolean()),
+	canAllowFallback: Type.Optional(Type.Boolean()),
 });
 
 interface Flow extends AcpLoginState {
+	privateFolder?: () => boolean;
+	fallbackAllowed?: boolean;
 	decide?: (allow: boolean) => void;
 	proc: ReturnType<typeof Bun.spawn>;
 	timer: ReturnType<typeof setTimeout>;
@@ -68,7 +72,7 @@ export class AcpLogins {
 	private directories = new Set<string>();
 
 	constructor(
-		private onDone: (profileId: string, status: AcpLoginState["status"]) => void = () => {},
+		private onDone: (profileId: string, status: AcpLoginState["status"], ownerHandle?: string) => void = () => {},
 		private now: () => number = () => performance.now(),
 	) {}
 
@@ -102,6 +106,7 @@ export class AcpLogins {
 			deadline: this.now() + LOGIN_TIMEOUT_MS, answered: false,
 			timer: setTimeout(() => this.finish(flow, "error", LOGIN_TIMEOUT_ERROR), LOGIN_TIMEOUT_MS).unref(),
 		};
+		if (agent === "copilot" && managed) flow.privateFolder = privateFolder;
 		this.flows.set(flow.id, flow);
 		this.directories.add(binding);
 		const read = async (name: "stdout" | "stderr") => {
@@ -111,6 +116,7 @@ export class AcpLogins {
 		const run = async () => {
 			try {
 				let code = 0;
+				let ownerHandle: string | undefined;
 				if (deviceAuth) {
 					void proc.stderr.pipeTo(new WritableStream()).catch(() => {});
 					// A pending storage choice has no active reader to observe EOF.
@@ -118,12 +124,18 @@ export class AcpLogins {
 						if (flow.decide) this.finish(flow, "error", "Copilot closed the sign-in; try again");
 					});
 					const ui = {
+						displayHint: (handle: string) => { ownerHandle = handle; },
 						running: () => this.running(flow),
-						challenge: (url: string, userCode: string) => Object.assign(flow, { url, userCode }),
+						challenge: (url: string, userCode: string) => {
+							Object.assign(flow, { url, userCode });
+							if (flow.privateFolder?.()) flow.canAllowFallback = true;
+						},
 						consent: () => new Promise<boolean>(resolve => {
 							delete flow.url;
 							delete flow.userCode;
+							delete flow.canAllowFallback;
 							if (proc.exitCode !== null || proc.signalCode || !privateFolder()) return resolve(false);
+							if (flow.fallbackAllowed) return resolve(this.running(flow));
 							flow.needsPlaintext = true;
 							flow.decide = allow => {
 								try { resolve(allow && privateFolder()); } catch { resolve(false); }
@@ -157,7 +169,7 @@ export class AcpLogins {
 						// Presence is enough; never overwrite an existing file in a profile folder.
 						writeFileSync(join(configDir, LOGIN_MARK), `${new Date().toISOString()}\n`, { mode: 0o600, flag: "wx" });
 					} catch { /* status still comes from the CLI */ }
-					this.finish(flow, "done");
+					this.finish(flow, "done", undefined, ownerHandle);
 				} else this.finish(flow, "error", flow.answered
 					? "the sign-in failed after the code was entered (it may be wrong or expired); start it again and paste the new code"
 					: `the sign-in command ended before it was finished (${proc.signalCode ?? `exit code ${code}`}); start it again`);
@@ -196,6 +208,17 @@ export class AcpLogins {
 		} catch {
 			this.finish(f, "error", "the sign-in could not accept the code");
 		}
+		return this.view(f);
+	}
+
+	/** The owner chose to open GitHub with file fallback for this device challenge only. */
+	allowFallback(id: string): AcpLoginState {
+		const f = this.flow(id);
+		if (!this.running(f) || !f.url || !f.userCode || !f.canAllowFallback || !f.privateFolder?.()) {
+			throw conflict("no eligible Copilot device challenge");
+		}
+		delete f.canAllowFallback;
+		f.fallbackAllowed = true;
 		return this.view(f);
 	}
 
@@ -255,9 +278,12 @@ export class AcpLogins {
 		if (flow.url) flow.stream = { stdout: "", stderr: "" };
 	}
 
-	private finish(flow: Flow, status: Exclude<AcpLoginState["status"], "running">, error?: string) {
+	private finish(flow: Flow, status: Exclude<AcpLoginState["status"], "running">, error?: string, ownerHandle?: string) {
 		if (flow.status !== "running") return;
 		flow.status = status;
+		delete flow.canAllowFallback;
+		delete flow.fallbackAllowed;
+		delete flow.privateFolder;
 		flow.decide?.(false);
 		delete flow.decide;
 		delete flow.needsPlaintext;
@@ -270,13 +296,14 @@ export class AcpLogins {
 		clearTimeout(flow.timer);
 		forceKillProcess(flow.proc, process.platform !== "win32");
 		setTimeout(() => this.flows.delete(flow.id), FINISHED_KEEP_MS).unref?.();
-		this.onDone(flow.profileId, status);
+		this.onDone(flow.profileId, status, ownerHandle);
 	}
 }
 
 /** The active sign-in link stays whole so it works; never return raw provider diagnostics. */
 const view = (f: Flow): AcpLoginState => ({
 	id: f.id, profileId: f.profileId, status: f.status, needsCode: f.needsCode, output: [],
+	...(f.url && f.canAllowFallback ? { canAllowFallback: true } : {}),
 	...(f.needsPlaintext ? { needsPlaintext: true } : {}),
 	...(f.url ? { url: f.url } : {}), ...(f.userCode ? { userCode: f.userCode } : {}), ...(f.error ? { error: f.error } : {}),
 });

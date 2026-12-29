@@ -216,9 +216,10 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 				if (!q || !p?.enabled || old.agent !== p.agent || old.proxy !== p.proxy || profiles.configDir(old) !== profiles.configDir(p)) continue;
 				if (profiles.cachedLogin(p) === false) continue;
 				// a CLI's error text can name the account: only the owner's apps see it
-				const { error, ...rest } = q;
+				const { error, ownerHandle, ...rest } = q;
+				const handle = p.agent === "copilot" && p.autoLabel && !logins.active(p.id) ? ownerHandle : undefined;
 				const plan = p.agent === "agy" && q.status === "ok" ? profiles.catalogs.get(p.id)?.agyPlan : undefined;
-				list.push({ ...rest, ...(plan ? { plan } : {}), ...(showAccount && error ? { error } : {}), agent: p.agent, label: showAccount ? p.label : publicLabel(p) });
+				list.push({ ...rest, ...(plan ? { plan } : {}), ...(showAccount && error ? { error } : {}), agent: p.agent, label: showAccount ? (handle ?? p.label) : publicLabel(p) });
 			}
 			return { quotas: list };
 		},
@@ -306,13 +307,13 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return logins.answer(req.params.id, req.body.code);
 		},
 	});
-	app.post("/acp/logins/:id/consent", {
+	for (const action of ["consent", "allow-fallback"]) app.post(`/acp/logins/:id/${action}`, {
 		schema: { params: LoginParams, body: Type.Object({ allowPlaintext: Type.Literal(true) }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
 		handler: async (req, reply) => {
 			reply.header("cache-control", "no-store");
 			const p = profiles.get(logins.get(req.params.id).profileId);
 			if (!p || p.agent !== "copilot" || p.configDir) throw badRequest("file storage requires a managed Copilot profile");
-			return logins.consent(req.params.id);
+			return action === "consent" ? logins.consent(req.params.id) : logins.allowFallback(req.params.id);
 		},
 	});
 	app.delete("/acp/logins/:id", {

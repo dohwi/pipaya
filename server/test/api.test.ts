@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 import { buildApp, type App } from "../src/app.ts";
 import { MAX_FILE_BYTES } from "../src/uploads.ts";
 import { MAX_IMAGES } from "../src/schemas.ts";
@@ -1242,6 +1243,31 @@ describe("idempotent creation and forking (requestId)", () => {
 			for (const id of made) await api("DELETE", `/sessions/${id}`);
 			await api("DELETE", `/sessions/${source}`);
 		}
+	});
+
+	test("only the first interactive creation can include a certified empty chat snapshot", async () => {
+		const path = "/sessions?view=chat";
+		const body = { title: "instant", requestId: "instant-create" };
+		const made = await api("POST", path, body);
+		expect(made.status).toBe(201);
+		const id = made.json.id;
+		const ids = [id];
+		try {
+			const { bootstrap, ...session } = made.json;
+			expect(bootstrap).toMatchObject({ status: { running: false, pendingQuestions: 0 }, chat: { questions: [], hasEntries: false, hasCheckpoints: false }, usage: { turns: 0 } });
+			expect((await api("GET", `/sessions/${id}?view=chat`)).json).toMatchObject({ ...session, ...bootstrap });
+			expect((await api("POST", path, body)).json).toEqual(session);
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "hello" })).status).toBe(202);
+			await untilIdle(id);
+			const again = await api("POST", path, body);
+			expect(again.json.id).toBe(id);
+			expect(again.json.bootstrap).toBeUndefined();
+			for (const result of [await api("POST", "/sessions", {}), await api("POST", path, {}, { ...auth, [EXTENSION_CALLER_HEADER]: "test-extension" })]) {
+				expect(result.status).toBe(201);
+				ids.push(result.json.id);
+				expect(result.json.bootstrap).toBeUndefined();
+			}
+		} finally { for (const target of ids) await api("DELETE", `/sessions/${target}`); }
 	});
 
 	test("POST /sessions is idempotent per requestId, refuses a changed body, and does not cache failures", async () => {

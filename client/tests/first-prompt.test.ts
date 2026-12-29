@@ -163,6 +163,80 @@ test("reload keeps append-only entries visible until deferred additions arrive, 
 	expect(loaded()).toEqual([]);
 });
 
+const bootstrap = {
+	status: { running: false, pendingToolCalls: [], pendingQuestions: 0, compacting: false, queued: false, queueCursor: 5 },
+	chat: { questions: [], hasEntries: false, hasCheckpoints: false }, usage: { turns: 0 },
+};
+
+test("fresh empty CLI: the create response is enough to send; no tail or detail request", async () => {
+	const { ctx, calls, api } = setup();
+	let checks = 0;
+	Object.assign(ctx.link!, { watchCreation: () => (id: string) => { checks++; return id === "s"; } });
+	Object.assign(api, {
+		createSession: async (_input: unknown, launch: boolean, chat: boolean) => {
+			expect([launch, chat]).toEqual([false, true]);
+			return { id: "s", provider: "acp-codex", model: "codex-1", runtime: "acp", bootstrap };
+		},
+		tailMessages: () => { throw Error("unexpected tail"); }, getSession: () => { throw Error("unexpected detail"); },
+	});
+	expect(await ctx.send("go")).toBe(true);
+	expect(checks).toBe(1);
+	expect(calls).toEqual(["prompt:go"]);
+	expect(ctx.session("s")).not.toHaveProperty("bootstrap");
+	expect(ctx.chats.s?.ready).toBe(true);
+	expect(ctx.chats.s?.items[0]).toMatchObject({ kind: "user", text: "go" });
+});
+
+for (const alreadyOpened of [false, true]) test(`new chat snapshot respects an existing transcript: ${alreadyOpened}`, async () => {
+	const { ctx, api, snapshot } = setup();
+	const choice = { provider: "acp-claude", model: "demo", thinkingLevel: "medium" as const };
+	const s = { ...choice, id: "s", runtime: "acp" } as Session;
+	Object.defineProperty(ctx, "links", { value: { test: ctx.link } });
+	Object.assign(ctx.link!, { watchCreation: () => () => true, data: { sessions: ctx.sessions } });
+	let reads = 0;
+	const tail = api.tailMessages;
+	api.tailMessages = async () => { reads++; return tail(); };
+	snapshot.resolve();
+	Object.assign(api, { createSession: async () => {
+		if (alreadyOpened) {
+			ctx.sessions.push(s);
+			await ctx.ensureChat(s.id); // session_created arrived ahead of POST
+		}
+		return { ...s, bootstrap };
+	} });
+	Object.assign(ctx, { openSession: (id: string, fresh: boolean, _reveal: boolean, opts: Parameters<typeof ctx.openSession>[3]) =>
+		ctx.ensureChat(id, fresh, opts?.created, opts?.bootstrap) });
+	await ctx.startChat(choice);
+	expect(ctx.chats.s?.ready).toBe(true);
+	expect(ctx.sessions).toHaveLength(1);
+	expect(ctx.sessions[0]).not.toHaveProperty("bootstrap");
+	expect(reads).toBe(alreadyOpened ? 2 : 0);
+	expect(ctx.chats.s?.items).toHaveLength(alreadyOpened ? 1 : 0);
+});
+
+test("an SSE race during POST restores normal snapshot checks before sending", async () => {
+	const { ctx, calls, api, snapshot, loading } = setup();
+	Object.assign(ctx.link!, { watchCreation: () => () => false });
+	const session = await api.createSession();
+	api.createSession = async () => ({ ...session, bootstrap });
+	const sent = ctx.send("go");
+	await loading.promise;
+	expect(calls).toEqual([]);
+	snapshot.resolve();
+	expect(await sent).toBe(true);
+	expect(ctx.chats.s?.items[0]).toMatchObject({ kind: "user", text: "bootstrap" });
+});
+
+test("a failed creation releases its stream guard", async () => {
+	const { ctx, calls, api } = setup();
+	const checks: (string | undefined)[] = [];
+	Object.assign(ctx.link!, { watchCreation: () => (id?: string) => { checks.push(id); return true; } });
+	api.createSession = async () => { throw Error("offline"); };
+	expect(await ctx.send("hello")).toBe(false);
+	expect(checks).toEqual([undefined]);
+	expect(calls).toEqual([]);
+});
+
 test("a first POST waits for the transcript, not display-only records; late entries merge with bootstrap SSE", async () => {
 	const { ctx, entries, snapshot, loading, calls, loadingChat, emit, api } = setup();
 	api.questions = async () => { throw new Error("no pending questions: unnecessary read"); };
@@ -370,8 +444,8 @@ test("opening the launch menu and typing share one CLI hint, not a chat or a pro
 	ctx.prepareChat("test", ".");
 	expect(hints).toEqual([]);
 	link.online = true;
-	ctx.prepareChat("test", ".", "menu"); // not Antigravity: wait for intent to start a chat
-	expect(hints).toEqual([]);
+	ctx.prepareChat("test", ".", "menu");
+	expect(hints).toEqual([[choice.provider, choice.model, "."]]);
 	ctx.prepareChat("test", ".");
 	Object.assign(ctx.draft, choice);
 	ctx.prepareChat("test", ".", "draft");
@@ -983,6 +1057,28 @@ test("500 hover intents without navigation keep one speculative read and protect
 	expect(ctx.chats["hover-499"]).toBe(last);
 	expect(last?.ready).toBe(true);
 	expect(ctx.chats["hover-0"]?.held[0]?.text).toBe("keep");
+});
+
+test("only a cold eligible tab asks for transport prep, independently of transcript caching and real warmup", async () => {
+	const { ctx, api, calls } = setup();
+	Object.assign(ctx.link!, { online: true, loaded: true });
+	Object.defineProperty(ctx, "visibleIds", { value: ["visible"] });
+	Object.assign(api, { prepareAcpResume: async (id: string) => { calls.push(id); throw Error("older server"); } });
+	for (const id of ["active", "visible", "busy", "scheduled", "pi", "api", "warm", "s", "other"]) {
+		ctx.sessions.push({ id, runtime: id === "api" ? undefined : "acp", provider: id === "pi" ? "acp-pi" : "acp-claude", scheduled: id === "scheduled" } as Session);
+	}
+	ctx.activeId = "active";
+	ctx.running.busy = true;
+	Object.assign(ctx.chats, { s: { ready: true, running: false }, warm: { ready: true, acp: {} } });
+	ctx.prefetchChat("different", "s", "prepare");
+	for (const id of ["unknown", "active", "visible", "busy", "scheduled", "pi", "api", "warm"]) ctx.prefetchChat("test", id, "prepare");
+	expect(calls).toEqual([]);
+	ctx.prefetchChat("test", "s", "prepare");
+	ctx.prefetchChat("test", "other", "prepare");
+	await Promise.resolve();
+	expect(calls).toEqual(["s"]);
+	expect(ctx.chats.other).toBeUndefined();
+	expect(ctx.activeId).toBe("active");
 });
 
 test("an unsuccessful hover is not the final result of opening a conversation", async () => {

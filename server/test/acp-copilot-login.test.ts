@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import { AcpLogins, LOGIN_MARK, type AcpLoginState } from "../src/acp/login.ts";
 
+import { copilotHandle } from "../src/acp/copilot-login.ts";
 import { MOCK } from "./fake-copilot.ts";
 
 const PAGE = "https://github.com/login/device";
@@ -146,6 +147,21 @@ test.skipIf(process.platform === "win32")("storage safety is rechecked after ask
 	} finally { f.close(); }
 });
 
+test.skipIf(process.platform === "win32")("the private folder is rechecked when the fallback is used", async () => {
+	const f = fixture();
+	try {
+		f.profile("a", ".fake-plaintext-required", ".fake-wait-device");
+		const { id } = f.start("a");
+		expect(() => f.logins.allowFallback(id)).toThrow();
+		expectChallenge(await f.until(id, s => !!s.url));
+		f.logins.allowFallback(id);
+		symlinkSync("external", join(f.folder("a"), "config.json"));
+		writeFileSync(join(f.folder("a"), ".fake-confirm"), "");
+		expect((await f.until(id, s => s.status !== "running")).status).toBe("error");
+		expect(existsSync(join(f.folder("a"), LOGIN_MARK))).toBe(false);
+	} finally { f.close(); }
+});
+
 test("a finished sign-in writes the marker and keeps its challenge out of later views", async () => {
 	const f = fixture();
 	try {
@@ -167,4 +183,13 @@ test("a finished sign-in writes the marker and keeps its challenge out of later 
 		await Bun.sleep(100);
 		expect(existsSync(join(f.folder("b"), LOGIN_MARK))).toBe(false);
 	} finally { f.close(); }
+});
+
+test("Copilot display hint requires a single available GitHub user, never a label or account id", () => {
+	const user = { kind: "gitHub", host: "https://github.com", login: "octo-example", health: "available", supportsInference: true, label: "not a handle", accountId: "opaque" };
+	expect(copilotHandle([user])).toBe("@octo-example");
+	for (const accounts of [null, [], [null], [user, user], [user, null]]) expect(copilotHandle(accounts)).toBeUndefined();
+	for (const change of [{ health: "unavailable" }, { kind: "other" }, { supportsInference: false }, { host: "https://example.org" }, { login: undefined }, { login: "a@example.org" }, { login: "a\nb" }, { login: "a".repeat(40) }]) {
+		expect(copilotHandle([{ ...user, ...change }])).toBeUndefined();
+	}
 });

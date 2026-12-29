@@ -458,12 +458,14 @@ export const QuestionRequest = Type.Object({
 	requestedAt: Type.Integer(),
 });
 export const QuestionList = Type.Object({ questions: Type.Array(QuestionRequest) });
-export const SessionDetail = Type.Object({
-	...sessionFields, status: SessionStatus, usage: Usage,
+const detailFields = {
+	status: SessionStatus, usage: Usage,
 	chat: Type.Optional(Type.Object({ questions: Type.Array(QuestionRequest), hasEntries: Type.Boolean(), hasCheckpoints: Type.Boolean() })),
 	context: Type.Optional(ContextUsage),
 	compaction: Type.Optional(Type.Object({ supported: Type.Boolean(), autoEnabled: Type.Boolean() })),
-});
+};
+export const SessionDetail = Type.Object({ ...sessionFields, ...detailFields });
+export const CreatedSession = Type.Object({ ...sessionFields, bootstrap: Type.Optional(Type.Object(detailFields)) });
 
 export const QuestionAnswerBody = Type.Object({
 	requestedAt: Type.Optional(Type.Integer({ minimum: 0 })),

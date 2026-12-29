@@ -28,7 +28,7 @@ import { registerFallbackModelRoutes } from "./routes/fallback-model-routes.ts";
 import { registerAcpRoutes } from "./routes/acp-routes.ts";
 import { AcpQuotas } from "./acp/quota.ts";
 import { AcpFailover } from "./acp/failover.ts";
-import { AcpRefresher } from "./acp/refresh.ts";
+import { AcpRefresher, reportsQuotaWindows } from "./acp/refresh.ts";
 import { acpProfileOf } from "./agent-family.ts";
 import { AcpLogins } from "./acp/login.ts";
 import { AcpProfiles, isAcpProvider } from "./acp/profiles.ts";
@@ -295,7 +295,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		const s = acpFailover.spentUntil(id);
 		return s ? { until: s.until, reason: s.why } : undefined;
 	};
-	const acpLogins = new AcpLogins((id, status) => {
+	const acpLogins = new AcpLogins((id, status, ownerHandle) => {
 		// a CLI that runs keeps the login it started with: after a new one, open chats start theirs again
 		if (status === "done") sessions.restartAcpProfile(id);
 		else sessions.clearAcpStandby(id);
@@ -306,6 +306,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			acpQuotas.forget(id);
 			acpProfiles.clearFault(id);
 			acpProfiles.settle(id);
+			if (ownerHandle) {
+				const p = acpProfiles.get(id);
+				if (p?.agent === "copilot" && p.enabled && p.autoLabel && p.pendingSince === undefined) acpQuotas.rememberCopilot(id, ownerHandle);
+			}
 			acpFailover.clear(id); // signed in anew: maybe another account, with its own limit
 		}
 		bus.publish(null, "configuration_updated", { scope: "acp" });
@@ -768,7 +772,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			await Promise.race([acpProfiles.refreshStatus(), Bun.sleep(5_000)]);
 			return acpProfiles.list().map((p) => {
 				const v = acpProfiles.view(p, undefined, false);
-				return { id: p.id, enabled: p.enabled, loggedIn: v.setup.loggedIn, fault: !!v.setup.fault, modelsFetchedAt: v.models.fetchedAt, modelsLoading: v.models.loading };
+				return { id: p.id, agent: p.agent, enabled: p.enabled, loggedIn: v.setup.loggedIn, fault: !!v.setup.fault, modelsFetchedAt: v.models.fetchedAt, modelsLoading: v.models.loading };
 			});
 		},
 		refreshModels: (id) => { acpProfiles.refreshModels(id); },
@@ -787,7 +791,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		const prev = runningAccounts.get(e.sessionId);
 		if (!prev && e.type !== "run_started") return;
 		const r = e.type === "run_finished" ? undefined : store.get(e.sessionId);
-		const next = r && isAcpProvider(r.provider) ? acpProfileOf(r.model) : undefined;
+		const next = r && isAcpProvider(r.provider) && reportsQuotaWindows(r.provider) ? acpProfileOf(r.model) : undefined;
 		if (next === prev) return;
 		if (next) runningAccounts.set(e.sessionId, next); else runningAccounts.delete(e.sessionId);
 		if (prev && ![...runningAccounts.values()].includes(prev)) acpRefresher.noteRun(prev, true);

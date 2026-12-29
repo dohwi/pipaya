@@ -45,7 +45,7 @@ export class AcpRpc {
 	initialize() {
 		return this.initialized ??= this.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "pipaya", version: "1" } });
 	}
-	/** Bind an unused standby process before the first session/new. */
+	/** Bind an unused standby process before the first session/new or session/load. */
 	attach(notify: typeof this.notifyHandler, request: typeof this.requestHandler, bearer?: string) {
 		this.notifyHandler = notify;
 		this.requestHandler = request;
