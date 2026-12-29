@@ -422,7 +422,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             field.focus()
             page.keyboard.type("#nes")
             expect(page.get_by_role("option", selected=True).filter(has_text="nested/")).to_be_visible()
-            field.press("Tab")
+            page.keyboard.press("Tab")  # The open menu changes the textbox role to combobox.
             expect(field).to_have_attribute("data-value", "#nested/ ")
             page.keyboard.insert_text("에")
             expect(field).to_have_attribute("data-value", "#nested/ 에")
