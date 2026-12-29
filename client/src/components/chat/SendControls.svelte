@@ -204,7 +204,7 @@
 	$effect(() => () => hold.reset());
 </script>
 
-<div class="sc" class:folded={fold}>
+<div class="sc">
 	{#key mode}
 		<div class="set" in:chipIn out:chipOut>
 			{#if mode === "compacting"}
@@ -333,16 +333,8 @@
 		margin-inline: 0;
 		opacity: 0;
 	}
-	/* folded, the cell is 0 wide; pulling it over the bar's 4px gap lands the microphone exactly where the circle was */
-	.sc {
-		transition: margin var(--motion-fast) var(--ease-std);
-	}
-	.sc.folded {
-		margin-left: -4px; /* the bar's gap */
-	}
 	@media (prefers-reduced-motion: reduce) {
-		.slot,
-		.sc {
+		.slot {
 			transition: none;
 		}
 	}

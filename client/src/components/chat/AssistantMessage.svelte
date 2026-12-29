@@ -224,7 +224,7 @@
 					{#if modelName || level || hasSpeed || statsMore}<span class="stext">{modelName}{#if level || hasSpeed}{modelName ? " · " : ""}{level}{#if level && hasSpeed}{" · "}{/if}{#if speed.kind === "fell"}<!-- a fallback stays slightly brighter: the reply was billed at a speed other than the one chosen --><span class="fell">{speed.label}</span>{:else if speed.kind === "tier"}{speed.label}{/if}{/if}{#if statsMore}<span class="more">{modelName || level || hasSpeed ? " · " : ""}{statsMore}</span>{/if}</span>{/if}
 					{#if tail.ts}<span class="when">{#if tail.model || level || hasSpeed || statsMore}<span class="sep" aria-hidden="true">·</span>{/if}<time use:tapTitle datetime={new Date(tail.ts).toISOString()} data-tip={fullTime(tail.ts)}>{liveMessageTime(tail.ts)}</time></span>{/if}
 				</span>
-				<span class="acts">
+				<span class="acts chat-actions">
 					<IconButton icon={copied.done ? "check" : "copy"} label={t("답변 복사")} tip size="sm" onclick={() => void copied.copy(plainText)} disabled={!plainText} />
 					{#if !pane.readonly}
 						{#if paneId && !app.chatPeek && !resultLinks(plainText).next().done}
@@ -317,11 +317,6 @@
 	.foot.quiet {
 		margin-bottom: -16px;
 	}
-	/* A 16px glyph in a 32px box leaves 8px of air on each side, so side by side boxes read 20px apart and the icons look
-	   scattered. The boxes overlap 2px instead: a 28px pitch, the spacing the action rows had before they shared a size. */
-	.foot :global(.iconbtn) {
-		margin-inline: -2px;
-	}
 	/* copy / reply / branch are lighter than the app's other buttons: a 14px glyph at 1.75 in the stats line's faint colour,
 	   so they read as part of that quiet line instead of three dark marks after it (16px at stroke 2 did). Hover brings the text colour */
 	.foot :global(.iconbtn) {
@@ -342,9 +337,7 @@
 		color: var(--text);
 	}
 	.acts {
-		display: flex;
 		flex: none;
-		align-items: center;
 	}
 	/* copy / reply / branch show while the answer is hovered or one of them has keyboard focus, like the question's own
 	   actions (UserMessage.svelte); they keep their room, so nothing moves when they appear */
@@ -455,7 +448,7 @@
 		align-items: center;
 		min-width: 0;
 		font-variant-numeric: tabular-nums;
-		margin-right: 4px; /* the next box overlaps 2px and holds its 14px glyph 9px in: 11px to the ink */
+		margin-right: 4px;
 		font-size: var(--fs-2xs);
 		line-height: 20px;
 		color: var(--text-faint);

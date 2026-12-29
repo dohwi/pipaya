@@ -192,7 +192,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="row user" data-part="message.user" class:headed={!!header || scheduled} class:fresh={item.fresh} class:shown={reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
 	<ExtensionPart part="message.user.bubble" props={{ item, working, level, paneId: pane.id }} children={bubble} />
-	<div class="actions">
+	<div class="actions chat-actions">
 		<IconButton icon={copied.done ? "check" : "copy"} label={t("메시지 복사")} tip size="sm" onclick={() => void copied.copy(item.text, item.images)} />
 		{#if !pane.readonly && header && !("server" in header && header.server)}
 			<IconButton icon="reply" label={t("답장")} tip size="sm" onclick={() => onreply(header.body, header.from)} />
@@ -378,25 +378,19 @@
 		border-radius: var(--radius);
 		display: block;
 	}
-	/* the same 32px row as the answer's foot (one height for every action row), right-aligned on the content's right line:
-	   the box ends 2px past where the answer's text ends, and the 6px bleed puts the last glyph on that line */
 	.actions {
 		height: 32px;
-		display: flex;
-		align-items: center;
-		gap: 0;
-		/* 8px glyph inset less the 2px the last box is pulled in: the last glyph's right edge lands on the content's right edge */
-		margin-right: -6px;
+		/* Only bleed a trailing 14px glyph; a timestamp already ends on the bubble edge. */
+		margin-right: -9px;
 		margin-bottom: -16px; /* empty until hovered: half of it runs into the gap to the answer, so no blank line shows at rest */
 	}
-	/* when it was sent (and, on hover after completion, how long the task took), last in the row so the time ends on the
-	   bubble's right line whether or not the buttons show: the row bleeds 6px for a last glyph (above), which this takes
-	   back; 8px from the glyph before it (its box bleeds 2px) */
+	.actions:has(.meta) {
+		margin-right: 0;
+	}
 	.meta {
 		display: inline-flex;
 		align-items: center;
-		margin-left: 6px; /* 8px from the glyph before it (its box bleeds 2px) */
-		margin-right: 6px; /* takes back the row's 6px right bleed so the time ends on the bubble's right line */
+		margin-left: 4px;
 		font-size: var(--fs-2xs);
 		line-height: 20px;
 		color: var(--text-faint);
@@ -423,7 +417,7 @@
 	.row.user.headed .meta {
 		order: -1;
 		margin-left: 0;
-		margin-right: 4px; /* the next box overlaps 2px and holds its 14px glyph 9px in: 11px to the ink, as the answer's stats */
+		margin-right: 4px;
 	}
 	.row.user.headed .elapsed {
 		order: 1;
@@ -446,10 +440,6 @@
 	/* keyboard focus reads like hover: the glyph brightens with the ring, so Tab shows the same feedback as a pointer */
 	.actions :global(.iconbtn:focus-visible) {
 		color: var(--text);
-	}
-	/* same 28px pitch as the answer's foot: 32px boxes overlapping 2px, so the 16px glyphs do not read 20px apart */
-	.actions :global(.iconbtn) {
-		margin-inline: -2px;
 	}
 	.actions :global(.iconbtn) {
 		opacity: 0;
