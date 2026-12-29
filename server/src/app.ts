@@ -72,7 +72,7 @@ import { isTerminalId, TerminalManager } from "./terminals.ts";
 import { registerTerminalRoutes } from "./routes/terminal-routes.ts";
 import { LocaleStore } from "./locales.ts";
 import { registerLocaleRoutes } from "./routes/locales-routes.ts";
-import { convertToIncrementalAutoVacuum, maintainDb, openDb } from "./db.ts";
+import { convertToIncrementalAutoVacuum, maintainDb, needsPageReclaim, openDb } from "./db.ts";
 import { badRequest, HttpError, notFound } from "./errors.ts";
 import { EventBus } from "./events.ts";
 import { createModelRegistry, describeModels } from "./models.ts";
@@ -936,7 +936,16 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	runMaintenance();
 	const prune = setInterval(runMaintenance, 6 * 3600_000);
 	prune.unref?.();
+	// Manual deletes, rewinds and retention can free gigabytes between the six-hour sweeps.
+	const reclaim = setInterval(() => {
+		if (continuation) return;
+		try {
+			if (needsPageReclaim(db)) drainStorage(undefined, true);
+		} catch (e) { server.log.warn({ err: e }, "checking sqlite free pages failed"); }
+	}, 60_000);
+	reclaim.unref?.();
 	teardown.onClose(() => {
+		clearInterval(reclaim);
 		clearInterval(prune);
 		if (continuation) clearTimeout(continuation);
 	});

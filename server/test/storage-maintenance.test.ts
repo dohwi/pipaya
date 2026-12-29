@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { convertToIncrementalAutoVacuum, maintainDb, openDb, WAL_JOURNAL_SIZE_LIMIT } from "../src/db.ts";
+import { convertToIncrementalAutoVacuum, maintainDb, needsPageReclaim, openDb, WAL_JOURNAL_SIZE_LIMIT } from "../src/db.ts";
 import { OpenRouterCatalog } from "../src/openrouter-catalog.ts";
 import { Retention } from "../src/retention.ts";
 import { SessionMedia } from "../src/session-media.ts";
@@ -186,6 +186,20 @@ describe("SQLite openDb, convertToIncrementalAutoVacuum & maintainDb", () => {
 
 			// 6. Calling again is an instant no-op.
 			expect(convertToIncrementalAutoVacuum(db, path).status).toBe("already_incremental");
+		} finally {
+			db.close();
+		}
+	});
+
+	test("between-sweep reclamation only triggers for large free lists, not large live data", () => {
+		const db = openDb(join(tempDir(), "reclaim.db"));
+		try {
+			db.exec("CREATE TABLE payload (data BLOB); INSERT INTO payload VALUES (zeroblob(17825792))");
+			expect(needsPageReclaim(db)).toBe(false);
+			db.exec("DELETE FROM payload");
+			expect(needsPageReclaim(db)).toBe(true);
+			maintainDb(db, { maxIncrementalPages: 2048 });
+			expect(needsPageReclaim(db)).toBe(false);
 		} finally {
 			db.close();
 		}
