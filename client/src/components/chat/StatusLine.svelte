@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onSecond } from "../../lib/visible-clock";
 	import { abortable } from "../../lib/abortable";
 	import { localeTag, t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
@@ -245,9 +246,7 @@
 	const startedAt = $derived(chat?.running ? (chat.runStartedAt ?? null) : null);
 	$effect(() => {
 		if (startedAt === null) return;
-		now = Date.now();
-		const timer = setInterval(() => (now = Date.now()), 1000);
-		return () => clearInterval(timer);
+		return onSecond(value => { now = value; });
 	});
 	const elapsed = $derived(startedAt === null ? "" : clock(Math.max(0, now - startedAt)));
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onSecond } from "../../lib/visible-clock";
 	import ToolMark from "./ToolMark.svelte";
 	import { t } from "../../lib/i18n";
 	import { clock } from "../../lib/format";
@@ -21,9 +22,8 @@
 
 	let now = $state(Date.now());
 	$effect(() => {
-		now = Date.now();
-		const timer = setInterval(() => (now = Date.now()), 1000);
-		return () => clearInterval(timer);
+		if (!startedAt) return;
+		return onSecond(value => { now = value; });
 	});
 	const elapsed = $derived(startedAt ? clock(now - startedAt) : "");
 	const label = $derived(

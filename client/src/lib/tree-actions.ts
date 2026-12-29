@@ -1,3 +1,4 @@
+import { blobBase64 } from "./blob-encoding";
 import { errorText, type Api, type EntryInfo } from "./api";
 import { t } from "./i18n";
 import { isAbs, isWinAbs } from "./workdir-path";
@@ -73,10 +74,5 @@ export function treeError(e: unknown) {
 
 export async function uploadContent(file: File): Promise<string> {
 	if (file.size > 16 * 1024 * 1024) throw new Error(t("16MB 이하의 파일만 업로드할 수 있습니다."));
-	return new Promise((resolve, reject) => {
-		const r = new FileReader();
-		r.onerror = () => reject(r.error);
-		r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
-		r.readAsDataURL(file);
-	});
+	return blobBase64(file);
 }

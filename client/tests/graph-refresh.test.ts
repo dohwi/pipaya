@@ -98,6 +98,29 @@ describe("graph subscription lifetime", () => {
 		else Reflect.deleteProperty(globalThis, "document");
 	});
 
+	test("hidden graphs skip polling and event bursts, then read the latest revision once", async () => {
+		const graph = new GraphRuns();
+		const seen: (string | undefined)[] = [];
+		const { servers } = subscription(feed(seen, () => ({ runs: [], revision: "r1" })));
+		const stop = graph.follow(servers);
+		try {
+			await tick();
+			Object.assign(events, { hidden: true });
+			events.dispatchEvent(new Event("visibilitychange"));
+			graph.onEvent("s", "run_finished", {});
+			expect(graph.timers.size).toBe(0);
+			await graph.read("s");
+			expect(seen).toEqual([undefined]);
+			Object.assign(events, { hidden: false });
+			events.dispatchEvent(new Event("visibilitychange"));
+			await tick();
+			expect(seen).toEqual([undefined, "r1"]);
+		} finally {
+			stop();
+			Reflect.deleteProperty(events, "hidden");
+		}
+	});
+
 	test("100 follow/stop cycles leave no live subscribers, timers or unfinished requests", async () => {
 		const graph = new GraphRuns();
 		const seen: (string | undefined)[] = [];

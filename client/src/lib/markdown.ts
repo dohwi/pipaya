@@ -1,3 +1,4 @@
+import { markupCache } from "./markup-cache";
 import { settingsLink } from "./settings-link";
 import { Marked, type Tokens } from "marked";
 import createDOMPurify, { type DOMPurify } from "dompurify";
@@ -185,7 +186,7 @@ function purifier(): DOMPurify {
 	return cachedPurifier;
 }
 
-const cache = new Map<string, string>();
+const cache = markupCache(300, 2_000_000);
 
 /** True when `html` holds a code block drawn plain while its grammar loads (see `onHighlightReady`). */
 export const awaitsHighlight = (html: string): boolean => html.includes("data-hl-wait");
@@ -218,14 +219,13 @@ export function renderMarkdown(src: string, opts: { cache?: boolean } = {}): str
 	// Finished messages are re-rendered on every sidebar toggle; keep a small cache for them. Not while a grammar loads:
 	// the same text is drawn again in colour once it is there.
 	if (store && !waited && src.length < 20_000) {
-		if (cache.size > 300) cache.delete(cache.keys().next().value!);
 		cache.set(key, html);
 	}
 	return html;
 }
 
 /** Settled blocks of answers being streamed, kept apart so they never push finished messages out of `cache`. */
-const blockCache = new Map<string, string>();
+const blockCache = markupCache(400, 1_000_000);
 
 /**
  * A streaming answer as HTML. Every block above the one being written is rendered on its own and cached (top-level
@@ -279,7 +279,6 @@ function renderHead(src: string): string {
 		if (html === undefined) {
 			html = renderMarkdown(raw, { cache: false });
 			if (!awaitsHighlight(html)) {
-				if (blockCache.size > 400) blockCache.delete(blockCache.keys().next().value!);
 				blockCache.set(`${lang}\u0000${raw}`, html);
 			} else done = false;
 		}

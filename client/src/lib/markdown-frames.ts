@@ -6,9 +6,10 @@ export function markdownFrames(paint: (text: string) => void) {
 	let latest = "";
 	let lastAt = -Infinity;
 	let interval = 0;
+	let measured = 0;
 	function draw(now: number) {
 		// Allow a little jitter in the browser's 60 Hz clock.
-		if (now - lastAt < interval - 1) {
+		if (now - lastAt < Math.max(interval, measured) - 1) {
 			pending = requestAnimationFrame(draw);
 			return;
 		}
@@ -17,6 +18,11 @@ export function markdownFrames(paint: (text: string) => void) {
 		paint(latest);
 	}
 	return {
+		// Dense or irregular blocks can be expensive even when short. Leave room for input
+		// and layout; recover immediately when the next parse is cheap.
+		parsed(ms: number) {
+			measured = ms >= 16 ? 50 : ms >= 8 ? 1000 / 30 : 0;
+		},
 		push(text: string, tailChars: number) {
 			latest = text;
 			interval = tailChars >= 12_000 ? 50 : tailChars >= 4_000 ? 1000 / 30 : 0;
@@ -26,6 +32,7 @@ export function markdownFrames(paint: (text: string) => void) {
 			if (pending !== undefined) cancelAnimationFrame(pending);
 			pending = undefined;
 			latest = "";
+			measured = 0;
 			lastAt = -Infinity;
 		},
 	};

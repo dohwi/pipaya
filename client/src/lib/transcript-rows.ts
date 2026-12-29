@@ -19,78 +19,101 @@ interface Row {
 /** One cache per mounted list; Svelte's keyed each can skip notifying a row only if its *value*, not just its key,
  * stays the same. No DOM windowing or height estimates: selection, find, and native scroll anchors stay intact. */
 export function transcriptRows() {
-	let previous = new Map<string, Row>();
+	/** The rows returned last time: a reply that only grew keeps every key in place, so they are matched by position. */
+	let last: Row[] = [];
+	let repeats = new Uint8Array(0);
 	return (items: readonly ChatItem[], renders: (type: string) => boolean, running = false): Row[] => {
 		const units: Unit[] = [];
 		const seen = new Set<string>();
-		const add = (u: Unit) => {
-			const key = keyOf(u);
-			if (seen.has(key)) return; // first visible unit wins on replay, after grouping assistant calls
+		// Most updates keep the same prefix. Build a lookup only if the order actually changes.
+		let previous: Map<string, Row> | undefined;
+		const oldAt = (key: string, index: number) => {
+			if (last[index]?.key === key) return last[index];
+			if (index >= last.length && !previous) return undefined;
+			if (!previous) {
+				previous = new Map();
+				for (const row of last) previous.set(row.key, row);
+			}
+			return previous.get(key);
+		};
+		const olds: (Row | undefined)[] = [];
+		const add = (unit: Unit) => {
+			const key = keyOf(unit);
+			if (seen.has(key)) return; // first visible unit wins on replay
 			seen.add(key);
-			units.push(u);
+			const old = oldAt(key, units.length);
+			olds.push(old);
+			if (old && (unit.kind === "turn" ? old.unit.kind === "turn" && sameItems(old.unit.items, unit.items)
+				: old.unit.kind !== "turn" && old.unit.item === unit.item)) units.push(old.unit);
+			else units.push(unit);
 		};
 		let turn: AssistantItem[] = [];
 		const flush = () => {
 			if (!turn.length) return;
-			const old = previous.get(turn[0]!.key)?.unit;
-			add(old?.kind === "turn" && same(old.items, turn) ? old : { kind: "turn", items: turn });
+			add({ kind: "turn", items: turn });
 			turn = [];
 		};
 		for (const item of items) {
 			if (item.kind === "assistant") { turn.push(item); continue; }
 			if (item.kind === "entry" && !renders(item.entryType)) continue;
 			flush();
-			const old = previous.get(item.key)?.unit;
-			if (old && old.kind !== "turn" && old.item === item) add(old);
-			else if (item.kind === "user") add({ kind: "user", item });
+			if (item.kind === "user") add({ kind: "user", item });
 			else if (item.kind === "notice") add({ kind: "notice", item });
 			else add({ kind: "entry", item });
 		}
 		flush();
 
-		const next = new Map<string, Row>();
-		let previousTs = 0;
-		// from the end: is the answer after this one by the same model?
-		const repeats = new Set<Unit>();
-		let nextModel = "";
-		for (let i = units.length - 1; i >= 0; i--) {
+		const n = units.length;
+		// from the end: is the answer after this one by the same model? One flag array instead of a Set of turns.
+		if (repeats.length < n) repeats = new Uint8Array(n);
+		else repeats.fill(0, 0, n);
+		let namedModel: string | undefined;
+		let namedProvider: string | undefined;
+		let namedLevel: string | undefined;
+		for (let i = n - 1; i >= 0; i--) {
 			const unit = units[i]!;
 			// another account went on from here: the answer above the line keeps its name
-			if (unit.kind === "user" && unit.item.switched) nextModel = "";
+			if (unit.kind === "user" && unit.item.switched) namedModel = undefined;
 			// the answer being written has no foot yet, so the one before it keeps the name until it is done
-			const by = unit.kind === "turn" && !(running && i === units.length - 1) ? modelOf(unit.items) : "";
-			if (!by) continue;
-			if (by === nextModel) repeats.add(unit);
-			nextModel = by;
+			if (unit.kind !== "turn" || (running && i === n - 1)) continue;
+			const tail = unit.items[unit.items.length - 1]!;
+			if (!tail.model) continue;
+			if ((tail.provider ?? "") === namedProvider && tail.model === namedModel && (tail.thinkingLevel ?? "") === namedLevel) repeats[i] = 1;
+			namedProvider = tail.provider ?? "";
+			namedModel = tail.model;
+			namedLevel = tail.thinkingLevel ?? "";
 		}
-		for (let i = 0; i < units.length; i++) {
+
+		const rows: Row[] = new Array(n);
+		let previousTs = 0;
+		for (let i = 0; i < n; i++) {
 			const unit = units[i]!;
 			const key = keyOf(unit);
-			const old = previous.get(key);
-			const last = i === units.length - 1;
-			const sameModel = repeats.has(unit);
+			const old = olds[i];
+			const lastRow = i === n - 1;
+			const sameModel = repeats[i] === 1;
 			let span: readonly Unit[] | undefined;
 			let open = false;
 			if (isPrompt(unit)) {
 				let end = i + 1;
-				while (end < units.length && !isPrompt(units[end]!)) end++;
-				open = end === units.length;
-				span = old?.span && old.span.length === end - i && old.span.every((u, n) => u === units[i + n])
+				while (end < n && !isPrompt(units[end]!)) end++;
+				open = end === n;
+				span = old?.span && old.span.length === end - i && old.span.every((u, k) => u === units[i + k])
 					? old.span : units.slice(i, end);
 			}
-			next.set(key, old && old.unit === unit && old.span === span && old.open === open && old.last === last && old.sameModel === sameModel && old.previousTs === previousTs
-				? old : { key, unit, span, open, last, sameModel, previousTs });
+			rows[i] = old && old.unit === unit && old.span === span && old.open === open && old.last === lastRow && old.sameModel === sameModel && old.previousTs === previousTs
+				? old : { key, unit, span, open, last: lastRow, sameModel, previousTs };
 			previousTs = timestampOf(unit) || previousTs;
 		}
-		previous = next;
-		return [...next.values()];
+
+		last = rows;
+		return rows;
 	};
 }
 
-/** The model and level an answer's foot names: its last message's. */
-const modelOf = (items: readonly AssistantItem[]) => {
-	const tail = items[items.length - 1]!;
-	return tail.model ? `${tail.provider ?? ""}/${tail.model}/${tail.thinkingLevel ?? ""}` : "";
-};
 const isPrompt = (u: Unit) => u.kind === "user" && !u.item.goal && !u.item.switched;
-const same = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameItems = (a: readonly AssistantItem[], b: readonly AssistantItem[]) => {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+};

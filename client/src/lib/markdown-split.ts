@@ -145,6 +145,9 @@ export function hideMarkerTail(src: string): string {
 
 const PREVIEW_CHARS = 12_000;
 const FORMATTED_CHARS = 8_000;
+// Short list items can create hundreds of DOM nodes long before the character limit.
+const PREVIEW_LIST_ROWS = 160;
+
 const BULLET = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 
 /**
@@ -156,10 +159,10 @@ const BULLET = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
  * through the normal splitter.
  */
 export function largeRowTail(src: string): number | undefined {
-	if (src.length < PREVIEW_CHARS) return;
+	if (src.length < PREVIEW_LIST_ROWS * 3) return;
 	const blank = src.lastIndexOf("\n\n");
 	const start = blank < 0 ? 0 : blank + 2;
-	if (src.length - start < PREVIEW_CHARS) return;
+	if (src.length - start < PREVIEW_LIST_ROWS * 3) return;
 	const tail = src.slice(start);
 	const table = tail.startsWith("|");
 	const bullet = table ? undefined : BULLET.exec(tail)?.[0].at(-1);
@@ -170,6 +173,7 @@ export function largeRowTail(src: string): number | undefined {
 	const rows = tail.split("\n");
 	const header = table ? 2 : 1;
 	if (rows.length <= header) return;
+	if (tail.length < PREVIEW_CHARS && (table || rows.length <= PREVIEW_LIST_ROWS + 1)) return;
 	const opening = rows.slice(0, header).join("\n");
 	if (opening.length > 1024) return;
 	const last = lex(src.slice(0, start + opening.length)).at(-1);
@@ -183,7 +187,7 @@ export function largeRowTail(src: string): number | undefined {
 		if (table) {
 			if (!row.startsWith("|")) return;
 		} else if (BULLET.exec(row)?.[0].at(-1) !== bullet || /^([-*])(?:[ \t]*\1){2,}[ \t]*$/.test(row)) return;
-		if (cut < FORMATTED_CHARS) cut += row.length + 1;
+		if (cut < FORMATTED_CHARS && (table || i < PREVIEW_LIST_ROWS)) cut += row.length + 1;
 	}
 	// Do not cut through a single very long row.
 	return start + (cut < PREVIEW_CHARS ? cut : 0);

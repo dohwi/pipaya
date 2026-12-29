@@ -1,3 +1,4 @@
+import { blobBase64 } from "./blob-encoding";
 import { uid } from "./format";
 import type { UploadFile } from "./types";
 
@@ -66,13 +67,6 @@ export function extOf(name: string): string {
 	return m ? m[1]!.toUpperCase() : "FILE";
 }
 
-export const toBase64 = (buf: ArrayBuffer): string => {
-	const bytes = new Uint8Array(buf);
-	let out = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(out);
-};
-
 const isPreviewableImage = (name: string, mimeType: string): boolean => previewKind(name, mimeType) === "image" && mimeType !== "image/svg+xml";
 
 const base64BlobUrl = (data: string, mimeType: string): string | undefined => {
@@ -96,7 +90,7 @@ export async function fileToDraft(file: File): Promise<FileDraft> {
 		name,
 		size: file.size,
 		mimeType,
-		data: toBase64(await file.arrayBuffer()),
+		data: await blobBase64(file),
 		preview: isPreviewableImage(name, mimeType) ? URL.createObjectURL(file) : undefined,
 	};
 }

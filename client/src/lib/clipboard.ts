@@ -1,3 +1,4 @@
+import { blobBase64 } from "./blob-encoding";
 import { t } from "./i18n";
 import { messageHtml } from "./rich-copy";
 import { isDesktopTauri, isTauri } from "./tauri";
@@ -164,8 +165,7 @@ export async function copyImage(source: Blob | string): Promise<boolean> {
 		if (android) {
 			// Android WebView sends IPC as JSON. Base64 avoids expanding every byte into a number.
 			const { invoke } = await import("@tauri-apps/api/core");
-			const { toBase64 } = await import("./files");
-			await invoke("plugin:pipaya-push|copy_image", { png: toBase64(await png.arrayBuffer()) });
+			await invoke("plugin:pipaya-push|copy_image", { png: await blobBase64(png) });
 		} else {
 			await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 		}

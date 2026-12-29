@@ -92,3 +92,23 @@ for (const separator of [".", ")"]) test(`numbered stream stays in the same prev
 	expect(largeRowTail(list + "1234567890")).toBeUndefined();
 	expect(largeRowTail("- item\n".repeat(2400) + "123")).toBeUndefined();
 });
+
+test("dense lists keep a stable formatted prefix through both row and character limits", () => {
+	const row = "- hello **world** 12345\n";
+	expect(largeRowTail(row.repeat(100))).toBeUndefined();
+	const src = row.repeat(161);
+	const first = renderStreamingParts(src);
+	expect(first.settled).toContain("<strong>world</strong>");
+	expect(first.tailChars).toBeGreaterThan(0);
+	const before = parseRuns.n;
+	for (const n of [161, 420, 500, 750]) {
+		const frame = renderStreamingParts(row.repeat(n) + "- <b>literal");
+		expect(frame.settled).toBe(first.settled);
+		expect(frame.html).toContain("&lt;b&gt;literal");
+	}
+	expect(parseRuns.n).toBe(before);
+	expect(largeRowTail(src + "  - nested")).toBeUndefined();
+	expect(largeRowTail("```md\n\n" + src)).toBeUndefined();
+	expect(largeRowTail("| a |\n|---|\n" + "| a |\n".repeat(200))).toBeUndefined();
+	expect(renderMarkdown(src).match(/<li>/g)).toHaveLength(161);
+});
