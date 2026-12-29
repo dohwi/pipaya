@@ -13,10 +13,7 @@ export type Member = Session | TerminalInfo;
 export const SCHEDULED_DIR = "\u0000scheduled";
 export const isScheduledDir = (path: string | null | undefined): boolean => path === SCHEDULED_DIR;
 
-/**
- * The folder a conversation or terminal is listed under: where it works now. A conversation whose agent moved into
- * another git worktree of its repository goes by that worktree (`Session.activeDir`), not the folder it was made in.
- */
+/** Effective execution folder. Navigation groups by home (`cwd`), never by this path. */
 export const workDir = (m: Member): string => ("activeDir" in m && m.activeDir) || m.cwd;
 
 /**
@@ -32,8 +29,6 @@ export type Tab =
 export interface DirBlock {
 	path: string;
 	tabs: Tab[];
-	/** Hidden home to move with this row on an explicit drag. */
-	orderHome?: string;
 }
 
 /** The panes a tab shows, in layout order. */
@@ -85,11 +80,9 @@ export interface BlockOpts {
 	matchTerminal?: (t: TerminalInfo) => boolean;
 	/** directories placed by hand */
 	dirOrder?: readonly string[];
-	/** Whether an automatic worktree may borrow its home rank, even on a repeat visit. */
-	mayFollowHome?: (home: string, path: string) => boolean;
 	/** tabs (group / session / terminal ids) placed by hand, across all directories */
 	tabOrder?: readonly string[];
-	/** the folder each group was first listed under (group id -> cwd); kept while one of its panes still works there */
+	/** the folder each group was first listed under (group id -> cwd); kept while one of its panes still belongs there */
 	groupDir?: Readonly<Record<string, string>>;
 	/** pinned tabs: they come first in their folder, each group in its own hand-set / creation order */
 	pinnedTabs?: readonly string[];
@@ -97,13 +90,13 @@ export interface BlockOpts {
 	keep?: readonly string[];
 }
 
-/** The folder a group belongs to: the one most of its panes work in (ties: the first pane's). */
+/** The folder a group belongs to: the one most of its panes belong to (ties: the first pane's). */
 function dirOf(members: Member[], pinned?: string): string {
-	if (pinned && members.some((m) => workDir(m) === pinned)) return pinned;
+	if (pinned && members.some((m) => m.cwd === pinned)) return pinned;
 	const n = new Map<string, number>();
-	for (const m of members) n.set(workDir(m), (n.get(workDir(m)) ?? 0) + 1);
-	let best = workDir(members[0]!);
-	for (const m of members) if (n.get(workDir(m))! > n.get(best)!) best = workDir(m);
+	for (const m of members) n.set(m.cwd, (n.get(m.cwd) ?? 0) + 1);
+	let best = members[0]!.cwd;
+	for (const m of members) if (n.get(m.cwd)! > n.get(best)!) best = m.cwd;
 	return best;
 }
 
@@ -161,11 +154,9 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 		const tab = host && (groupTab.get(host.id) ?? (loneIds.has(host.id) ? host.id : undefined));
 		if (tab) under.set(s.id, tab);
 	}
-	const hosts = new Set(under.values());
 	for (const s of lone) {
 		const on = under.get(s.id);
-		// one with others under it stays in its own folder when its agent moves between worktrees: the whole list would jump along
-		all.push({ cwd: hosts.has(s.id) ? s.cwd : workDir(s), tab: { kind: "session", id: s.id, session: s, ...(on ? { under: on } : {}) }, created: s.createdAt ?? 0 });
+		all.push({ cwd: s.cwd, tab: { kind: "session", id: s.id, session: s, ...(on ? { under: on } : {}) }, created: s.createdAt ?? 0 });
 	}
 	for (const t of terminals) {
 		if (grouped.has(t.id) || !matchTerminal(t)) continue;
@@ -198,51 +189,10 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 	for (const p of o.keep ?? []) if (!by.has(p)) by.set(p, { tabs: [], first: Number.MAX_SAFE_INTEGER });
 	const dirRank = new Map<string, number>();
 	(o.dirOrder ?? []).forEach((p, i) => { if (!dirRank.has(p)) dirRank.set(p, i); });
-	const rankOf = (path: string, tabs: readonly Tab[]): [number, number] => {
-		const direct = dirRank.get(path);
-		// A shared destination is already a place in its own right. A visitor must
-		// not move its resident chats, terminals or split panes to another slot.
-		const sessions = tabSessions(tabs.filter((t) => !under.has(t.id)));
-		const resident = sessions.some((m) => m.activeDir !== path || m.cwd === path)
-			|| tabs.some((t) => t.kind === "terminal" || (t.kind === "group" && t.members.some((m) => !("activeDir" in m))));
-		if (resident) return direct !== undefined ? [direct, 0] : [Number.POSITIVE_INFINITY, 2];
-		let inherited = Number.POSITIVE_INFINITY;
-		for (const m of sessions) {
-			if (m.activeDir !== path || !m.cwd || m.cwd === path) continue;
-			if (o.mayFollowHome && !o.mayFollowHome(m.cwd, path)) continue;
-			// New folders follow their home. A previously seen worktree only replaces a
-			// missing home, never reorders siblings when the home is still visible.
-			if (direct !== undefined && by.has(m.cwd)) continue;
-			const homeRank = dirRank.get(m.cwd);
-			if (homeRank !== undefined) inherited = Math.min(inherited, homeRank);
-		}
-		if (Number.isFinite(inherited)) return [inherited, 1];
-		return direct !== undefined ? [direct, 0] : [Number.POSITIVE_INFINITY, 2];
-	};
+	const rank = (path: string) => dirRank.get(path) ?? Number.POSITIVE_INFINITY;
 	return [...by.entries()]
-		.map(([path, d]) => ({ path, d, rank: rankOf(path, d.tabs) }))
-		.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.d.first - b.d.first)
-		.map(({ path, d, rank }) => {
-			const home = rank[1] === 1 ? o.dirOrder?.[rank[0]] : undefined;
-			return home && !by.has(home) ? { path, tabs: d.tabs, orderHome: home } : { path, tabs: d.tabs };
-		});
-}
-
-/** Commit a drag against the slots the user actually sees, including temporarily hidden homes.
- * Otherwise moving a neighbour across a borrowed slot snaps back on the next render. */
-export function orderWithHomes(order: string[], dirs: readonly DirBlock[]): string[] {
-	const homes = new Map(dirs.filter((d) => d.orderHome).map((d) => [d.path, d.orderHome!]));
-	if (!homes.size) return order;
-	// A dragged manual project explicitly places even its closed members. A visitor borrowing
-	// such a member's slot must not pull that home path out of the moved project.
-	const placed = new Set(order);
-	const result = new Set<string>();
-	for (const path of order) {
-		const home = homes.get(path);
-		if (home && !placed.has(home)) result.add(home);
-		result.add(path);
-	}
-	return [...result];
+		.sort(([a, x], [b, y]) => rank(a) - rank(b) || x.first - y.first)
+		.map(([path, { tabs }]) => ({ path, tabs }));
 }
 
 /**

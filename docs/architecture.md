@@ -131,6 +131,8 @@ Put new logic that can stand alone in its own module and call it from here, as `
 
 ## Client (`client/src/`)
 
+`lib/nav.ts` groups tabs by the chat home (`cwd`), respecting explicit nesting, split tabs and scheduled chats. `workDir` is for execution (`activeDir` or `cwd`), never project membership. A working-folder switch leaves home and instructions alone. `SessionWorkdirs` commits the override, its transcript marker and both replay events together. Session detail restores markers after reconnect; the client deduplicates by ID, not path, and never adds them to model context. The server owner can adopt the displayed working folder of an idle chat: the server checks both paths, then uses the same transactional context refresh and CLI safeguards as an approved peer home change.
+
 | To change | Start at |
 |---|---|
 | REST calls and the event stream | `lib/api.ts` |

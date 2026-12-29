@@ -148,6 +148,58 @@ describe("local session settings", () => {
 		expect(app.sessions.get(id)).toMatchObject({ titlePinned: true, namePinned: true });
 	});
 
+	test("only an owner can adopt the displayed working folder, without changing session identity", async () => {
+		const { id } = await create("adopt-workdir");
+		const url = `/sessions/${id}/home`, payload = { cwd: old, activeDir: cwd };
+		expect((await api("POST", url, payload)).statusCode).toBe(409);
+		await send(id, "keep this history"); await idle(id);
+		const messages = store().messages(id);
+		app.sessions.moveWorkdir(id, cwd, "user");
+		const before = app.sessions.get(id);
+		expect((await api("POST", url, { ...payload, activeDir: ws })).statusCode).toBe(409);
+		expect((await api("POST", url, { ...payload, cwd: ws })).statusCode).toBe(409);
+		expect((await api("POST", url, payload, true)).statusCode).toBe(403);
+		const code = (await api("POST", "/pairing", {})).json().code;
+		const paired = await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code, name: "phone" } });
+		for (const headers of [{ authorization: `Bearer ${paired.json().token}` }, { authorization: "Bearer fixture", "x-pipaya-automated": "1" }]) {
+			expect((await app.server.inject({ method: "POST", url, payload, headers })).statusCode).toBe(403);
+		}
+		expect(app.sessions.get(id)).toEqual(before);
+		const reply = await api("POST", url, payload);
+		expect(reply.statusCode).toBe(200);
+		expect(reply.json()).toMatchObject({ id, cwd, activeDir: null });
+		expect(store().messages(id)).toEqual(messages);
+		expect(app.sessions.context(id).effectiveSystemPrompt).toContain("NEW_RULE");
+		expect((await api("POST", url, payload)).statusCode).toBe(409);
+		app.sessions.delete(id);
+	});
+
+	test("a running session cannot adopt a folder", async () => {
+		const { id, name } = await create("adopt-busy");
+		const question = await change("peer", { action: "set", name: "manager", cwd }, id);
+		app.sessions.moveWorkdir(id, cwd, "agent");
+		try {
+			expect((await api("POST", `/sessions/${id}/home`, { cwd: old, activeDir: cwd })).statusCode).toBe(409);
+			expect(app.sessions.get(id)).toMatchObject({ name, cwd: old, activeDir: cwd });
+		} finally {
+			await answer(question, null);
+		}
+	});
+
+	test("adopting a missing folder or a symlink cannot silently change the approved path", async () => {
+		const { id } = await create("adopt-invalid");
+		const alias = join(ws, "adopt-alias"), gone = join(ws, "adopt-gone");
+		symlinkSync(cwd, alias, "junction");
+		mkdirSync(gone);
+		for (const activeDir of [alias, gone]) {
+			app.sessions.moveWorkdir(id, activeDir, "user");
+			if (activeDir === gone) renameSync(gone, `${gone}-moved`);
+			const reply = await api("POST", `/sessions/${id}/home`, { cwd: old, activeDir });
+			expect(reply.statusCode).toBe(activeDir === gone ? 400 : 409);
+			expect(app.sessions.get(id).cwd).toBe(old);
+		}
+	});
+
 	test("permanent home and title update together, retain identity, reload tools and persist across restart", async () => {
 		const { id, name } = await create("pipaya점검");
 		app.sessions.update(id, { toolOverrides: { delegate: false }, purpose: "watch", tokenBudget: 100000 });

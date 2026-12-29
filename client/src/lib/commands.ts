@@ -81,7 +81,7 @@ function chatPaletteItem(server: string, s: Session, when = s.updatedAt): Palett
 	const link = app.links[server];
 	const serverName = link ? app.serverLabel(link.server) : "";
 	const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
-	const folder = workDir(s);
+	const folder = s.cwd;
 	const project = app.projectNameOfFolder(server, folder);
 	const relative = relativeToRoot(folder, link?.workspace?.root);
 	const statusOf = () => {
@@ -92,7 +92,7 @@ function chatPaletteItem(server: string, s: Session, when = s.updatedAt): Palett
 		id: `${server}:${s.id}`,
 		title: sessionTitle(s.title),
 		sub: [s.name && `@${s.name}`, serverName, project, app.sidebar.dirName(server, folder) ?? (relative === "." ? t("서버 기본 폴더") : relative), model].filter(Boolean).join(" · "),
-		keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
+		keywords: [s.purpose, folder, workDir(s), s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
 		when,
 		get status() { return statusOf(); },
 		get tag() { const st = statusOf(); return st === "closed" ? t("닫힘") : st !== "idle" ? ACTIVITY_LABEL[st] : s.scheduled ? t("예약 전용") : undefined; },

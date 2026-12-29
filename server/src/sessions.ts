@@ -543,10 +543,25 @@ export class SessionManager {
 		if (id === self && edit?.cwd !== undefined) throw conflict("use another session to change this session’s home");
 		if (!edit) return sessionSettings(target, this.adminBusy(id));
 		this.interactiveChange(self, "peer", signal);
+		const updated = await this.editSessionHomeOrTitle(target, edit, { self, signal });
+		return sessionSettings(updated, this.adminBusy(id));
+	}
+
+	/** Owner UI only. Both displayed paths are preconditions, not an arbitrary destination. */
+	adoptWorkdir(id: string, expected: { cwd: string; activeDir: string }): Promise<SessionRecord> {
+		const target = this.get(id);
+		if (!target.activeDir || target.activeDir !== expected.activeDir || target.cwd !== expected.cwd) {
+			throw conflict("working folder changed; reopen the folder menu");
+		}
+		return this.editSessionHomeOrTitle(target, { cwd: target.activeDir });
+	}
+
+	private async editSessionHomeOrTitle(target: SessionRecord, edit: SessionEdit, peer?: { self: string; signal?: AbortSignal }): Promise<SessionRecord> {
+		const { id } = target;
 		const title = edit.title === undefined ? undefined : displayTitle(edit.title);
 		const prepare = () => {
 			const r = this.get(id);
-			if (r.closed || r.name !== target.name || (id !== self && this.adminBusy(id))) throw conflict("session changed or is busy; inspect again when idle");
+			if (r.closed || r.name !== target.name || (id !== peer?.self && this.adminBusy(id))) throw conflict("session changed or is busy; inspect again when idle");
 			const home = edit.cwd === undefined ? undefined : homeTarget(edit.cwd, dir => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir));
 			const acp = this.live.get(id)?.acp;
 			const modes = acp?.restoreOnNextPrompt ?? acp?.executionModes;
@@ -562,15 +577,16 @@ export class SessionManager {
 		const cwd = before.home?.cwd;
 		const moving = cwd !== undefined && (cwd !== target.cwd || !!target.activeDir);
 		const naming = title !== undefined && (title !== target.title || !target.titlePinned);
-		if (!moving && !naming) return sessionSettings(target, this.adminBusy(id));
-		if (moving) {
+		if (!moving && !naming) return target;
+		if (!peer && cwd !== target.activeDir) throw conflict("use the real working folder path before changing home");
+		if (moving && peer) {
 			const question = [`@${target.name} 세션 설정을 변경할까요?`,
 				...(naming ? [`표시 제목: ${quoted(target.title)} → ${quoted(title)} (자동 제목 끔)`] : []),
 				`기본 폴더: ${quoted(target.cwd)} → ${quoted(cwd)}`, ...(target.activeDir ? [`임시 작업 폴더 해제: ${quoted(target.activeDir)}`] : []),
 				"파일은 옮기지 않습니다. 다음 대화와 기존 예약 작업은 새 폴더의 지침과 설정을 사용합니다. 서버 소유자만 승인할 수 있습니다.",
 				...(isAcpProvider(target.provider) ? ["CLI가 새 위치에서 대화를 다시 열지 못하면 원래 폴더로 되돌려야 합니다."] : []),
 			].join("\n");
-			const check = await this.confirmOwnerChange(self, "peer", question, signal);
+			const check = await this.confirmOwnerChange(peer.self, "peer", question, peer.signal);
 			check();
 			assertUnchanged(before, prepare());
 		}
@@ -596,7 +612,7 @@ export class SessionManager {
 			this.suggester.clear(id, { notify: true });
 		}
 		this.bus.publish(id, "session_updated", updated);
-		return sessionSettings(updated, this.adminBusy(id));
+		return updated;
 	}
 
 	private async sidebarTab(self: string, name: string, pinned: boolean | undefined, signal?: AbortSignal): Promise<string> {
@@ -5490,7 +5506,7 @@ export class SessionManager {
 				return { record, note: `Working in ${workDirOf(record)}. No move is pending.` };
 			}
 			live.acpMove = dest;
-			return { record, note: `Requested ${dest ?? record.cwd} for after this run. The CLI and sidebar are still in ${workDirOf(record)}. Use absolute paths in the destination until this run finishes.` };
+			return { record, note: `Requested ${dest ?? record.cwd} for after this run. The CLI is still in ${workDirOf(record)}. Use absolute paths in the destination until this run finishes.` };
 		}
 		if (by === "user" && isAcpProvider(this.get(id).provider) && (this.activeSends.has(id) || this.terminalImports.has(id))) throw conflict("the CLI is preparing a message; move it after it finishes");
 		const moved = this.workdirOps.move(id, target, by);

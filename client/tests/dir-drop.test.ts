@@ -598,15 +598,6 @@ describe("applyDirDrop", () => {
 		const joinedMain = runDrop([dir("/r1-wt"), dir("/x"), dir("/r2"), dir("/r2-wt"), dir("/r1")], repos2, {}, "/r1", { id: "project:/r2", place: "over" }, "m2");
 		expect(shape(joinedMain.blocks)).toEqual(["/x", "M:manual:m2[/r2,/r2-wt,/r1,/r1-wt]"]);
 
-		// Unfetched moved worktree dropped onto its git project uses activeDir->cwd fallback to rejoin instead of promoting
-		const partialRepos: RepoMap = {
-			"/r": { root: "/r", top: "/r", branch: "main", main: true },
-			"/r-1": { root: "/r", top: "/r-1", branch: "f1", main: false },
-		};
-		const movedWt: DirBlock = { path: "/r-2", tabs: [{ kind: "session", id: "s2", session: { id: "s2", cwd: "/r", activeDir: "/r-2" } } as never] };
-		const rejoinedPending = runDrop([movedWt, dir("/r"), dir("/r-1")], partialRepos, { ungrouped: ["/r-2"] }, "/r-2", { id: "project:/r", place: "over" }, "unused");
-		expect(rejoinedPending.over).toEqual({ projects: [], ungrouped: [] });
-		expect(rejoinedPending.res?.promotedFrom).toBeUndefined();
 	});
 
 	test("same-repo standalone merge respects manual repo ownership and never dissolves an unrelated source project", () => {
@@ -690,16 +681,6 @@ describe("applyDirDrop", () => {
 		};
 		const barePromoted = runDrop([dir("/notes"), dir("/srv/bare-wt1"), dir("/srv/bare-wt2")], bareRepos, {}, "/notes", { id: "project:/srv/bare.git", place: "over" }, "mb");
 		expect(barePromoted.over.projects[0]?.dirs).not.toContain("/srv/bare.git");
-
-		// Unfetched activeDir->cwd sibling stays anchored after target when main joins target
-		const partialRepos: RepoMap = {
-			"/r": { root: "/r", top: "/r", branch: "main", main: true },
-			"/x": null,
-			"/t": null,
-		};
-		const movedWt: DirBlock = { path: "/r-w", tabs: [{ kind: "session", id: "sw", session: { id: "sw", cwd: "/r", activeDir: "/r-w" } } as never] };
-		const anchored = runDrop([movedWt, dir("/x"), dir("/t"), dir("/r")], partialRepos, {}, "/r", { id: "dir:/t", place: "over" }, "ma");
-		expect(shape(anchored.blocks)).toEqual(["/x", "M:manual:ma[/t,/r,/r-w]"]);
 
 		// Vanished dragPath or targetPath returns null without mutating anything
 		const liveBlocks = projectBlocks([dir("/a"), dir("/b")], {}, {});

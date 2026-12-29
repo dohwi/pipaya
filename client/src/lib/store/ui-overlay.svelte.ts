@@ -89,6 +89,7 @@ export class UiOverlayState {
   sessionsFilter = $state<{ cwd?: string } | null>(null);
   /** Open the directory picker. */
   dirPicker = $state(false);
+  homeChange = $state.raw<{ title: string; cwd: string; activeDir: string; apply: () => void } | null>(null);
   /** Custom folder picker opened for a specific server/callback (`null` = closed). */
   customDirPicker = $state.raw<DirPickerSpec | null>(null);
   /** Images open in the full-screen viewer (null = closed). */
@@ -201,6 +202,7 @@ export class UiOverlayState {
     this.goalDialog = null;
     this.dirPicker = false;
     this.customDirPicker = null;
+    this.homeChange = null;
     this.serverForm = null;
     this.rewindDialog = null;
     this.viewer = null;

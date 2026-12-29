@@ -1,3 +1,4 @@
+import type { WorkdirChange } from "@shared/events";
 import { parseQueued, parseRetrying, type QueuedState, type RetryState } from "./retry-state";
 import { errorText, ApiError, type Api, type StoredMessage } from "./api";
 import { uid } from "./format";
@@ -220,6 +221,9 @@ const LOAD_TIMEOUT_MS = 30_000;
  * Events that arrive while a (re)load is in flight are buffered and replayed afterwards; `seq` de-duplicates.
  */
 export class ChatState {
+	/** Display-only boundaries; never splice a marker into the streaming message/tool reducer. */
+	workdirChanges = $state.raw<readonly WorkdirChange[]>([]);
+
 	items = $state<ChatItem[]>([]);
 	// Retain the reactive proxies (not the objects passed to push). A user echo should
 	// not have to walk the whole transcript, even when it came from another device.
@@ -388,7 +392,7 @@ export class ChatState {
 		return this.lastSeq;
 	}
 	/** seq of the oldest message loaded; anything below it is still on the server. */
-	private firstSeq = 0;
+	private firstSeq = $state(0);
 	get historyStart(): number { return this.firstSeq; }
 	/** Older messages exist on the server than the ones loaded (only the newest page is fetched on open). */
 	hasEarlier = $state(false);
@@ -403,6 +407,11 @@ export class ChatState {
 	private window = $state.raw<ChatState | null>(null);
 	private jumpRevision = 0;
 	get reading(): ChatState { return this.window ?? this; }
+	/** A detached history window stops at its own tail. The live window also shows moves after the last reply. */
+	visibleWorkdirChanges = $derived.by(() => {
+		const view = this.reading;
+		return this.workdirChanges.filter(c => c.seq >= view.historyStart && (view === this || c.seq <= view.historyTail));
+	});
 	get historyBusy(): boolean { return this.syncing; }
 	loadingNewer = $state(false);
 	newerFailed = $state(false);
@@ -766,6 +775,7 @@ export class ChatState {
 				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial, true) });
 			}
 
+			this.workdirChanges = detail.workdirChanges ?? [];
 			// These records are append-only. Keep visible ones in place while a reload fetches
 			// additions, unless the server explicitly reports that the list is now empty.
 			this.items = this.ready && detail.chat?.hasEntries !== false
@@ -874,6 +884,7 @@ export class ChatState {
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
+		const changes = this.workdirChanges;
 		const usageRevision = ++this.usageRevision;
 		const acpRevision = ++this.acpRevision;
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(AbortSignal.timeout(10_000)) : this.api;
@@ -886,6 +897,7 @@ export class ChatState {
 		// Overlapping wakes can finish out of order. Only a successful newer read supersedes this one.
 		if (token !== this.token || !this.ready || usageRevision < this.lastCatchUpRevision) return;
 		this.lastCatchUpRevision = usageRevision;
+		if (this.workdirChanges === changes) this.workdirChanges = detail.workdirChanges ?? [];
 		const st = detail.status;
 		this.selection = detail;
 		if (this.acpRevision === acpRevision) this.acp = st.acp;
@@ -1122,8 +1134,16 @@ export class ChatState {
 			(last.stopReason === "error" || last.stopReason === "aborted") &&
 			last.seq === droppedSeq
 		) {
+			this.reanchorWorkdirChanges(droppedSeq);
 			this.items.splice(i, 1);
 			if (last.seq !== null && last.seq === this.lastSeq) this.lastSeq = last.seq - 1;
+		}
+	}
+
+	/** A retry replaces the tail; a move made before retry belongs before its new answer. */
+	private reanchorWorkdirChanges(seq: number): void {
+		if ((this.workdirChanges.at(-1)?.seq ?? -1) > seq) {
+			this.workdirChanges = this.workdirChanges.map(c => c.seq > seq ? { ...c, seq } : c);
 		}
 	}
 
@@ -1151,6 +1171,7 @@ export class ChatState {
 			}
 			return;
 		}
+		this.reanchorWorkdirChanges(fromSeq);
 		for (let i = this.items.length - 1; i >= 0; i--) {
 			const item = this.items[i]!;
 			if (item.kind === "assistant" && (item.seq === null || item.seq >= fromSeq)) {
@@ -1190,6 +1211,7 @@ export class ChatState {
 	}
 
 	private applyTruncate(fromSeq: number): void {
+		this.workdirChanges = this.workdirChanges.filter(change => change.seq <= fromSeq);
 		this.returnToLatest();
 		this.optimistic = [];
 		this.toolPositions.clear();
@@ -1340,6 +1362,11 @@ export class ChatState {
 	private reduce(e: PipayaEvent): void {
 		const d = e.data;
 		switch (e.type) {
+			case "workdir_changed":
+				// A snapshot can include moves whose SSE frames are still buffered.
+				if (d.id > (this.workdirChanges.at(-1)?.id ?? 0)) this.workdirChanges = [...this.workdirChanges, d];
+				break;
+
 			case "extension_entry":
 				this.addEntry(d);
 				break;

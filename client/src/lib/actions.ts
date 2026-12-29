@@ -550,7 +550,11 @@ const RUN: Record<Exclude<ActionId, FollowUpId>, () => void | Promise<void>> = {
   copyCode: () => copyMessage(true),
   copyPrompt: () => copyMessage(false),
   previousPrompt: () => stepPrompt(-1), nextPrompt: () => stepPrompt(1),
-  openFolder: () => { if (app.serverId && workspaceViewer.sessionId) { app.openDir(app.serverId, app.memberDir(app.activeId) ?? app.workdir); app.filesOpen = true; } },
+  openFolder: () => {
+    if (!app.serverId || !workspaceViewer.sessionId) return;
+    if (!app.current) app.openDir(app.serverId, app.memberDir(app.activeId) ?? app.workdir);
+    app.filesOpen = true;
+  },
   closedChats: () => { if (app.serverId) app.openSessions(app.serverId); },
   popOut: () => {
     const id = app.focusedSessionId;

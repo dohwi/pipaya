@@ -234,7 +234,7 @@ export interface PatchSessionInput {
 	scheduled?: boolean;
 	/** List the session under another one; null: in its own folder */
 	listedUnder?: string | null;
-	/** Move the session to another working tree (main checkout or worktree) of its repository; null: back to its own folder */
+	/** Change the working folder without moving the sidebar home; null: back to its own folder */
 	workDir?: string | null;
 }
 
@@ -1100,7 +1100,8 @@ export class Api {
 	/** Close a session; with `deleteIfEmpty` (default), an empty session is permanently deleted (returns `undefined`). */
 	closeSession = (id: string, deleteIfEmpty = true) =>
 		this.req<Session | undefined>("PATCH", `/sessions/${id}${deleteIfEmpty ? "?deleteIfEmpty=true" : ""}`, { closed: true });
-	/** The working trees of the session's repository it may be moved to (`patchSession` workDir), its own first. */
+	/** Owner action: promote the displayed working folder, not an arbitrary path. */
+	adoptWorkdir = (id: string, expected: { cwd: string; activeDir: string }) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/home`, expected);
 	sessionWorkdirs = (id: string) => this.req<{ workdirs: { path: string; branch: string | null; home: boolean; current: boolean }[] }>("GET", `/sessions/${encodeURIComponent(id)}/workdirs`);
 	deleteSession = (id: string) => this.req<void>("DELETE", `/sessions/${id}`);
 	/** Delete several at once. Ones running or waiting for the user are skipped and come back in `skipped`. */

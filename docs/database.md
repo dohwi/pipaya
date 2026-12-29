@@ -21,6 +21,10 @@ The server keeps its state in one SQLite file. The schema and its migrations liv
 
 If two branches each append a step, both get the same version number. Whoever merges second must rebase and move their step to the end. If builds with both layouts were already used, add one more step that reconciles them (see the `extension_execution` / `previews` step).
 
+## Working folder history
+
+`session_workdir_changes` anchors each effective switch immediately before the next message sequence. The increasing ID orders multiple changes at one boundary. These are display records, not model messages. A fork copies its prefix; a transcript rewind removes markers after the boundary without moving the working folder. Session deletion cascades. Existing chats start with no markers; an initial folder is not a move.
+
 ## Remote session ownership
 
 `peer_origin` ties remote delete authority to the creating server identity and sender session ID, not to a name or `parent_id`. Insert it in the session creation transaction only when both identities are known. Never backfill old sessions or copy the row to forks or replacements. Closing preserves the row; deleting the session cascades to it.

@@ -337,7 +337,7 @@ export class ServerLink {
 		for (const s of this.data.sessions) {
 			const wd = workDir(s);
 			if (wd) paths.push(wd);
-			// Also look up the session's home `cwd` so `activeDir -> cwd` fallback resolves repo roots immediately.
+			// Resolve the sidebar home independently of the working folder badge.
 			if (s.cwd && s.cwd !== wd) paths.push(s.cwd);
 		}
 		for (const t of this.data.terminals) if (t.cwd) paths.push(t.cwd);

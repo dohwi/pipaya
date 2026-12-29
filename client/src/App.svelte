@@ -58,6 +58,7 @@
 	import { workspaceViewer } from "./lib/workspace-viewer.svelte";
 	import { isScheduledDir, workDir } from "./lib/nav";
 	import ExtensionFloating from "./components/extensions/ExtensionFloating.svelte";
+	import ConfirmDialog from "./components/ui/ConfirmDialog.svelte";
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
 	import { guardWindowClose } from "./lib/window-close";
@@ -704,10 +705,28 @@
 {#if app.servers.length}<ExtensionFloating />{/if}
 <ExtensionApproval />
 <ExtensionDialog />
+{#if app.ui.homeChange}
+	{@const change = app.ui.homeChange}
+	{@const cancel = () => (app.ui.homeChange = null)}
+	<ConfirmDialog
+		id="change-home"
+		icon="folder"
+		title={t("‘{title}’의 대화 홈을 변경할까요?", { title: change.title })}
+		description={t("파일은 옮기지 않습니다. 다음 대화와 예약 작업은 새 홈의 지침과 설정을 사용합니다.")}
+		actions={[
+			{ label: t("대화 홈 변경"), variant: "primary", onclick: () => { change.apply(); cancel(); } },
+			{ label: t("취소"), variant: "ghost", onclick: cancel },
+		]}
+		oncancel={cancel}
+	>
+		<span class="home-paths mono"><bdi>{change.cwd}</bdi> → <bdi>{change.activeDir}</bdi></span>
+	</ConfirmDialog>
+{/if}
 <SessionCloseConfirm />
 <CloseConfirm />
 
 <style>
+	.home-paths { max-width: 100%; overflow-wrap: anywhere; font-size: var(--fs-xs); }
 	.overlay {
 		position: absolute;
 		z-index: var(--z-popover);

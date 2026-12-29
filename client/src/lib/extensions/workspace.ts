@@ -47,7 +47,7 @@ export function workspaceAdapter(app: typeof AppStore, builtIn: { names(): strin
     state() {
       const dir = folder();
       const active = app.activeTab?.tab.id ?? null;
-      const folderPath = dir && !isScheduledDir(dir.path) ? dir.path : (app.current ? workDir(app.current) : app.workdirAbs);
+      const folderPath = app.current?.activeDir || (dir && !isScheduledDir(dir.path) ? dir.path : (app.current ? workDir(app.current) : app.workdirAbs));
       return {
         narrow: viewport.narrow,
         sidebar: { open: app.sidebar.open, collapsed: app.sidebar.collapsed, width: app.sidebar.shownWidth(), minWidth: SIDEBAR_W.min, maxWidth: SIDEBAR_W.max },

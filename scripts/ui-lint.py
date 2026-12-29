@@ -204,6 +204,9 @@ def main():
                         line_no = offset + nc[:m.start()].count("\n") + 1
                         hits.append((f"{f.relative_to(ROOT)}:{line_no}", "draftfit", "Fade Send without resizing its slot"))
             if f.name == "SessionRow.svelte":
+                for m in re.finditer(r"\.workdir\s*\{([^{}]*)\}", nc):
+                    if re.search(r"(?:^|;)\s*(?:min-)?width\s*:", m[1]):
+                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Use the shared status column for the working folder mark"))
                 for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):
                         line_no = offset + nc[:m.start()].count("\n") + 1

@@ -372,3 +372,24 @@ for (const type of ["text", "thinking"]) test(`waking in the middle of a buffere
 	push("나", 5);
 	expect(chat.lastAssistant?.blocks[0]).toMatchObject({ type, text: "가🙂나나나" });
 });
+
+
+test("workdir history survives load, duplicate replay, wake races and transcript rewind", async () => {
+	const chat = setup(() => base);
+	const first = { id: 1, seq: 0, at: 1, from: "/a", to: "/b", back: false };
+	const next = { ...first, id: 2, seq: 2, from: "/b", to: "/a", back: true };
+	const snapshot = { status: base, workdirChanges: [first] };
+	Object.assign(chat["api"], { getSession: async () => snapshot });
+	await chat.load();
+	expect(chat.workdirChanges).toEqual([first]);
+	const wake = chat.catchUp();
+	for (const data of [first, next, next]) chat.apply({ id: data.id, sessionId: chat.id, type: "workdir_changed", data, ts: data.at });
+	await wake;
+	expect(chat.workdirChanges).toEqual([first, next]);
+	expect(chat.items).toEqual([]);
+	chat.apply({ id: 3, sessionId: chat.id, type: "session_rewound", data: { truncatedFromSeq: 0 }, ts: 4 });
+	expect(chat.workdirChanges).toEqual([first]);
+	Object.assign(chat["api"], { getSession: async () => ({ ...snapshot, workdirChanges: [first, next] }) });
+	await chat.catchUp();
+	expect(chat.workdirChanges).toEqual([first, next]);
+});

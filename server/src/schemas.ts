@@ -59,7 +59,7 @@ const sessionFields = {
 	name: Type.String({ description: "How other sessions address this one (@name): a language-neutral lineage codename (A1, B1, A2, ...), unique among all sessions (a closed one keeps its name)" }),
 	purpose: Type.String({ description: "What this session's agent works on, written by the system model (GET /system-model); empty until then" }),
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
-	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another folder the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
+	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another folder the agent moved into and works in now; null while it works in its own. List the session under cwd; tools use activeDir ?? cwd" }))),
 	provider: Type.String(),
 	runtime: Type.Optional(Type.Literal("acp", { description: "Set on agent CLI sessions; they always run as chats" })),
 	model: Type.String(),
@@ -458,7 +458,11 @@ export const QuestionRequest = Type.Object({
 	requestedAt: Type.Integer(),
 });
 export const QuestionList = Type.Object({ questions: Type.Array(QuestionRequest) });
+const WorkdirChange = Type.Object({
+	id: Type.Integer(), seq: Type.Integer(), from: Type.String(), to: Type.String(), back: Type.Boolean(), at: Type.Integer(),
+});
 const detailFields = {
+	workdirChanges: Type.Optional(Type.Array(WorkdirChange)),
 	status: SessionStatus, usage: Usage,
 	chat: Type.Optional(Type.Object({ questions: Type.Array(QuestionRequest), hasEntries: Type.Boolean(), hasCheckpoints: Type.Boolean() })),
 	context: Type.Optional(ContextUsage),
@@ -712,6 +716,7 @@ export const EVENTS: EventDef[] = [
 	{ type: "terminal_updated", persisted: false, description: "A terminal was renamed (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
 	{ type: "terminal_closed", persisted: false, description: "A terminal's shell exited or was closed (sessionId is null)", data: Type.Object({ id: Type.String(), exitCode: Type.Union([Type.Integer(), Type.Null()]) }) },
 	{ type: "session_created", persisted: true, description: "A session was created", data: Session },
+	{ type: "workdir_changed", persisted: true, description: "Working folder switched before message seq (or at the current tail)", data: WorkdirChange },
 	{ type: "session_updated", persisted: true, description: "Session settings changed", data: Session },
 	{ type: "session_deleted", persisted: true, description: "A session was deleted (sessionId is null)", data: Type.Object({ id: Type.String() }) },
 	{

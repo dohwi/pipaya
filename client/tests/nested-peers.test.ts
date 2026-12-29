@@ -17,9 +17,11 @@ describe("conversations made by another one", () => {
 	it("are listed under it, whatever folder they work in, right after it", () => {
 		expect(view([c, s("d", "/app"), b, a])).toEqual([["/app", "a(b,c) d"]]);
 	});
-	it("stay with it when it moves to another worktree, and it stays in its own folder", () => {
+	it("stay with it when its agent moves to another worktree, and it stays in its own folder", () => {
+		// The row still comes from the folder the conversation was made in; only `workDir` follows the move.
 		expect(view([s("a", "/app", undefined, "/app-x"), b])).toEqual([["/app", "a(b)"]]);
-		expect(view([s("a", "/app", undefined, "/app-x")])).toEqual([["/app-x", "a"]]);
+		expect(view([s("a", "/app", undefined, "/app-x")])).toEqual([["/app", "a"]]);
+		expect(view([s("a", "/app", undefined, "/app-x"), s("b", "/app", "a"), s("c", "/app-c", "a")])).toEqual([["/app", "a(b,c)"]]);
 	});
 	it("return to their own folders once it is gone", () => expect(view([b, c])).toEqual([["/app-b", "b"], ["/app-c", "c"]]));
 	it("are one level deep, also through a chain", () => expect(view([a, b, s("d", "/app-d", "b")])).toEqual([["/app", "a(b,d)"]]));
@@ -79,11 +81,12 @@ it("offers nesting on another host, detaching on the current host, and leaves pi
 	expect(listingAction({ kind: "group", id: "g", members: [], group: split }, c!, false, session)).toBeNull();
 });
 
-it("reveals only the destination of a move, including a new worktree folder and a folded project on undo", () => {
+it("reveals only the destination of a move, including a moved workdir row and a folded project on undo", () => {
 	const a = s("a", "/app"), b = s("b", "/b", undefined, "/tree");
 	const dirs = sidebarDirs([a, b], []);
+	expect(dirs.map((d) => d.path)).toEqual(["/app", "/b"]);
 	expect(rowFolds("srv", dirs.map(dir => ({ kind: "dir", dir })), dirs, "b")).toEqual({
-		servers: ["srv"], projects: [], standaloneDirs: [dirKey("srv", "/tree")], projectDirs: [], groups: [],
+		servers: ["srv"], projects: [], standaloneDirs: [dirKey("srv", "/b")], projectDirs: [], groups: [],
 	});
 	const nested = sidebarDirs([a, { ...b, listedUnder: "a" }], []);
 	expect(rowFolds("srv", [{ kind: "project", root: "/repo", dirs: nested }], nested, "b")).toEqual({

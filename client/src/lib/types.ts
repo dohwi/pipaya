@@ -1,4 +1,4 @@
-import type { EventType as SharedEventType } from "@shared/events";
+import type { EventType as SharedEventType, WorkdirChange } from "@shared/events";
 import type { GoalStatus } from "@shared/goals";
 import { THINKING_LEVELS, type ThinkingLevel } from "@shared/thinking";
 
@@ -164,10 +164,7 @@ export interface Session {
 	purpose: string;
 	/** Absolute path inside the workspace root */
 	cwd: string;
-	/**
-	 * Another git worktree of the cwd's repository the agent moved into and works in now; null (or missing, from an
-	 * older server) while it works in its own. The session is listed there: read it through `workDir`.
-	 */
+	/** Working folder override for tools. The sidebar and project instructions follow the home `cwd`. */
 	activeDir?: string | null;
 	provider: string;
 	model: string;
@@ -611,6 +608,7 @@ export interface AcpState {
 export interface RecoveryHead { id: number; count: number }
 
 export interface SessionDetail extends Session {
+	workdirChanges?: WorkdirChange[];
 	/** Only for view=chat. Older servers omit this, so callers fall back to individual reads. */
 	chat?: { questions: Question[]; hasEntries: boolean; hasCheckpoints: boolean };
 	/** Absent when the session's model is no longer registered. */

@@ -253,7 +253,7 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	 CREATE INDEX sessions_closed ON sessions(closed, updated_at DESC, id DESC);`,
 	// A null service tier preserves the existing provider default; a tier is explicitly selected.
 	(db) => addColumn(db, "sessions", "service_tier", "TEXT"),
-	// The git worktree a session's agent moved into (null: its own cwd); the sidebar lists the session there.
+	// Optional working folder override for tools. Sidebar placement stays with cwd.
 	(db) => addColumn(db, "sessions", "active_dir", "TEXT"),
 	// A closed session keeps its @name now (peer resume finds it by that name), so no two sessions may share one, closed
 	// ones included. Before, closing gave the name up and a later session could take it. Per name, an open session keeps
@@ -495,6 +495,14 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		position INTEGER NOT NULL, text TEXT NOT NULL, attachments TEXT NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS queue_drafts_session ON queue_drafts(session_id, recovered, position);`,
+	// Folder switches are transcript markers, not model messages; retain them beyond event replay.
+	`CREATE TABLE IF NOT EXISTS session_workdir_changes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		seq INTEGER NOT NULL, from_dir TEXT NOT NULL, to_dir TEXT NOT NULL,
+		back INTEGER NOT NULL, created_at INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS workdir_changes_session ON session_workdir_changes(session_id, id);`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
