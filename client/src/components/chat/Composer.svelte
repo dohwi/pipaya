@@ -1011,6 +1011,7 @@
 	}
 
 	const hasInput = $derived(text.trim().length > 0 || attached.any);
+	const micOnly = $derived(voice.ready && !hasInput && !running && !compacting && !locked);
 
 	/** While a run is active: deliver the input as `steer` (between tool calls) or `follow_up` (after the run). */
 	async function during(kind: "steer" | "queue") {
@@ -1847,7 +1848,7 @@
 		{:else if uploadActive && sendingState}
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
-		<div class="bar" data-part="composer.bar">
+		<div class="bar" class:mic-only={micOnly} data-part="composer.bar">
 			<div class="tools" class:compact-tools={compactTools} class:busy-tools={running} inert={locked}>
 			{#if useAttachmentMenu}
 				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={compactTools ? t("첨부 및 입력창 잠금") : t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
@@ -1895,7 +1896,7 @@
 				sendKey={sendKeyLabel}
 				onsteer={() => during("steer")}
 				onstop={() => app.abort(pane.id)}
-				folded={voice.ready && !hasInput}
+				folded={micOnly}
 				holdToQueue={app.prefs.holdToQueue}
 				onschedule={!locked && canSchedule ? openSchedule : undefined}
 			/>
@@ -2083,11 +2084,18 @@
 		align-items: center;
 		gap: inherit;
 		min-width: 0;
-		transition: opacity var(--motion-normal) var(--ease-std);
+		transition: opacity var(--motion-normal) var(--ease-std), margin var(--motion-fast) var(--ease-std);
 	}
 	/* Reserve the full send stack, including both sets while they crossfade. */
 	.send-slot {
 		flex: none;
+	}
+	/* Cancel the flex gap on the wrapper, not inside its zero-width content. */
+	.mic-only .send-slot {
+		margin-inline-start: -4px;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.tools, .send-slot { transition: none; }
 	}
 	.tools {
 		flex: 1;
@@ -2185,6 +2193,10 @@
 	}
 	.tools > :global(.iconbtn:first-child svg) {
 		transform: translateX(-3px);
+		transition: transform var(--motion-fast) var(--ease-std);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.tools > :global(.iconbtn:first-child svg) { transition: none; }
 	}
 	.capture-status {
 		min-width: 0;
@@ -2232,6 +2244,19 @@
 
 	}
 
+	/* Two unfilled icons: center both in their targets instead of matching a filled send rim. */
+	.mic-only .tools {
+		margin-inline-start: 8px;
+	}
+	@container (max-width: 480px) {
+		.mic-only .tools { margin-inline-start: 4px; }
+	}
+	@container (max-width: 340px) {
+		.mic-only .tools { margin-inline-start: 1px; } /* 32px mic vs 38px clip: half the difference */
+	}
+	.mic-only .tools > :global(.iconbtn:first-child svg) {
+		transform: none;
+	}
 
 	/* persistent side panel: the scrollbar thumb shows only while hovered or focused (no layout shift) */
 	@media (hover: hover) and (pointer: fine) {

@@ -102,7 +102,7 @@
 				<Badge size="sm" mono>/btw</Badge>
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex -- long questions scroll independently of streamed answers -->
 				<p class="btw-q" bind:this={questionEl} tabindex={questionScrolls ? 0 : undefined}>{entry.question}</p>
-				<div class="btw-actions">
+				<div class="btw-actions chat-actions">
 					{#if entry.streaming}
 						<IconButton icon="stop" size="sm" label={t("응답 중지")} title={t("응답 중지")} onclick={() => btw.stop(entry.sessionId)} />
 					{/if}
@@ -210,9 +210,6 @@
 	}
 
 	.btw-actions {
-		display: flex;
-		align-items: center;
-		gap: 4px;
 		flex: none;
 	}
 	/* optical alignment: pull the trailing 32px sm IconButton so its 16px glyph lands on the 16px right content edge */
@@ -261,10 +258,6 @@
 
 	@media (pointer: coarse) {
 		.esc { display: none; }
-		.btw-actions :global(.iconbtn.sm) {
-			width: 44px;
-			height: 44px;
-		}
 	}
 
 	@container (max-width: 600px) {
@@ -280,12 +273,12 @@
 	}
 
 	@container (max-width: 480px) {
-		.btw-layer {
-			padding: 0 12px;
-		}
 		.btw-card {
 			max-height: min(100%, calc(var(--dvh) * 0.56), 380px);
 		}
+	}
+
+	@container (max-width: 420px) {
 		.btw-head {
 			padding: 4px 12px 8px;
 		}

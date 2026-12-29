@@ -23,7 +23,8 @@
 
 <style>
 	details { padding-block: 0; }
-	summary {
+	/* Keep the full hit target, but paint feedback only on the chevron. */
+	details.set-group > summary {
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -31,6 +32,8 @@
 		padding: 8px var(--dlg-gap);
 		margin-inline: calc(-1 * var(--dlg-gap));
 		cursor: pointer;
+		background-color: transparent;
+		-webkit-tap-highlight-color: transparent;
 		border-radius: var(--radius-sm);
 	}
 	summary::-webkit-details-marker { display: none; }
@@ -38,6 +41,13 @@
 	.section-label { color: var(--text); font-size: var(--fs-sm); line-height: 20px; overflow-wrap: anywhere; }
 	.hint { margin-left: auto; flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; }
 	summary :global(svg) { width: 16px; height: 16px; color: var(--text-dim); }
+	summary:is(:active, :global([data-touch-press])) :global(svg) { color: var(--text); }
+	@media (hover: hover) {
+		summary:hover :global(svg) { color: var(--text); }
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		summary :global(svg) { transition: transform var(--motion-normal) var(--ease-std), color var(--motion-feedback) var(--ease-std); }
+	}
 	details[open] { padding-bottom: var(--dlg-gap); }
 	details[open] summary :global(svg) { transform: rotate(180deg); }
 </style>

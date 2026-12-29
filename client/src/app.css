@@ -791,6 +791,12 @@ input[type="range"]:focus-visible {
 	width: 32px;
 	height: 32px;
 }
+/* Adjacent sm targets supply their own spacing. Only the outer edge may bleed. */
+.chat-actions {
+	display: flex;
+	align-items: center;
+	gap: 0;
+}
 .iconbtn.sm svg {
 	width: 16px;
 	height: 16px;

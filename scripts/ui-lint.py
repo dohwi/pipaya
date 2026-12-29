@@ -269,6 +269,13 @@ def main():
     for f in files:
         if f.suffix != ".svelte":
             continue
+        if f.name in ("AssistantMessage.svelte", "UserMessage.svelte", "BtwPopover.svelte"):
+            source = f.read_text()
+            group = {"AssistantMessage.svelte": "acts", "UserMessage.svelte": "actions", "BtwPopover.svelte": "btw-actions"}[f.name]
+            local_gap = re.search(rf'\.{group}\s*\{{[^{{}}]*\bgap:', source)
+            override = re.search(r'\.iconbtn[^{}]*\{[^{}]*(?:margin-(?:inline|left|right):\s*-|(?:width|height):\s*44px)', source)
+            if f'class="{group} chat-actions"' not in source or local_gap or override:
+                hits.append((str(f.relative_to(ROOT)), "chat-actions", "Use adjacent sm buttons without local pitch overrides"))
         if f.name == "Segmented.svelte":
             # Inactive or unavailable speed choices must not look selected.
             for selector in re.findall(r'\.seg\.scale[^{}]*?\[data-tone="(?:text-dim|info|ok|warn)"\][^{}]*?(?=\{)', f.read_text()):
