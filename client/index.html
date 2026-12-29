@@ -24,8 +24,7 @@
 				document.documentElement.dataset.theme = dark ? "dark" : "light";
 				document.querySelector('meta[name="theme-color"]').setAttribute("content", dark ? "#161616" : "#ffffff");
 			} catch (e) {}
-			// Same for the language (the app sets it again once loaded), and preload SUIT (400/500) only for Korean UI
-			// so non-Korean users do not download ~331 KB of Hangul glyphs up front; heavier weights load on demand.
+			// Preload the complete variable Hangul font only for the Korean UI.
 			try {
 				var l = localStorage.getItem("pipaya.lang");
 				// "system" or nothing saved: follow the browser's preference order (the app picks among language packs once it loads)
@@ -39,15 +38,13 @@
 				}
 				document.documentElement.lang = l;
 				if (/^ko\b/i.test(l)) {
-					for (var f of ["/fonts/suit-regular.woff2", "/fonts/suit-medium.woff2"]) {
-						var link = document.createElement("link");
-						link.rel = "preload";
-						link.href = f;
-						link.as = "font";
-						link.type = "font/woff2";
-						link.crossOrigin = "anonymous";
-						document.head.appendChild(link);
-					}
+					var link = document.createElement("link");
+					link.rel = "preload";
+					link.href = "/fonts/wanted-sans-variable.woff2";
+					link.as = "font";
+					link.type = "font/woff2";
+					link.crossOrigin = "anonymous";
+					document.head.appendChild(link);
 				}
 			} catch (e) {}
 		</script>

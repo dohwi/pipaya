@@ -1,4 +1,4 @@
-/* ---------- fonts (same stack as the original design: Manrope / SUIT for Hangul / JetBrains Mono) ---------- */
+/* ---------- fonts ---------- */
 @font-face {
 	font-family: "Manrope";
 	src: url("/fonts/manrope-variable.woff2") format("woff2");
@@ -60,36 +60,22 @@
 	font-display: swap;
 	unicode-range: U+E000-E0A0, U+E0A2-E0B4, U+E0B6-F8FF, U+F0000-FFFFD;
 }
+/* Wanted Sans v1.0.3, complete variable WOFF2 (OFL in public/fonts). Keep Latin and symbols
+   on the primary face and avoid fetching the Korean font for unrelated text. */
 @font-face {
-	font-family: "SUIT";
-	src: url("/fonts/suit-regular.woff2") format("woff2");
-	font-weight: 400;
+	font-family: "Wanted Sans";
+	src: url("/fonts/wanted-sans-variable.woff2") format("woff2");
+	font-weight: 400 1000;
 	font-display: swap;
+	unicode-range: U+3000-303F, U+3130-318F, U+321C, U+AC00-D7A3;
+	/* Preserve the UI's existing line metrics, including while the local CJK fallback is in use. */
+	ascent-override: 98.8%;
+	descent-override: 26%;
+	line-gap-override: 0%;
 }
+/* Keep Hanja, decomposed jamo and text painted before the webfont loads on the same baseline. */
 @font-face {
-	font-family: "SUIT";
-	src: url("/fonts/suit-medium.woff2") format("woff2");
-	font-weight: 500;
-	font-display: swap;
-}
-@font-face {
-	font-family: "SUIT";
-	src: url("/fonts/suit-semibold.woff2") format("woff2");
-	font-weight: 600;
-	font-display: swap;
-}
-@font-face {
-	font-family: "SUIT";
-	src: url("/fonts/suit-bold.woff2") format("woff2");
-	font-weight: 700;
-	font-display: swap;
-}
-/* SUIT covers 2,668 common Hangul syllables (KS X 1001 + ~300); intermediate IME syllables typed in Korean
-   (e.g. 숮 for 수정, 슽 for 테스트, 쳌 for 체크) fall back to the OS CJK font, whose taller ascent/descent
-   bounced the whole line down and back up on every keystroke. Matching SUIT's exact metrics (988/-260/0)
-   on the Hangul + CJK ranges keeps line boxes and baselines still across Chromium, WebKit, and Gecko. */
-@font-face {
-	font-family: "SUIT Fallback";
+	font-family: "CJK Fallback";
 	src:
 		local("AppleSDGothicNeo-Regular"),
 		local("Apple SD Gothic Neo Regular"),
@@ -108,7 +94,7 @@
 	unicode-range: U+1100-11FF, U+3000-303F, U+3130-318F, U+4E00-9FFF, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF;
 }
 @font-face {
-	font-family: "SUIT Fallback";
+	font-family: "CJK Fallback";
 	src:
 		local("AppleSDGothicNeo-Medium"),
 		local("Apple SD Gothic Neo Medium"),
@@ -126,7 +112,7 @@
 	unicode-range: U+1100-11FF, U+3000-303F, U+3130-318F, U+4E00-9FFF, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF;
 }
 @font-face {
-	font-family: "SUIT Fallback";
+	font-family: "CJK Fallback";
 	src:
 		local("AppleSDGothicNeo-SemiBold"),
 		local("Apple SD Gothic Neo SemiBold"),
@@ -147,7 +133,7 @@
 	unicode-range: U+1100-11FF, U+3000-303F, U+3130-318F, U+4E00-9FFF, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF;
 }
 @font-face {
-	font-family: "SUIT Fallback";
+	font-family: "CJK Fallback";
 	src:
 		local("AppleSDGothicNeo-Bold"),
 		local("Apple SD Gothic Neo Bold"),
@@ -167,9 +153,10 @@
 
 /* ---------- design tokens (design tokens: monochrome, accent by contrast, not hue) ---------- */
 :root {
-	--font: "Manrope", "SUIT", "SUIT Fallback", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
-	--font-input: "Manrope Input", "SUIT", "SUIT Fallback", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif; /* composer text: a shorter caret, see @font-face */
-	--mono: "JetBrains Mono", "SUIT", "SUIT Fallback", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+	--font-ko: "Wanted Sans", "CJK Fallback";
+	--font: "Manrope", var(--font-ko), -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
+	--font-input: "Manrope Input", var(--font-ko), -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif; /* composer text: a shorter caret, see @font-face */
+	--mono: "JetBrains Mono", var(--font-ko), "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
 	/* Shape: actions and fields share one radius and height; tags and badges use --radius-xs, circles icon-only buttons.
 	   Containers step up (control 10 → card 12 → panel 16) so nested corners stay concentric. */
