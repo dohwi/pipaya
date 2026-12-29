@@ -41,7 +41,7 @@ CHECK = """rows => {
         const who = open.querySelector('.who');
         const more = row.querySelector('.more');
         const end = rect(more).width ? rect(more).left : edge;
-        if (!rect(who).width || !open.dataset.tip.includes(who.textContent) || !open.dataset.tip.includes('조건부') ||
+        if (who.offsetWidth < 16 || !open.dataset.tip.includes(who.textContent) || !open.dataset.tip.includes('조건부') ||
             (row.matches('.member') && !open.dataset.tip.includes('sidebar-very-long-branch'))) errors.push(open.dataset.tip);
         for (const e of open.querySelectorAll('.lead,.who,.title,.from,.marks,.fn')) {
             const {width,right} = rect(e);
@@ -56,7 +56,7 @@ CHECK = """rows => {
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
-    for viewport in (1440, 820, 390):
+    for viewport in (1440, 820, 390, 320):
         page = browser.new_page(viewport={'width': viewport, 'height': 900}, has_touch=viewport < 900)
         page.goto(f'http://127.0.0.1:{PORT}', wait_until='networkidle')
         page.evaluate(SEED)
@@ -93,6 +93,22 @@ with sync_playwright() as pw:
             row.locator('input').wait_for()
             assert row.locator('input').bounding_box()['width'] >= 40
             row.locator('input').press('Escape')
+        # Expanded split tabs have no header: their panes stay on the main rail and their children
+        # still step in by one column. The elbow must end before the child's icon at every zoom.
+        page.evaluate("""() => {
+            const pane = sessionId => ({type:'pane',sessionId});
+            demo.links.demo.data.groups = [{id:'split',name:'Split',createdAt:1,updatedAt:1,
+                layout:{type:'split',dir:'row',ratio:0.5,a:pane('x0'),b:pane('x4')}}];
+        }""")
+        group = page.locator('.grp.railed')
+        child = group.locator(':scope > .members > .item.member').first
+        child.wait_for(timeout=3000)
+        pane = group.locator('.panes .item.member .lead').first
+        lead = child.locator('.lead').bounding_box()
+        elbow = child.locator('.branch').bounding_box()
+        zoom = lead['width'] / 16
+        assert abs(lead['x'] - pane.bounding_box()['x'] - 20 * zoom) < 1, (viewport, lead, elbow)
+        assert elbow['x'] + elbow['width'] <= lead['x'] + 1, (viewport, lead, elbow)
         page.close()
     browser.close()
 print('Session rows: PASS')

@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { clampScale, stepScale, viewportContent } from "../src/lib/ui-scale";
+import { clampScale, popupListHeight, stepScale, viewportContent } from "../src/lib/ui-scale";
 
 describe("ui scale", () => {
+	test("a one- or two-row popup that fits never borrows space from the trigger", () => {
+		for (const wanted of [45, 80, 115]) {
+			for (const room of [wanted, wanted + 4, 119]) {
+				expect(popupListHeight(600, room, wanted, 280)).toBe(room);
+			}
+		}
+		expect(popupListHeight(300, 70, 240, 280)).toBe(120);
+		expect(popupListHeight(100, 45, 240, 280)).toBe(84);
+		expect(popupListHeight(900, 400, 320, 280)).toBe(280);
+	});
 	test("clamps and snaps to steps", () => {
 		expect(clampScale(undefined)).toBe(100);
 		expect(clampScale("x")).toBe(100);

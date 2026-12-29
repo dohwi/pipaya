@@ -3,6 +3,7 @@
 	import { hexToHsv, hsvToHex, type HSV } from "../../lib/accent-hsv";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { portal, trapTab } from "../../lib/dialog";
+	import { popupViewport } from "../../lib/ui-scale";
 	import { t } from "../../lib/i18n";
 	import { luminance, parseColor } from "../../lib/pipaya-logo";
 	import { app } from "../../lib/store.svelte";
@@ -72,16 +73,15 @@
 		const lifted = portal(node);
 		function place() {
 			const anchor = trigger.getBoundingClientRect();
-			const viewport = window.visualViewport;
-			const x = viewport?.offsetLeft ?? 0, y = viewport?.offsetTop ?? 0;
-			const right = x + (viewport?.width ?? innerWidth), bottom = y + (viewport?.height ?? innerHeight);
-			node.style.maxHeight = `${bottom - y - 16}px`;
-			const { width, height } = node.getBoundingClientRect();
-			const below = anchor.bottom + 4;
-			const above = anchor.top - height - 4;
-			const top = below + height > bottom - 8 && above >= y + 8 ? above : below;
-			node.style.left = `${Math.max(x + 8, Math.min(anchor.right - width, right - width - 8))}px`;
-			node.style.top = `${Math.max(y + 8, Math.min(top, bottom - height - 8))}px`;
+			const v = popupViewport();
+			node.style.maxHeight = `${v.height - 16}px`;
+			node.style.maxWidth = `${v.width - 16}px`;
+			const width = node.offsetWidth, height = node.offsetHeight;
+			const below = anchor.bottom / v.zoom + 4;
+			const above = anchor.top / v.zoom - height - 4;
+			const top = below + height > v.bottom - 8 && above >= v.top + 8 ? above : below;
+			node.style.left = `${Math.max(v.left + 8, Math.min(anchor.right / v.zoom - width, v.right - width - 8))}px`;
+			node.style.top = `${Math.max(v.top + 8, Math.min(top, v.bottom - height - 8))}px`;
 		}
 		function key(e: KeyboardEvent) {
 			// The portal sits outside Settings. Its window-level Tab trap must not take focus back.
@@ -176,7 +176,8 @@
 	.color-panel {
 		position: fixed;
 		z-index: var(--z-modal-3);
-		width: min(280px, var(--vw) - 16px);
+		width: 280px;
+		container-type: inline-size;
 		padding: 12px;
 		overflow: auto;
 		border: 1px solid var(--border-strong);
@@ -215,6 +216,9 @@
 	.hue input { position: absolute; inset: 0 -8px; width: calc(100% + 16px); height: 100%; margin: 0; opacity: 0; }
 	.hue:has(:focus-visible) .thumb, .pad:has(:focus-visible) .thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.actions { display: flex; align-items: center; gap: 8px; }
+	@container (max-width: 208px) {
+		.actions { flex-direction: column; align-items: stretch; }
+	}
 	.actions label { position: relative; flex: 1; min-width: 0; }
 	.preview { position: absolute; left: 12px; top: calc(50% - 8px); width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border); }
 	.field { padding-left: 36px; height: var(--control-h-sm); font: var(--fs-md)/20px var(--mono); }

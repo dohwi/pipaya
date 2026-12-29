@@ -854,7 +854,7 @@
 	style:--wv-w="{cssPanelW}px"
 	style:width={fileResize.resizing && open ? `${panelWidth}px` : undefined}
 	style:flex-basis={fileResize.resizing && open ? `${panelWidth}px` : undefined}
-	style:translate={swipe !== null ? `${drawerWidth - swipe}px 0` : undefined}
+	style:translate={swipe !== null ? `${(1 - swipe / drawerWidth) * 100}% 0` : undefined}
 	aria-label={t("파일 뷰어")}
 >
 	{#if !viewport.narrow}
@@ -1123,7 +1123,7 @@
 		position: relative;
 		flex: 0 0 var(--wv-w, 260px);
 		width: var(--wv-w, 260px);
-		max-width: 45vw;
+		max-width: calc(var(--vw) * 0.45);
 		height: 100%;
 		min-height: 0;
 		display: flex;
@@ -1168,7 +1168,7 @@
 		}
 		.ftree-in {
 			left: 0;
-			width: min(calc(var(--wv-w, 260px) - 1px), calc(45vw - 1px)); /* subtract the drawer hairline from both limits */
+			width: min(calc(var(--wv-w, 260px) - 1px), calc(var(--vw) * 0.45 - 1px)); /* subtract the drawer hairline from both limits */
 		}
 		.frail {
 			right: 0;
@@ -1705,9 +1705,9 @@
 			top: 0;
 			right: 0;
 			bottom: 0;
-			width: min(max(296px, 82vw), 360px);
-			width: round(nearest, clamp(296px, 82vw, 360px), 1px); /* 319.8px at 390px displaced every icon by 0.2px */
-			max-width: 100%;
+			width: clamp(296px, var(--vw) * 0.82, 360px);
+			width: round(nearest, clamp(296px, var(--vw) * 0.82, 360px), 1px); /* 319.8px at 390px displaced every icon by 0.2px */
+			max-width: min(100%, var(--vw) * 0.925); /* keep a strip of scrim at high zoom, 296px at 320 */
 			z-index: var(--z-drawer);
 			translate: 102% 0;
 			transition: translate var(--motion-normal) var(--ease);

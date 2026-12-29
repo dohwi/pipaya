@@ -35,6 +35,26 @@ function deviceWidth(): number {
   return matchMedia("(orientation: landscape)").matches ? b : a;
 }
 
+/** Only the web fallback scales DOM rects relative to layout lengths. Native and meta zoom need no correction. */
+export function cssZoom(doc: Document | undefined = globalThis.document): number {
+  return Number.parseFloat(doc?.documentElement?.style?.getPropertyValue?.("--ui-zoom") ?? "") || 1;
+}
+
+/** Bounds for a fixed portal, in the same layout px as its top/left, including an on-screen keyboard or pinch pan. */
+export function popupViewport() {
+  const zoom = cssZoom();
+  const v = window.visualViewport;
+  const left = (v?.offsetLeft ?? 0) / zoom, top = (v?.offsetTop ?? 0) / zoom;
+  const width = (v?.width ?? window.innerWidth) / zoom, height = (v?.height ?? window.innerHeight) / zoom;
+  return { zoom, left, top, width, height, right: left + width, bottom: top + height };
+}
+
+/** Reserve a usable slice of a tall menu even in a short window. A short list that fits
+ *  needs no such floor: moving its top to reserve 120px would cover the trigger. */
+export function popupListHeight(viewHeight: number, room: number, wanted: number, limit: number): number {
+  return Math.min(viewHeight - 16, Math.max(Math.min(120, wanted), Math.min(limit, room)));
+}
+
 function setCssZoom(percent: number) {
   const root = document.documentElement.style;
   if (percent === 100) {

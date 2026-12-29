@@ -59,6 +59,7 @@
 	.text {
 		flex: 1 1 128px; /* keeps Korean labels and hints readable instead of squeezing into an 84px column beside a 3-option control */
 		min-width: 0;
+		overflow-wrap: anywhere;
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
@@ -67,6 +68,24 @@
 	}
 	.hint {
 		line-height: 16px;
+	}
+	.row:has(> :global(.seg:not(.scale))) { container: setting / inline-size; }
+	.row > :global(.sel) { max-width: 100%; }
+	/* A panel can be narrower than a phone even on a wide screen (split panes, CSS zoom). */
+	.row > :global(.seg:not(.scale)) {
+		max-width: 100%;
+		grid-auto-columns: minmax(0, 1fr);
+	}
+	.row > :global(.seg:not(.scale) > button) {
+		height: auto;
+		min-height: calc(var(--control-h-sm) - 2px);
+		white-space: normal;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+		padding-block: 4px;
+	}
+	@container setting (max-width: 320px) {
+		.row > :global(.seg:not(.scale) > button) { padding-inline: 4px; }
 	}
 	/* phones: a segmented control or wide/editable Select stacks cleanly full-width below its label instead of floating right */
 	@media (max-width: 640px) {
@@ -81,9 +100,6 @@
 			flex: none;
 		}
 		.row > :global(.seg) {
-			display: grid;
-			grid-auto-flow: column;
-			grid-auto-columns: 1fr;
 			width: 100%;
 			margin-left: 0;
 		}

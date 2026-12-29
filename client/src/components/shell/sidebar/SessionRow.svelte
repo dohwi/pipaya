@@ -144,6 +144,12 @@
 		.marks:has(> :nth-child(3)) .draft,
 		.marks:not(:last-child) .draft:not(:only-child) { display: none; }
 	}
+	/* At 200% zoom a nested member can have just 54px for the logo, name and two marks.
+	   Keep both marks, stacked within the touch row, rather than reducing the handle to a sliver. */
+	@container session-row (width < 80px) {
+		.marks { flex-direction: column; }
+		.marks > span { height: 16px; }
+	}
 	/* Inline rename owns the entire text area, even if the title was hidden. */
 	.copy:has(:global(.inline-rename)) .handle,
 	.copy:has(:global(.inline-rename)) .from {

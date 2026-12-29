@@ -243,7 +243,7 @@
 		font-size: var(--fs-2xs);
 		line-height: 16px; /* whole-pixel line box centred against the 20px project name */
 		color: var(--text-faint);
-		min-width: 32px; /* keep twin disambiguation visible even beside a long project name */
+		min-width: min(32px, 100%); /* preserve the path without pushing out the trailing button */
 		text-overflow: ellipsis;
 	}
 	.dname {
@@ -258,7 +258,7 @@
 	}
 	/* a folder's tabs inside a project hang one column further in, under the branch icon (x 68 -> 88) */
 	.projdirs :global(.dirblock > .fold) {
-		padding-left: 20px; /* the 20px column step */
+		padding-left: var(--project-step, 20px); /* match the directory heading */
 	}
 	@media (pointer: coarse) {
 		.projtoggle,

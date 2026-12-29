@@ -741,6 +741,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_be_visible()
                     # Wait for the settings pane entrance, not for a tab switch (the defect occurs during switching).
                     row.evaluate("row => Promise.all(row.closest('[role=tabpanel]').getAnimations().map(a => a.finished.catch(() => {})))")
+                    widths = row.locator("button").evaluate_all("es => es.map(e => e.getBoundingClientRect().width)")
+                    assert max(widths) - min(widths) <= 1, f"unequal model tabs despite ample space: {widths}"
                     before = row.evaluate(labels)
                     cli_tab.click()
                     expect(cli_tab).to_have_attribute("aria-selected", "true")
@@ -1198,6 +1200,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(dialog.locator("form")).to_have_count(0)
                 expect(dialog.locator(".mh h2")).to_have_text(name)
                 expect(dialog.locator(".mh-sub")).to_be_visible()
+                assert dialog.locator(".mh-sub").evaluate("""e => {
+                    const a = e.previousElementSibling.getBoundingClientRect(), b = e.getBoundingClientRect();
+                    return b.top >= a.bottom || Math.abs(a.top + a.height/2 - b.top - b.height/2) < 0.5;
+                }"""), "inline subtitle must share the title centre, not its baseline"
                 dialog.get_by_role("button", name=f"{name} 추가").click()
                 expect(dialog.locator("form input").first).to_have_value("half-typed")
                 dialog.get_by_role("button", name="취소", exact=True).click()
@@ -2297,6 +2303,42 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(settings.get_by_role("tab", name="확장")).to_be_visible()
             assert tabs.count() >= 5, f"expected a list of sections, found {tabs.count()}"
             expect(settings.get_by_role("button", name="뒤로")).to_have_count(0)
+            # The web fallback zooms DOM rects, not clientWidth. Check real touch hits, not just CSS visibility.
+            settings.get_by_role("tab", name="화면", exact=True).tap()
+            zoom = settings.get_by_role("slider", name="화면 배율")
+            for factor in (1.3, 2):
+                zoom.evaluate("(e, z) => {e.value = z; e.dispatchEvent(new Event('input', {bubbles:true}))}", factor * 100)
+                pp.wait_for_function("z => parseFloat(document.documentElement.style.zoom) === z", arg=factor)
+                lang = settings.locator("#lang-pref")
+                lang.tap()
+                menu = pp.get_by_role("listbox").last
+                expect(menu).to_be_in_viewport(ratio=1)
+                frame = menu.locator("..")
+                frame.evaluate("e => Promise.allSettled(e.getAnimations().map(a => a.finished))")
+                anchor, popup = lang.bounding_box(), frame.bounding_box()
+                # A menu wider than its trigger clamps to the 8px viewport gutter at high zoom.
+                left = min(anchor["x"], pp.viewport_size["width"] - popup["width"] - 8*factor)
+                assert abs(left - popup["x"]) < 1, (anchor, popup)
+                assert abs(popup["y"] - anchor["y"] - anchor["height"] - 6*factor) < 1, (anchor, popup)
+                lang.press("Escape")
+                expect(menu).to_have_count(0)
+                color = settings.locator(".custom-accent")
+                color.tap()
+                panel = pp.locator(".color-panel")
+                expect(panel).to_be_in_viewport(ratio=1)
+                pp.keyboard.press("Escape")
+                expect(panel).to_have_count(0)
+                expect(color).to_be_focused()
+            settings.get_by_role("button", name="뒤로").tap()
+            settings.get_by_role("button", name="닫기", exact=True).tap()
+            pp.get_by_role("button", name="사이드바 열기").tap()
+            opener = pp.locator("button.settings:visible").first
+            expect(opener).to_be_in_viewport(ratio=1)
+            opener.tap()
+            settings.get_by_role("tab", name="화면", exact=True).tap()
+            settings.get_by_role("button", name="100%로").tap()
+            expect(zoom).to_have_value("100")
+            settings.get_by_role("button", name="뒤로").tap()
             # A folded row remains searchable. Back returns to those results, not the list or the chat.
             settings.get_by_role("tab", name="입력", exact=True).tap()
             terminal = settings.locator("details.set-group").filter(has_text="앱 단축키 우선")
