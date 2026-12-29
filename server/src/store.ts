@@ -12,7 +12,7 @@ export { THINKING_LEVELS, type ThinkingLevel };
 
 import { nameKey } from "./member-names.ts";
 import { saveToolPreview, toolPreview } from "./history-preview.ts";
-import { replaceToolMessageImages } from "./tool-images.ts";
+import { replaceToolMessageImages, stripToolMessageImages } from "./tool-images.ts";
 
 export interface PeerOrigin { sourceId: string; senderId: string }
 
@@ -176,6 +176,19 @@ const usageSums = (col: string, base: string, cost: string, main = false) => {
 };
 
 type GraphCall = DelegateCall & { cwd: string; provider: string; sessionModel: string };
+
+// The live agent keeps the preview. History and forks can refer to the saved originals instead.
+function historyMessage(message: AgentMessage): AgentMessage {
+	if (message.role !== "toolResult" || message.toolName !== "generate_image" || message.isError) return message;
+	const paths = (message.details as { paths?: unknown } | undefined)?.paths;
+	if (!Array.isArray(paths) || !paths.length || !paths.every(p => typeof p === "string" && p.startsWith(".pipaya/generated/"))) return message;
+	let chars = 0;
+	for (const block of message.content) {
+		if (block.type === "image") chars += block.data.length;
+	}
+	if (chars <= 1024 || !message.content.some(c => c.type === "text" && c.text.trim())) return message;
+	return stripToolMessageImages(message);
+}
 
 export class SessionStore {
 	private stmtGet: Statement;
@@ -651,7 +664,7 @@ export class SessionStore {
 	// ── messages ────────────────────────────────────────────────────────────
 
 	appendMessage(sessionId: string, seq: number, message: AgentMessage): void {
-		this.appendMessageTx(sessionId, seq, message);
+		this.appendMessageTx(sessionId, seq, historyMessage(message));
 		// Expect exactly one revision bump per committed append. Any other edit (including
 		// a replacement at the same seq) will miss the revision check on the next read.
 		for (const cache of [this.usageCache, this.historyCache]) {
@@ -663,7 +676,7 @@ export class SessionStore {
 	}
 
 	replaceMessage(sessionId: string, seq: number, message: AgentMessage): void {
-		const unchanged = this.replaceMessageTx(sessionId, seq, message);
+		const unchanged = this.replaceMessageTx(sessionId, seq, historyMessage(message));
 		const cached = this.usageCache.get(sessionId);
 		// Advance one revision only, after commit. A skipped revision or a different connection's
 		// write still invalidates the prefix on the next read. Context and bytes always change.
