@@ -4,6 +4,7 @@
  * threshold (with hysteresis) snaps immediately open; a plain click toggles collapsed without changing width.
  */
 import { scheduleWrite, unscheduleWrite } from "../frame";
+import { cssZoom } from "../ui-scale";
 import { released } from "../pointer";
 import { SIDEBAR_W } from "../sidebar.svelte";
 
@@ -72,7 +73,9 @@ export class EdgeResizeController {
     const dx = clientX - this.startX;
     if (!this.moved && Math.abs(dx) < CLICK_SLOP) return;
     this.moved = true;
-    const want = this.opts.side === "left" ? this.startW + dx : this.startW - dx;
+    // The movement threshold is in pointer px, but panel sizes are layout px.
+    const delta = dx / cssZoom();
+    const want = this.opts.side === "left" ? this.startW + delta : this.startW - delta;
     const maxW = this.maxWidth;
 
     if (!this.target.isCollapsed()) {

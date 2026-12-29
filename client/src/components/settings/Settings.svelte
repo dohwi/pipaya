@@ -89,6 +89,9 @@
 	 * reads it to fold its connection open).
 	 */
 	let layout = $state<HTMLElement>();
+	// The modal loses 48px to gutters and 2px to its border. CSS zoom does not change media queries.
+	let layoutWidth = $state(0);
+	const strip = $derived(!viewport.phone && layoutWidth > 0 && layoutWidth <= 710);
 	let stopFocus: (() => void) | null = null;
 	const dropFocus = () => {
 		stopFocus?.();
@@ -262,6 +265,7 @@
 	}
 	let previousSearch = $state<{ query: string; key: string } | null>(null);
 	let searchBar = $state<HTMLElement>();
+	let searchWidth = $state(0);
 	const resultsId = $props.id();
 	let selection = $state<{ query: string; key: string } | null>(null);
 	const hitId = (h: Hit) => `${resultsId}-${encodeURIComponent(h.key)}`;
@@ -432,8 +436,8 @@
 </script>
 
 {#snippet search()}
-	<div class="searchbar" bind:this={searchBar}>
-		<SearchField label={t("설정·단축키 검색")} bind:value={query} role="combobox" aria-autocomplete="list"
+	<div class="searchbar" bind:this={searchBar} bind:clientWidth={searchWidth}>
+		<SearchField label={t("설정·단축키 검색")} placeholder={searchWidth && searchWidth < 288 ? t("검색") : undefined} bind:value={query} role="combobox" aria-autocomplete="list"
 			aria-expanded={!!words.length} aria-controls={words.length ? resultsId : undefined}
 			aria-activedescendant={active ? hitId(active) : undefined} onkeydown={searchKeys} />
 	</div>
@@ -474,9 +478,9 @@
 	</ModalHeader>
 	{#if viewport.phone && !detailPhone}{@render search()}{/if}
 
-	<div class="layout" class:phone={viewport.phone} class:single={detailPhone || !!words.length} bind:this={layout}>
+	<div class="layout" class:strip bind:clientWidth={layoutWidth} class:phone={viewport.phone} class:single={detailPhone || !!words.length} bind:this={layout}>
 		{#if !detailPhone && !words.length}
-		<SettingsNav bind:tab bind:extId bind:dir bind:installFor bind:generalSub {serverPicker} {server} {serverOnline} phone={viewport.phone} {touch} onopen={() => { step = "detail"; previousSearch = null; query = ""; }} />
+		<SettingsNav bind:tab bind:extId bind:dir bind:installFor bind:generalSub {serverPicker} {server} {serverOnline} phone={viewport.phone} {strip} {touch} onopen={() => { step = "detail"; previousSearch = null; query = ""; }} />
 		{/if}
 
 		{#if !listing || words.length}
@@ -609,7 +613,7 @@
 <style>
 	.scope {
 		display: flex;
-		max-width: clamp(80px, 50vw - 248px, 200px); /* reserve the title and search field on narrow tablets */
+		max-width: clamp(80px, var(--vw) / 2 - 248px, 200px); /* reserve the title and search field on narrow tablets */
 		margin-right: 8px;
 	}
 	.scope-name {
@@ -617,11 +621,13 @@
 		text-overflow: ellipsis;
 	}
 	.searchbar {
-		width: min(440px, 50vw);
+		/* Leave the translated title a full line, including when a server badge is present. */
+		width: min(440px, var(--vw) / 2, max(88px, var(--vw) - 256px));
 		margin-right: 8px;
 	}
+	.scope + .searchbar { width: min(440px, var(--vw) / 2, max(76px, var(--vw) - 336px)); }
 	@media (max-width: 600px) {
-		.scope { max-width: 32vw; margin-right: 0; }
+		.scope { max-width: calc(var(--vw) * 0.32); margin-right: 0; }
 		.searchbar {
 			width: auto;
 			margin: 0 var(--dlg-px) var(--dlg-foot-t);
@@ -640,6 +646,7 @@
 	.subopt { position: relative; --pin-ring: var(--bg); }
 	.target, .srvname { flex: 1; min-width: 0; }
 	.srvname {
+		line-height: 20px;
 		padding-left: 12px;
 		font-size: var(--fs-xs);
 		font-weight: 600;
@@ -693,25 +700,14 @@
 		gap: var(--dlg-gap);
 		/* fills the body; the dialog itself stops at 960px (680px of content) instead of growing with the big-screen 2xl width, which only added blank room */
 	}
-	@media (max-width: 600px) {
-		.layout.phone {
-			grid-template-rows: minmax(0, 1fr);
-		}
+	.layout.strip {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr);
 	}
-	@media (max-width: 760px) {
-
-
-		.layout {
-			grid-template-columns: minmax(0, 1fr);
-			grid-template-rows: auto minmax(0, 1fr);
-		}
-		.phead:not(.from-search) {
-			display: none;
-		}
-		.pane {
-			gap: var(--dlg-gap);
-		}
+	.layout.strip .phead:not(.from-search) {
+		display: none;
 	}
+	.layout.phone,
 	.layout.single {
 		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: minmax(0, 1fr);

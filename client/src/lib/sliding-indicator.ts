@@ -79,6 +79,8 @@ export const shouldSlide = (previous: unknown, next: unknown, previousShown = tr
 export type Variant = "fill" | "ring" | "outline" | "accent" | "level" | "underline";
 export type SlidingOptions = {
 	selector: string;
+	/** Keep the active tab visible on selection or resize without scrolling any parent or stealing focus. */
+	revealX?: boolean | number; // number: reserve that much room inside a faded edge
 	variant?: Variant;
 	radius?: string;
 	/** `bottom`: collapse the marker to a bar of `thickness` px on the item's bottom edge. */
@@ -91,7 +93,8 @@ export type SlidingOptions = {
 export function slidingIndicator(container: HTMLElement, options: SlidingOptions) {
 	const view = container.ownerDocument.defaultView;
 	if (!view) return {};
-	let { selector } = options;
+	let { selector, revealX } = options;
+	let lastWidth = 0;
 	const { mirror = [], edge, thickness = 2 } = options;
 
 	const el = container.ownerDocument.createElement("span");
@@ -206,7 +209,12 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 		// Same target, same place: nothing to do, unless the tab we are sliding from was just removed.
 		const originGone = sliding && !!slideFrom && (!slideFrom.isConnected || !container.contains(slideFrom));
 		const unchanged = last === selected && lastBox && lastBox.x === box.x && lastBox.y === box.y && lastBox.width === box.width && lastBox.height === box.height;
-		if (unchanged && !originGone && el.style.display !== "none" && mirrored.every(([n, v]) => el.getAttribute(n) === v)) return;
+		const width = revealX ? container.clientWidth : 0;
+		// Move only on a new selection or layout. A manual scroll away from the selection must stick.
+		const reveal = width > 0 && (width !== lastWidth || !unchanged) && container.scrollWidth > width + 1;
+		const pad = typeof revealX === "number" ? Math.max(0, Math.min(revealX, (width - box.width) / 2)) : 0;
+		const left = reveal ? Math.min(box.x - pad, Math.max(container.scrollLeft, box.x + box.width + pad - width)) : null;
+		if (width === lastWidth && unchanged && !originGone && el.style.display !== "none" && mirrored.every(([n, v]) => el.getAttribute(n) === v)) return;
 
 		const newTarget = shouldSlide(last, selected, !!last && last.isConnected && container.contains(last)) && el.style.display !== "none";
 		// A moved-but-same target snaps (reflow), unless it is mid-slide from a still-present origin, where it keeps gliding.
@@ -214,6 +222,8 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 
 		return () => {
 			if (disposed) return;
+			lastWidth = width;
+			if (left !== null && Math.abs(container.scrollLeft - left) > 0.5) container.scrollLeft = left;
 			for (const [name, v] of mirrored) {
 				if (v == null) el.removeAttribute(name);
 				else if (el.getAttribute(name) !== v) el.setAttribute(name, v);
@@ -295,8 +305,9 @@ export function slidingIndicator(container: HTMLElement, options: SlidingOptions
 
 	return {
 		update(next: SlidingOptions) {
-			if (next.selector !== selector) {
+			if (next.selector !== selector || next.revealX !== revealX) {
 				selector = next.selector;
+				revealX = next.revealX;
 				endSlide();
 				last = null;
 				lastBox = null;

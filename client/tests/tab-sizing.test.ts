@@ -93,9 +93,11 @@ function node(classes: string, left: number, width: number, extra: Mock = {}): M
 		children: [] as Mock[],
 		inner: [] as Mock[],
 		renaming: false,
+		scale: 1, // viewport px per layout px: the CSS root zoom multiplies rects, never clientWidth
 		style: { display: "block", paddingLeft: "0px", paddingRight: "0px" },
 		getBoundingClientRect() {
-			return { left: this.rect.left, width: this.rect.width, right: this.rect.left + this.rect.width };
+			const s = this.scale;
+			return { left: this.rect.left * s, width: this.rect.width * s, right: (this.rect.left + this.rect.width) * s };
 		},
 		querySelector(sel: string) {
 			return sel === ".inline-rename" && this.renaming ? {} : null;
@@ -116,9 +118,12 @@ interface Setup {
 	events: string[];
 	media: { listeners: Map<string, () => void>; matches: boolean };
 }
-/** bar 1000px: padding 0, tabs strip with padding 8/4, "+" 30px, count slot padding 8 + 28px button (stretched wide) */
-function setup(o: { tabs?: number[]; barWidth?: number; mobile?: boolean; compact?: boolean; paused?: boolean; fonts?: Promise<unknown> } = {}) {
+/** bar 1000px: padding 0, tabs strip with padding 8/4, "+" 30px, count slot padding 8 + 28px button (stretched wide).
+ *  `zoom` is the CSS root zoom of ui-scale.ts: every mock rect is then a viewport rect (scaled), clientWidth and
+ *  scrollLeft stay layout px. */
+function setup(o: { tabs?: number[]; barWidth?: number; mobile?: boolean; compact?: boolean; paused?: boolean; fonts?: Promise<unknown>; zoom?: number } = {}) {
 	const widths = o.tabs ?? [300, 300, 300];
+	const zoom = o.zoom ?? 1;
 	const props = new Map<string, string>();
 	const events: string[] = [];
 	const slide = node("slide-ind", 0, 9000);
@@ -163,7 +168,19 @@ function setup(o: { tabs?: number[]; barWidth?: number; mobile?: boolean; compac
 			removeEventListener: (t: string) => void media.listeners.delete(t),
 		}),
 	};
-	strip.ownerDocument = { defaultView: view, fonts: { ready: o.fonts ?? Promise.resolve() } };
+	strip.ownerDocument = {
+		defaultView: view,
+		documentElement: { style: { getPropertyValue: (k: string) => (k === "--ui-zoom" ? String(zoom) : "") } },
+		fonts: { ready: o.fonts ?? Promise.resolve() },
+	};
+	/** a real rect under a zoomed root is in viewport px: scale everything the bar holds */
+	const scale = (n: Mock): void => {
+		n.scale = zoom;
+		for (const c of n.children) scale(c);
+		for (const c of n.inner) scale(c);
+		if (n.firstElementChild) scale(n.firstElementChild);
+	};
+	scale(bar);
 	const act = tabFit(strip, { paused: o.paused });
 	return { strip, bar, props, events, media, act, kids, view } as Setup & { act: ReturnType<typeof tabFit>; kids: Mock[]; view: Mock };
 }
@@ -355,5 +372,44 @@ describe("tabFit", () => {
 		const mo = observers[1];
 		mo.cb([{ type: "attributes", target: { nodeType: 1, closest: (s: string) => (s === ".slide-ind" ? {} : null) } }]);
 		expect(frames.length).toBe(0);
+	});
+});
+
+describe("tabFit at a CSS root zoom", () => {
+	const many = [300, 300, 300, 300, 300];
+	test("80%: the slots use layout px, so the cap matches 100%", () => {
+		expect(setup({ tabs: many, zoom: 0.8 }).props.get("--tab-max")).toBe("180px");
+	});
+	test("150%: the same cap as at 100%, and a roomy bar still stays unbounded", () => {
+		expect(setup({ tabs: many, zoom: 1.5 }).props.get("--tab-max")).toBe("180px");
+		expect(setup({ tabs: many, zoom: 1.5, barWidth: 2000 }).props.get("--tab-max")).toBe(`${TAB_UNBOUNDED}px`);
+	});
+	test("scrolled strip: origin divides zoom and still accounts for scrollLeft", () => {
+		// 1200s make the cap sensitive to a fixed width that is read in the wrong px
+		const s = setup({ tabs: [1200, 1200], zoom: 1.5 });
+		const shift = 11 - 100; // the bar's left padding, then scrolled 100 layout px
+		s.strip.rect.left = 11;
+		for (const c of s.strip.children) c.rect.left += shift;
+		s.strip.scrollLeft = 100;
+		s.act.update({ paused: true });
+		s.act.update({ paused: false });
+		// natural 2420 - the 2400 of two tabs = 20 fixed; budget 934 - 20 - 1 = 913 -> 456
+		expect(s.props.get("--tab-max")).toBe("456px");
+		expect(s.strip.scrollLeft).toBe(100);
+	});
+	test("a resize re-measures from the cached natural geometry (one root read, no unbounded flash)", () => {
+		const s = setup({ tabs: many, zoom: 1.2 });
+		const written: string[] = [];
+		const orig = s.strip.style.setProperty;
+		s.strip.style.setProperty = (k: string, v: string) => {
+			written.push(v);
+			orig(k, v);
+		};
+		s.bar.clientWidth = 850;
+		observers[0].cb();
+		expect(written).toEqual(["150px"]);
+		s.bar.clientWidth = 2000;
+		observers[0].cb();
+		expect(written).toEqual(["150px", `${TAB_UNBOUNDED}px`]);
 	});
 });

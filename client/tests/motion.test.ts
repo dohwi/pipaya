@@ -324,6 +324,25 @@ describe("sliding indicator", () => {
 			flush();
 			expect(transitions).toEqual(["none", ""]);
 
+			// A narrow horizontal strip must reveal a selected tab on resize without moving the page.
+			container.clientWidth = 160;
+			container.scrollWidth = 400;
+			tab1.getBoundingClientRect = () => ({ left: 240 - container.scrollLeft, top: 5, width: 80, height: 28 });
+			act.update?.({ selector: ".tab.on", revealX: true });
+			flush();
+			expect(container.scrollLeft).toBe(160);
+			container.scrollLeft = 12; // reader scrolls away; an unrelated class change must not bring it back
+			onMutation!([{ type: "attributes", target: tab1 } as unknown as MutationRecord]);
+			flush();
+			expect(container.scrollLeft).toBe(12);
+			container.clientWidth = 120;
+			onMutation!([{ type: "attributes", target: tab1 } as unknown as MutationRecord]);
+			flush();
+			expect(container.scrollLeft).toBe(200);
+			act.update?.({ selector: ".tab.on", revealX: 20 });
+			container.clientWidth = 130;
+			flush();
+			expect(container.scrollLeft).toBe(210); // leave the right edge fade clear of the label
 			act.destroy?.();
 		} finally {
 			globalThis.MutationObserver = savedMO;

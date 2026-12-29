@@ -244,6 +244,10 @@
 		align-items: center;
 		gap: 4px;
 	}
+	/* On a narrow track put the symbol above its name, not beside a single orphan syllable. */
+	@container setting (max-width: 244px) {
+		.topt { flex-direction: column; }
+	}
 	.accent-picker {
 		display: flex;
 		flex-wrap: wrap;

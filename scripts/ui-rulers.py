@@ -56,9 +56,9 @@ MEASURE = """()=>{const R=e=>e.getBoundingClientRect();const q=s=>[...document.q
  const side=q('.side')[0];
  return {W:side?R(side).width:0,
   cols:[['chevron',cx('.dir .chev')],['folder icon',cx('.dir .dicon')],['tab icon',cx('.item.nested.tab .lead')],['list button',cx('.dir .listbtn')],['+ ⋯ ↺',cx('.dir .dirnew:not(.listbtn)')]],
-  extra:[['group line',cx('.grprail')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server chevron',cx('.srvhead .chev')],['server +',cx('.srvhead .dirnew:not(.listbtn)')]],
+  extra:[['group line',cx('.grprail')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server chevron',cx('.srvhead .chev')],['server +',cx('.srvhead .dirnew:not(.listbtn, .foldall)')]],
   brand:box('.brandrow'),card:box('.srv.band'),
-  rows:q('.srvhead,.dir,.item').map(e=>{const b=R(e);return [b.top,b.bottom]})}}"""
+  rows:q('.side .srv.band .srvhead,.side .srv.band .dir,.side .srv.band .item').filter(e=>e.closest('.srv.band')===q('.side .srv.band')[0]).map(e=>{const b=R(e);return [b.top,b.bottom]})}}"""
 S, H = 3, 520
 with sync_playwright() as p:
     b = p.chromium.launch()
@@ -111,6 +111,7 @@ def element(t, b_, label):
     if (b_ - t) * S >= 26:
         d.text(((RX0 + RX1) / 2 - len(label) * 5, (Y(t) + Y(b_)) / 2 - 11), label, fill="#0aa", font=fs)
 def space(t, b_, label):
+    if b_ <= t: return  # clipped/folding card: no positive gap to draw
     d.rectangle([(RX0, Y(t)), (RX1, Y(b_))], fill="#c0c")
     if label:
         d.text((RX1 + 8, (Y(t) + Y(b_)) / 2 - 10), label, fill="#c0c", font=fl)

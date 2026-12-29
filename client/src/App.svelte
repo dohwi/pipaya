@@ -485,7 +485,8 @@
 		canOpen: (side) => (side === "left" ? true : !app.graphOpen && Boolean(workspaceViewer.sessionId)),
 		isBlocked: () => typeof document !== "undefined" && Boolean(document.querySelector('[data-part="dock"].narrow')),
 		isDraggingItem: () => !!drag.id,
-		getDrawerWidth: (side) => (side === "left" ? sideEl?.offsetWidth : filesEl?.offsetWidth) || 320,
+		// Gesture distances use clientX (viewport px), not offsetWidth (layout px under CSS zoom).
+		getDrawerWidth: (side) => (side === "left" ? sideEl : filesEl)?.getBoundingClientRect().width || 320,
 	});
 	// Going to the background can swallow touchend/pointercancel: drop a half-done swipe or carried session so the
 	// next gesture starts clean (a stale `drag.id` makes every touchMove cancel the swipe).
@@ -579,7 +580,7 @@
 	<div class="app" class:has-tabbar={Boolean(app.serverId && app.net !== "idle")} data-part="app">
 		<!-- A closed drawer is only slid off screen: `inert` keeps Tab and screen readers out of it too (they walked 14 hidden
 		     controls before reaching the page). Not while a swipe is pulling it in, so it answers the moment it shows. -->
-		<div class="side" inert={viewport.narrow && !app.sidebar.open && drawerSwipe.leftSwipe === null} bind:this={sideEl} class:dragging={drawerSwipe.leftSwipe !== null} style:translate={drawerSwipe.leftSwipe !== null ? `${drawerSwipe.leftSwipe - drawerSwipe.drawerW}px 0` : undefined} class:open={app.sidebar.open} class:collapsed={app.sidebar.collapsed} class:resizing={sidebarResize.resizing} class:folding={sidebarResize.resizing && sidebarResize.foldingPreview} style:--sidebar-w={cssSidebarW === null ? undefined : `${cssSidebarW}px`} style:width={sidebarResize.resizing && !app.sidebar.collapsed ? `${app.sidebar.shownWidth()}px` : undefined}>
+		<div class="side" inert={viewport.narrow && !app.sidebar.open && drawerSwipe.leftSwipe === null} bind:this={sideEl} class:dragging={drawerSwipe.leftSwipe !== null} style:translate={drawerSwipe.leftSwipe !== null ? `${(drawerSwipe.leftSwipe / drawerSwipe.drawerW - 1) * 100}% 0` : undefined} class:open={app.sidebar.open} class:collapsed={app.sidebar.collapsed} class:resizing={sidebarResize.resizing} class:folding={sidebarResize.resizing && sidebarResize.foldingPreview} style:--sidebar-w={cssSidebarW === null ? undefined : `${cssSidebarW}px`} style:width={sidebarResize.resizing && !app.sidebar.collapsed ? `${app.sidebar.shownWidth()}px` : undefined}>
 			<div class="full"><Guard name="sidebar" shape="side"><Sidebar /></Guard></div>
 			<div class="rail-slot"><Guard name="rail" shape="rail"><Rail /></Guard></div>
 			<!-- A window splitter (WAI-ARIA): stays mounted in both open and rail states so dragging or clicking the edge folds and unfolds. -->
@@ -1008,7 +1009,8 @@
 			left: 0;
 			top: 0;
 			bottom: 0;
-			width: min(max(320px, 80vw), 90vw, 400px); /* four fifths of a phone, never narrower than 320px nor a tablet-wide sheet */
+			/* A visible scrim even when CSS zoom leaves fewer than 320 layout px. */
+			width: min(clamp(320px, var(--vw) * 0.8, 400px), var(--vw) * 0.9);
 			translate: -102% 0;
 			transition: translate var(--motion-normal) var(--ease);
 			box-shadow: none;

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { MediaQuery } from "svelte/reactivity";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { treePath } from "../../lib/tree-path";
@@ -20,7 +19,7 @@
 	import { serverUpdater } from "../../lib/server-update.svelte";
 
 	/**
-	 * The column of sections on the left (a row of tabs on a phone). A section with extensions lists them under it as a
+	 * The column of sections on the left (a strip at tablet widths, a list on phones). A section with extensions lists them under it as a
 	 * small tree; picking one opens it inside that section. `tab` and `extId` are the window's selection and move with
 	 * every click, so the pane on the right follows; `dir` is the side the next pane enters from.
 	 */
@@ -34,6 +33,7 @@
 		server,
 		serverOnline = true,
 		phone = false,
+		strip,
 		touch = false,
 		onopen,
 	}: {
@@ -50,6 +50,8 @@
 		serverOnline?: boolean;
 		/** A phone: the list of sections, one row each, nothing selected; opening one goes to its page (`onopen`) */
 		phone?: boolean;
+		/** A horizontal nav has no tree; keep hidden children out of the arrow-key order. */
+		strip: boolean;
 		/** Touch-only device: "단축키" goes to the very bottom of the list */
 		touch?: boolean;
 		onopen?: () => void;
@@ -60,8 +62,6 @@
 	const order = (id: string) => SETTINGS_TABS.findIndex((x) => x.id === id);
 	/** Sections whose extensions the user folded away; "MCP" and "확장" start folded, then the last choice is kept (see `settings-fold`). */
 	let collapsed = $state<Record<string, boolean>>(initialFolded());
-	// The horizontal tab strip has no tree. Do not leave invisible children in the arrow-key order.
-	const strip = new MediaQuery("(min-width: 601px) and (max-width: 760px)");
 	/** Extensions running inside the chosen server (read-only); listed under "서버 확장" like installed ones. */
 	let serverSide = $state<{ id: string; names: { name: string; title?: string; companion?: string }[] } | null>(null);
 	$effect(() => {
@@ -150,14 +150,13 @@
 	}
 </script>
 
-<!-- desktop: a column on the left; phone: a row of tabs above the content -->
-<div class="navwrap vfade">
+<div class="navwrap vfade" class:strip>
 <div
 	class="nav"
 	class:phone
 	role="tablist"
 	aria-label={t("설정 구역")}
-	use:slidingIndicator={{ selector: "button.on", variant: "fill", radius: "var(--radius-control)" }}
+	use:slidingIndicator={{ selector: "button.on", revealX: strip && 20, variant: "fill", radius: "var(--radius-control)" }}
 	use:rovingKeys={{ item: '[role="tab"]', axis: "both" }}
 	use:verticalFade
 >
@@ -183,7 +182,7 @@
 {#snippet item(x: (typeof SETTINGS_TABS)[number], section?: (typeof DEVICE_SECTIONS)[number])}
 			{@const off = !serverOnline && needsOnlineServer(x.id)}
 			{@const kids = off ? [] : extsOf(x.id)}
-			{@const open = kids.length > 0 && !strip.current && !collapsed[x.id]}
+			{@const open = kids.length > 0 && !strip && !collapsed[x.id]}
 			{@const active = tab === x.id && (!section || generalSub === section.id) && !(open && kids.some((kid) => kid.id === extId))}
 			{@const schedCount = !off && x.id === "schedules" && server ? app.schedules.all(server.id).count : 0}
 			<div class="row" class:has={kids.length > 0} class:counted={!kids.length && schedCount > 0}>
@@ -501,10 +500,10 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	@media (min-width: 601px) and (max-width: 760px) {
+	.navwrap.strip {
 		/* the row scrolls sideways here (masked above): no top/bottom fades */
-		.navwrap::before,
-		.navwrap::after {
+		&::before,
+		&::after {
 			display: none;
 		}
 		.nav {
@@ -519,7 +518,7 @@
 			scroll-padding-inline: 12px;
 			gap: 4px;
 			/* fade the edges so it reads as a scrollable row */
-			mask-image: linear-gradient(to right, transparent 0, #000 12px, #000 calc(100% - 28px), transparent 100%);
+			mask-image: linear-gradient(to right, transparent 0, #000 12px, #000 calc(100% - 20px), transparent 100%);
 		}
 		.nav:focus-within { mask-image: none; }
 		.nav::-webkit-scrollbar {
