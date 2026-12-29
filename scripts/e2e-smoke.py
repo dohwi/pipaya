@@ -417,6 +417,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             folder = root / "nested"
             folder.mkdir(parents=True, exist_ok=True)
 
+            # Tab commits a folder chip instead of extending its path with the next syllable.
+            field = composer()
+            field.focus()
+            page.keyboard.type("#nes")
+            expect(page.get_by_role("option", selected=True).filter(has_text="nested/")).to_be_visible()
+            page.keyboard.press("Tab")  # The open menu changes the textbox role to combobox.
+            expect(field).to_have_attribute("data-value", "#nested/ ")
+            page.keyboard.insert_text("에")
+            expect(field).to_have_attribute("data-value", "#nested/ 에")
+            expect(field.locator("[data-token]")).to_have_attribute("data-token", "#nested/")
+            field.fill("")
+
             def choose(path):
                 page.get_by_role("button", name=re.compile("^작업 폴더: ")).click()
                 picker = page.get_by_role("dialog", name="작업 폴더 선택")

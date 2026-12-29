@@ -679,8 +679,8 @@
 			editor?.setSelection(next.caret, next.caret);
 		});
 	}
-	/** Replace the #token with the chosen image or path. Folders keep the menu open so the user can keep drilling down. */
-	function pickMention(index: number) {
+	/** Tab finishes even a folder chip; Enter and clicks drill into the folder. */
+	function pickMention(index: number, completeOnly: boolean) {
 		if (!mention) return;
 		if (index < imageMatches.length) return applyMention(mention, `#image${imageMatches[index]!.n} `);
 		const numbered = imageMatches.length + attachmentMatches.length;
@@ -688,7 +688,8 @@
 		const file = mentionFiles[index - numbered];
 		if (!file) return;
 		if (!pickedPaths.includes(file.path)) pickedPaths.push(file.path);
-		applyMention(mention, `#${file.path}${file.dir ? "" : " "}`, file.dir);
+		const drillDown = file.dir && !completeOnly;
+		applyMention(mention, `#${file.path}${drillDown ? "" : " "}`, drillDown);
 	}
 	// Esc hides the menu only for the text it was pressed on; any further typing brings it back.
 	$effect(() => {
@@ -806,7 +807,7 @@
 		// redrawing the picked text and the late compositionend puts the typed text back.
 		editor?.commitComposition();
 		if (cdArg !== null) return completeCd(index);
-		if (mention) return pickMention(index);
+		if (mention) return pickMention(index, completeOnly);
 		const target = atMention ?? dollar;
 		if (target) {
 			// Use the displayed, deduplicated row. Its id is the canonical insertion for either trigger.
