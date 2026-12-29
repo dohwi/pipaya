@@ -13,7 +13,7 @@
 	 *  role     overrides the default (alert for danger, status for ok, note otherwise)
 	 *  animated slide open/closed when it appears or goes away (for notices that come and go inside a form)
 	 *  action   optional trailing control (a link-style button)
- *  onretry  shorthand for the common action: a "다시 시도" button that calls it (ignored when `action` is given)
+	 *  onretry  shorthand for the common action: a "다시 시도" button that calls it (ignored when `action` is given)
 	 *  raised   for a notice standing on a tinted settings group: a solid tone-tinted base, a 1px ring of its own colour and a
 	 *           soft shadow, so it reads as a box lifted off the card instead of a stripe painted inside it
 	 */
@@ -160,6 +160,37 @@
 		align-items: center;
 		white-space: nowrap;
 		font-weight: 600;
+	}
+	/* Opt in on a full-width parent. A recovery action isn't destructive, even on a red notice. */
+	@container notice-actions (min-width: 0px) {
+		.action:has(> :global(.btn)) {
+			color: var(--text);
+		}
+	}
+	@container notice-actions (max-width: 520px) {
+		.notice:has(> .action > :global(.btn)) {
+			flex-wrap: wrap;
+			justify-content: center;
+			align-items: flex-start;
+			padding: 12px;
+		}
+		.notice:has(> .action > :global(.btn)) > :global(svg) {
+			margin-top: 2px; /* centre the 16px icon on the first 20px line */
+		}
+		.notice:has(> .action > :global(.btn)) > .text {
+			flex: 0 1 auto;
+			max-width: calc(100% - 24px); /* keep the 16px icon and 8px gap on this line */
+		}
+		.action:has(> :global(.btn)) {
+			flex-basis: 100%;
+			min-width: 0;
+		}
+		.action > :global(.btn) {
+			width: 100%;
+			height: auto;
+			min-height: var(--control-h);
+			white-space: normal;
+		}
 	}
 	/* callers sometimes wrap an action button in {#if ...} inside the snippet: hide the empty span so it adds no trailing gap */
 	.action:not(:has(*)) {

@@ -174,7 +174,7 @@
 
 		{#if actions.interrupt === "error" && tail}
 			<div class="interrupt">
-				<Notice tone="danger" role="alert" action={continueBtn}>
+				<Notice tone="danger" icon="alert-circle" role="alert" action={continueBtn}>
 					{#if limitStop}
 						{ranTools ? t("사용량 한도로 작업 도중 멈췄습니다. 이미 실행된 단계가 있어 자동으로 다시 시도하지 않았습니다.") : t("사용량 한도에 도달했고 전환할 계정이 없습니다.")}
 						{#if resetsAt}{t("{time}에 다시 사용할 수 있습니다.", { time: resetLabel(resetsAt) })}{/if}
@@ -283,26 +283,8 @@
 
 	/* interrupted / cut-off notice closing the answer */
 	.interrupt {
+		container: notice-actions / inline-size;
 		margin-top: 8px;
-	}
-	@media (max-width: 640px) {
-		.interrupt :global(.notice:has(> .action .btn)) {
-			flex-wrap: wrap;
-			align-items: flex-start;
-			padding: 8px 12px;
-		}
-		.interrupt :global(.notice:has(> .action .btn) > svg) {
-			margin-top: 2px; /* 16px icon centred on the 20px first line: (20 - 16) / 2 = 2px */
-		}
-		.interrupt :global(.notice:has(> .action .btn) > .text) {
-			flex: 1 1 0; /* keeps the icon on the text line; only the button wraps */
-		}
-		.interrupt :global(.notice:has(> .action .btn) > .action) {
-			flex-basis: 100%;
-		}
-		.interrupt :global(.notice:has(> .action .btn) > .action .btn) {
-			width: 100%;
-		}
 	}
 
 	/* 32px tall like every action row; starts on the text's left line (the stats text comes first, so no bleed) */
