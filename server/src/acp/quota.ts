@@ -2,6 +2,7 @@ import Type, { type Static } from "typebox";
 import { forceKillProcess, isProcessGroupAlive } from "../bg-bash.ts";
 import { Nullable } from "../schemas.ts";
 import type { AcpAgentKind } from "./profiles.ts";
+import { copilotAccountHint } from "./copilot-login.ts";
 import { redactSecrets } from "./rpc.ts";
 
 /**
@@ -43,7 +44,7 @@ export const AcpQuotaView = Type.Object({
 });
 export type AcpQuotaView = Static<typeof AcpQuotaView>;
 /** What the cache keeps per profile; the route adds the profile's CLI and name. */
-export type AcpQuotaReading = Omit<AcpQuotaView, "agent" | "label">;
+export type AcpQuotaReading = Omit<AcpQuotaView, "agent" | "label"> & { ownerHandle?: string };
 type ReadOut = Omit<AcpQuotaReading, "profileId" | "checkedAt">;
 
 export interface AcpQuotaCommand { command: string; args: string[]; env: Record<string, string> }
@@ -318,16 +319,39 @@ export interface AcpQuotaSource {
 
 type Reader = (cmd: AcpQuotaCommand, cwd: string, signal?: AbortSignal) => Promise<ReadOut>;
 const unavailable: Reader = async () => ({ status: "unavailable", windows: [] });
+/** Copilot has no quota windows. Only ask for a display handle on marked, auto-named profiles. */
+const readCopilot: Reader = async (cmd, cwd, signal) => {
+	const empty: ReadOut = { status: "unavailable", windows: [] };
+	if (cmd.args[0] !== "--headless" || signal?.aborted) return empty;
+	const grouped = process.platform !== "win32";
+	try {
+		const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd, env: cmd.env, detached: grouped, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+		const stop = () => { if (proc.exitCode === null && !proc.signalCode) forceKillProcess(proc, grouped); };
+		const deadline = AbortSignal.timeout(5000);
+		const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
+		abort.addEventListener("abort", stop, { once: true });
+		try {
+			const ownerHandle = await copilotAccountHint(proc.stdin, proc.stdout, () => !abort.aborted);
+			await proc.stdin.end();
+			if (await proc.exited === 0 && !abort.aborted && ownerHandle) return { ...empty, ownerHandle };
+		} finally {
+			abort.removeEventListener("abort", stop);
+			stop();
+			await proc.exited;
+		}
+	} catch { /* An unsupported or broken CLI must not expose diagnostics or hide the profile. */ }
+	return empty;
+};
 const READERS: Record<AcpAgentKind, Reader> = {
 	claude: (cmd, cwd, signal) => readClaudeQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
 	codex: (cmd, cwd, signal) => readCodexQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
-	copilot: unavailable,
+	copilot: readCopilot,
 	opencode: unavailable,
 	pi: unavailable,
 	agy: (cmd, cwd, signal) => readAgyQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
 };
 
-const shape = (q: AcpQuotaReading) => JSON.stringify([q.status, q.plan, q.windows.map((w) => [w.id, w.usedPercent, w.resetsAt])]);
+const shape = (q: AcpQuotaReading) => JSON.stringify([q.status, q.plan, q.ownerHandle, q.windows.map((w) => [w.id, w.usedPercent, w.resetsAt])]);
 const sameReading = (a: AcpQuotaReading | undefined, b: AcpQuotaReading) => !!a && shape(a) === shape(b);
 
 /** Readings per profile, cached; concurrent asks for one profile share one CLI run. */
@@ -353,6 +377,13 @@ export class AcpQuotas {
 	constructor(private source: AcpQuotaSource, private readers: Record<AcpAgentKind, Reader> = READERS, private now = () => Date.now()) {}
 
 	cached(profileId: string): AcpQuotaReading | undefined { return this.cache.get(profileId); }
+
+	/** Only after a clean first sign-in and invalidation of the previous binding. Same TTL and privacy as an SDK read. */
+	rememberCopilot(profileId: string, ownerHandle: string): void {
+		if (this.closed || this.running.has(profileId) || this.cache.has(profileId)) return;
+		this.cache.set(profileId, { profileId, ownerHandle, status: "unavailable", windows: [], checkedAt: this.now() });
+		this.notify(profileId);
+	}
 
 	private listeners = new Set<(profileId: string) => void>();
 	/** Hears when a profile's reading changed (status, windows or their reset times), not when it was only read again. */

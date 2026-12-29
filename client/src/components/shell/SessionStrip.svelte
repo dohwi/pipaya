@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { chatIntent } from "../../lib/chat-intent";
 	import { sessionTitle } from "../../lib/session-title";
 	import { peerLabel } from "../../lib/peers";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -68,7 +69,9 @@
 				/>
 			{:else}
 				<span class="gitem">
-				<button class="gchip wide tap" tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => (workspaceViewer.deactivateFile(), app.openSession(x.id))} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} data-tip="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}{drafting ? ` · ${t('작성 중')}` : ''}">
+				<button class="gchip wide tap" use:chatIntent={!open && !app.terminal(x.id) ? (phase) => {
+					if (!drag.id && app.serverId && app.link?.online) app.prefetchChat(app.serverId, x.id, phase);
+				} : undefined} tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => (workspaceViewer.deactivateFile(), app.openSession(x.id))} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} data-tip="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}{drafting ? ` · ${t('작성 중')}` : ''}">
 					{#if app.terminal(x.id)}<span class="tico"><Icon name="terminal" /></span>{:else}<AgentBadge id={x.id} state={st} size={16} />{/if}
 					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{sessionTitle(x.title)}</span>{#if drafting}<span class="gdraft" aria-hidden="true"><DraftMark /></span>{/if}
 				</button>

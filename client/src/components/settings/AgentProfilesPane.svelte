@@ -142,6 +142,7 @@
 	$effect(() => {
 		const api = apiOf(serverId);
 		loginViews = {};
+		managing = {};
 		codes = {};
 		if (!api) { watches = null; return; }
 		const mounted = new AcpLoginWatches(api, (id, view) => {
@@ -412,6 +413,7 @@
 	}
 
 	/** Accounts whose model list is unfolded (folded by default, like a connection's models behind 수정). */
+	let managing = $state<Record<string, boolean>>({});
 	let modelsOpen = $state<Record<string, boolean>>({});
 
 	/** Every switched-on account of every CLI: model lists and limits read again now (they also refresh on their own). */
@@ -485,6 +487,26 @@
 
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === "visible") watches?.refresh(); }} />
 
+{#snippet manualNote(agent: string)}
+	<span class="advisory">
+		<Icon name="alert" />
+		<span>{t("승인 없이 도구를 실행할 수 있으니 신뢰하는 폴더에서만 사용하세요.")}{#if agent === "pi"}{" "}{t("Pi는 pipaya MCP 도구를 지원하지 않습니다.")}{/if}</span>
+	</span>
+{/snippet}
+
+{#snippet terminalSetup(command: string, agent: string)}
+	<div class="flow">
+		<p class="note">{agent === "pi" ? t("서버 터미널에서 명령을 실행하고 /login으로 로그인한 뒤 모델을 새로고치세요. PI SDK와는 별개입니다.") : t("서버 터미널에서 명령을 실행하고 공급자에 로그인한 뒤 모델을 새로고치세요.")}</p>
+		<div class="row">
+			<Button size="sm" onclick={() => copy(command)}><Icon name="copy" /> {t("설정 명령 복사")}</Button>
+		</div>
+		<Accordion variant="text">
+			{#snippet head()}{t("설정 명령 보기")}{/snippet}
+			<code class="setup-command">{command}</code>
+		</Accordion>
+	</div>
+{/snippet}
+
 <div class="body" bind:this={root}>
 	<ExtrasIntro
 		what={t("서버에 설치된 CLI로 대화합니다. 계정을 추가하면 설치와 로그인 방법을 안내합니다.")}
@@ -528,13 +550,20 @@
 								</span>
 							{/if}
 						</div>
+						{#if g.profiles.some((p) => p.setup.manual)}
+							{@render manualNote(g.agent.id)}
+						{/if}
 						<ul class="plist" aria-label={g.agent.name}>
 							{#each g.profiles as p, i (p.id)}
 								{@const request = loginViews[p.id]}
 								{@const l = request?.state}
+								{@const managedCopilot = p.agent === "copilot" && !p.configDirOverride}
+								{@const offerFallback = managedCopilot && l?.canAllowFallback && l.userCode}
 								{@const signing = l?.status === "running" || request?.pending}
 								{@const login = profileLogin(p, usage.readings.get(`${p.provider}\0${p.id}`)?.status)}
 								{@const needsLogin = login === "first" || login === "again"}
+								{@const manual = p.setup.manual && p.setup.installed && !p.setup.installing && !signing}
+								{@const setupNeeded = manual && (needsLogin || !p.models.list.length)}
 								{@const repeat = repeatOf(p)}
 								{@const limit = limits[`${serverId}:${p.id}`] ?? String(p.maxConcurrent ?? "")}
 								{@const parsedLimit = parseLimit(limit)}
@@ -613,9 +642,12 @@
 										</details>
 									{:else if signing}
 										<div class="flow" role="status" aria-live="polite">
-											{#if l?.needsPlaintext && p.agent === "copilot" && !p.configDirOverride}
+											{#if l?.needsPlaintext && managedCopilot}
 												<Notice tone="warn" size="sm">{t("서버의 자격 증명 저장소를 사용할 수 없습니다. 대신 토큰을 서버에 평문으로 저장하면 파일을 읽을 수 있는 사람은 누구나 이 계정을 사용할 수 있습니다.")}</Notice>
 											{:else if l?.url}
+												{#if offerFallback}
+													<Notice size="sm">{t("GitHub 연결 시 서버의 보안 저장소를 쓸 수 없으면 토큰을 평문 파일로 저장합니다. 파일을 읽는 사람은 이 계정을 사용할 수 있습니다.")}</Notice>
+												{/if}
 												{#if l.userCode}
 													<p class="note">{t("이 코드를 로그인 페이지에 입력하세요.")}</p>
 													<div class="row">
@@ -626,7 +658,10 @@
 													<p class="note">{t("로그인 페이지에서 받은 코드를 아래에 붙여넣으세요.")}</p>
 												{/if}
 												<div class="row">
-													<Button size="sm" variant="primary" onclick={() => openExternal(l.url!)}><Icon name="globe" /> {t("로그인 페이지 열기")}</Button>
+													<Button size="sm" variant="primary" onclick={() => {
+														if (offerFallback) void watches?.allowFallback(p.id, l.id);
+														void openExternal(l.url!);
+													}}><Icon name="globe" /> {offerFallback ? t("동의하고 GitHub 열기") : t("로그인 페이지 열기")}</Button>
 													<IconButton size="sm" icon="copy" label={t("링크 복사")} onclick={() => copy(l.url!)} />
 												</div>
 												{#if l.needsCode}
@@ -637,8 +672,8 @@
 												{/if}
 											{/if}
 											<div class="row">
-												{#if l?.needsPlaintext && p.agent === "copilot" && !p.configDirOverride}
-													<ConfirmButton size="sm" disabled={request?.pending} confirmLabel={t("평문 저장 허용")} onconfirm={() => watches?.consent(p.id, l.id)}>{t("파일로 저장하고 계속")}</ConfirmButton>
+												{#if l?.needsPlaintext && managedCopilot}
+													<Button size="sm" disabled={request?.pending} onclick={() => watches?.consent(p.id, l.id)}>{t("평문 저장 허용")}</Button>
 												{:else if !l?.url || !l.needsCode}
 													<span class="note status"><Spinner size={12} tone="muted" /> {l?.url || request?.answered ? t("로그인 확인 중…") : t("로그인을 준비하고 있습니다.")}</span>
 												{/if}
@@ -646,17 +681,8 @@
 											</div>
 										</div>
 									{:else}
-										{#if p.setup.manual}
-											{#if p.agent === "pi"}<Notice size="sm" tone="warn">{t("pi-acp는 pipaya의 MCP 도구를 전달하지 않습니다. Pi는 도구를 승인 요청 없이 실행할 수 있으니 신뢰하는 작업 폴더에서만 사용하세요.")}</Notice>
-											{:else}<Notice size="sm" tone="warn">{t("OpenCode는 도구를 승인 요청 없이 실행할 수 있으니 신뢰하는 작업 폴더에서만 사용하세요.")}</Notice>{/if}
-											<details class="manual" open={needsLogin || !p.models.list.length}>
-												<summary>{t("서버 터미널에서 설정")}</summary>
-												<p class="note">{p.agent === "pi" ? t("PI SDK와 별개입니다. 서버에서 이 명령을 실행한 뒤 /login으로 로그인하고 모델을 새로고치세요.") : t("서버에서 이 명령을 실행하고 공급자에 로그인한 뒤 모델을 새로고치세요.")}</p>
-												<div class="cmd">
-													<code>{p.loginCommand}</code>
-													<IconButton size="sm" icon="copy" label={t("설정 명령 복사")} onclick={() => copy(p.loginCommand)} />
-												</div>
-											</details>
+										{#if setupNeeded}
+											{@render terminalSetup(p.loginCommand, p.agent)}
 										{/if}
 										{#if l?.status === "error"}
 											<Notice tone="danger" size="sm">{!l.error || l.error === "the sign-in took too long; start it again" ? t("로그인 요청이 만료됐습니다. 다시 로그인하세요.") : l.error}</Notice>
@@ -703,16 +729,6 @@
 											</Accordion>
 										{/if}
 									{/if}
-									<form class="row" onsubmit={(e) => { e.preventDefault(); void saveLimit(p); }}>
-										<label class="turn-limit lbl">
-											{t("동시 실행 수")}
-											<input class="field mono" inputmode="numeric" placeholder={t("제한 없음")} autocomplete="off" disabled={busy}
-												value={limit} aria-invalid={invalid} oninput={(e) => (limits[`${serverId}:${p.id}`] = e.currentTarget.value)} />
-										</label>
-										{#if parsedLimit !== p.maxConcurrent}<Button size="sm" type="submit" disabled={busy || invalid}>{t("저장")}</Button>{/if}
-									</form>
-									{#if invalid}<Notice tone="danger" size="sm">{t("동시 실행 수는 1부터 {max}까지의 정수여야 합니다.", { max: MAX_CONCURRENT })}</Notice>{/if}
-									<!-- one row of labelled actions, like a connection card: the main step first, then the routine ones, delete last -->
 									<div class="actions">
 										{#if p.setup.installing}
 											<!-- nothing to press while the server installs -->
@@ -733,20 +749,40 @@
 												<Button size="sm" variant="ghost" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button>
 											{/if}
 										{/if}
-										{#if p.account && !p.autoLabel && p.label !== p.account.email}
-											<Button size="sm" variant="ghost" disabled={busy} onclick={() => followAccount(p)}>{t("계정 이메일을 이름으로 사용")}</Button>
-										{/if}
-										<!-- the account's own housekeeping, kept small on the right so the steps above read first -->
-										<span class="manage">
-											<IconButton size="sm" icon="globe" label={t("네트워크 · 전환 설정")} disabled={busy} onclick={() => openNetwork(p.id)} />
-											<IconButton size="sm" icon="pencil" label={t("이름 바꾸기")} disabled={busy} onclick={() => (renaming = { id: p.id, value: p.label })} />
-											{#if g.profiles.length > 1}
-												<IconButton size="sm" icon="arrow-up" label={t("우선순위 올리기")} disabled={busy || i === 0} onclick={() => move(p, -1)} />
-												<IconButton size="sm" icon="arrow-down" label={t("우선순위 내리기")} disabled={busy || i === g.profiles.length - 1} onclick={() => move(p, 1)} />
-											{/if}
-											<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={() => remove(p)}>{t("삭제")}</ConfirmButton>
+										<span class="manage-toggle">
+											<Button size="sm" variant="ghost" aria-label={t("{name} 계정 관리", { name: p.label })} aria-expanded={!!managing[p.id]} onclick={() => (managing[p.id] = !managing[p.id])}>{t("계정 관리")} <Icon name="chevron-down" /></Button>
 										</span>
 									</div>
+									{#if managing[p.id]}
+										<div class="account-tools">
+											{#if manual && !setupNeeded}
+												{@render terminalSetup(p.loginCommand, p.agent)}
+											{/if}
+											<form class="row" onsubmit={(e) => { e.preventDefault(); void saveLimit(p); }}>
+												<label class="turn-limit lbl">
+													{t("동시 실행 수")}
+													<input class="field mono" inputmode="numeric" placeholder={t("제한 없음")} autocomplete="off" disabled={busy}
+														value={limit} aria-invalid={invalid} oninput={(e) => (limits[`${serverId}:${p.id}`] = e.currentTarget.value)} />
+												</label>
+												{#if parsedLimit !== p.maxConcurrent}<Button size="sm" type="submit" disabled={busy || invalid}>{t("저장")}</Button>{/if}
+											</form>
+											{#if invalid}<Notice tone="danger" size="sm">{t("동시 실행 수는 1부터 {max}까지의 정수여야 합니다.", { max: MAX_CONCURRENT })}</Notice>{/if}
+											<div class="actions">
+												{#if p.account && !p.autoLabel && p.label !== p.account.email}
+													<Button size="sm" variant="ghost" disabled={busy} onclick={() => followAccount(p)}>{t("계정 이메일을 이름으로 사용")}</Button>
+												{/if}
+												<span class="manage">
+													<IconButton size="sm" icon="globe" label={t("네트워크 · 전환 설정")} disabled={busy} onclick={() => openNetwork(p.id)} />
+													<IconButton size="sm" icon="pencil" label={t("이름 바꾸기")} disabled={busy} onclick={() => (renaming = { id: p.id, value: p.label })} />
+													{#if g.profiles.length > 1}
+														<IconButton size="sm" icon="arrow-up" label={t("우선순위 올리기")} disabled={busy || i === 0} onclick={() => move(p, -1)} />
+														<IconButton size="sm" icon="arrow-down" label={t("우선순위 내리기")} disabled={busy || i === g.profiles.length - 1} onclick={() => move(p, 1)} />
+													{/if}
+													<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={() => remove(p)}>{t("삭제")}</ConfirmButton>
+												</span>
+											</div>
+										</div>
+									{/if}
 								</li>
 							{/each}
 						</ul>
@@ -770,7 +806,9 @@
 					<li>
 						<button type="button" class="cli-opt wide" disabled={busy} onclick={() => { picking = false; void add(a.id); }}>
 							<ModelLogo icon={a.logo ?? a.icon} provider={a.provider} size={18} colored />
-							<span class="cli-name">{a.name}</span>
+							<span class="cli-name">{a.name}
+								{#if a.id === "opencode" || a.id === "pi"}{@render manualNote(a.id)}{/if}
+							</span>
 							{#if count}<span class="cli-count">{t("{n}개", { n: count })}</span>{/if}
 							<Icon name="chevron-right" />
 						</button>
@@ -849,6 +887,12 @@
 	.msummary { display: inline-flex; align-items: center; gap: 8px; line-height: 20px; }
 	.msummary .gone { color: var(--text-faint); }
 	.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+	.advisory { display: flex; align-items: flex-start; gap: 8px; color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; font-weight: 400; }
+	.advisory :global(.ic) { flex: none; width: 16px; height: 16px; color: var(--warn); stroke: currentColor; }
+	.setup-command { display: block; margin-top: 8px; padding: 8px; border-radius: var(--radius-xs); background: var(--bg-code); font: var(--fs-xs)/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+	.manage-toggle { margin-left: auto; }
+	.manage-toggle :global([aria-expanded="true"] .ic) { transform: rotate(180deg); }
+	.account-tools { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 	.manage { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	.turn-limit { display: inline-flex; align-items: center; gap: 8px; }
@@ -878,7 +922,7 @@
 	}
 	.cli-opt:focus-visible { outline-offset: -2px; } /* keep focus ring inside the modal scrollport */
 	.cli-opt:disabled { opacity: 0.55; cursor: default; }
-	.cli-opt :global(.ic) { flex: none; width: 16px; height: 16px; stroke: var(--text-faint); stroke-width: 2; }
-	.cli-name { flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 500; line-height: 20px; }
+	.cli-opt > :global(.ic) { flex: none; width: 16px; height: 16px; stroke: var(--text-faint); stroke-width: 2; }
+	.cli-name { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; font-size: var(--fs-sm); font-weight: 500; line-height: 20px; }
 	.cli-count { flex: none; font-size: var(--fs-xs); line-height: 20px; color: var(--text-faint); }
 </style>

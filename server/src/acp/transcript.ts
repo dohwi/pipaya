@@ -142,6 +142,29 @@ export function replayTurns(updates: Wire[], meta: ReplayMeta, now = Date.now())
 
 interface ReplayMeta { provider: string; model: string; codexBridgeName?: string; calls?: Map<string, AcpCallEntry>; codex?: CodexOutcomes }
 
+/** A merge preserves the previous fields; only changed values can alter their JSON byte counts.
+ * Avoid rescanning a large, unchanged diff for each status notification. Small calls use a
+ * single serialization. Incoming Wire values are immutable JSON; mergeTool never deletes keys. */
+function mergedBytes(wire: Wire, previous?: Wire, bytes = 0) {
+	if (previous && bytes >= 4096) {
+		let delta = 0;
+		for (const key of Object.keys(wire)) {
+			const next = wire[key], before = previous[key];
+			if (next === before && Object.hasOwn(previous, key)) continue;
+			// Every tool has a serialized toolCallId, so each other field also accounts for one comma.
+			const wasPresent = Object.hasOwn(previous, key) && before !== undefined;
+			if (wasPresent !== (next !== undefined)) {
+				const field = Buffer.byteLength(JSON.stringify(key)) + 2;
+				delta += wasPresent ? -field : field;
+			}
+			if (next !== undefined) delta += Buffer.byteLength(JSON.stringify(next));
+			if (wasPresent) delta -= Buffer.byteLength(JSON.stringify(before));
+		}
+		return bytes + delta;
+	}
+	return Buffer.byteLength(JSON.stringify(wire));
+}
+
 /** Fold the stream as it arrives instead of buffering one JSON envelope per token until session/load returns. */
 export function createReplay(meta: ReplayMeta) {
 	const turns: ReplayedTurn[] = [];
@@ -151,19 +174,29 @@ export function createReplay(meta: ReplayMeta) {
 	let userMessageId: string | undefined;
 	const calls = meta.calls ?? new Map<string, AcpCallEntry>();
 	const codex = meta.codex ?? new CodexOutcomes();
+	let pending: string[] = [];
+	let at = 0, blocks = 0, retainedBytes = 0;
+	const toolSizes = new Map<string, number>();
+	const charge = (id: string, wire: Wire, previous?: Wire) => {
+		const old = toolSizes.get(id) ?? 0;
+		const size = mergedBytes(wire, previous, old);
+		retainedBytes += size - old;
+		toolSizes.set(id, size);
+	};
 	const revise = (id: string, patch: Wire) => {
 		const entry = calls.get(id);
 		if (!entry) return;
-		entry.wire = mergeTool(meta.provider, entry.wire, patch);
+		const previous = entry.wire;
+		entry.wire = mergeTool(meta.provider, previous, patch);
 		if (meta.provider === "acp-codex") entry.wire = codex.withParent(entry.wire);
+		charge(id, entry.wire, previous);
+		// Pending calls are projected once at the end of the batch. Late handbacks must still
+		// repair an already-emitted call and its result together.
+		if (!entry.result) return;
 		const { call, details, content } = mapTool(id, entry.wire, meta.provider, meta.codexBridgeName);
 		Object.assign(entry.call, call);
-		if (entry.result) Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" || commandFailed(details) });
+		Object.assign(entry.result, { toolName: call.name, details, content, isError: entry.wire.status === "failed" || commandFailed(details) });
 	};
-	let pending: string[] = [];
-	let at = 0, blocks = 0, retainedBytes = 0;
-	// Charge the current merged payload, not the cumulative size of every progress snapshot.
-	const toolSizes = new Map<string, number>();
 	const closeReply = (stop: "stop" | "toolUse" | "aborted") => {
 		if (!reply || !turn) return;
 		reply.stopReason = stop === "aborted" ? stop : pending.length ? "toolUse" : stop;
@@ -172,8 +205,13 @@ export function createReplay(meta: ReplayMeta) {
 			const entry = calls.get(id)!;
 			const status = str(entry.wire.status);
 			const interrupted = stop === "aborted" && status !== "completed" && status !== "failed";
-			if (interrupted) entry.wire = { ...entry.wire, status: "failed" };
-			const { content, details } = mapTool(id, entry.wire, meta.provider, meta.codexBridgeName);
+			if (interrupted) {
+				const previous = entry.wire;
+				entry.wire = { ...previous, status: "failed" };
+				charge(id, entry.wire, previous);
+			}
+			const { call, content, details } = mapTool(id, entry.wire, meta.provider, meta.codexBridgeName);
+			Object.assign(entry.call, call);
 			turn.messages.push(entry.result = { role: "toolResult", toolCallId: id, toolName: entry.call.name, content, details, isError: interrupted || status === "failed" || commandFailed(details), timestamp: at++ });
 		}
 		reply = undefined; pending = [];
@@ -246,15 +284,13 @@ export function createReplay(meta: ReplayMeta) {
 					const m = answer()!;
 					const patch = meta.provider === "acp-codex" ? codex.withParent(u) : u;
 					const wire = mergeTool(meta.provider, {}, patch);
-					const { call } = mapTool(id, wire, meta.provider, meta.codexBridgeName);
+					// Reserve the block's position without pinning a superseded diff or preview.
+					const call: ToolCall = { type: "toolCall", id, name: "acp_tool", arguments: {} };
 					calls.set(id, { wire, call, message: m });
+					charge(id, wire);
 					m.content.push(call); pending.push(id);
 				}
-				const wire = calls.get(id)!.wire;
-				const size = Buffer.byteLength(JSON.stringify(wire));
-				retainedBytes += size - (toolSizes.get(id) ?? 0);
-				toolSizes.set(id, size);
-				if (meta.provider === "acp-codex") codex.observe(wire, revise);
+				if (meta.provider === "acp-codex") codex.observe(calls.get(id)!.wire, revise);
 				break;
 			}
 		}

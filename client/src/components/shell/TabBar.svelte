@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { chatIntent } from "../../lib/chat-intent";
 	import { sessionTitle } from "../../lib/session-title";
 	import { parentLabel, peerLabel } from "../../lib/peers";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -305,6 +306,9 @@
 				data-tip="{who ? `${who.title} · ` : ''}{titleOf(x)}{parent ? ` · ${parent.title}` : ''}{locked ? ` · ${t('입력창 잠김')}` : ''}{sched.count ? ` · ${t('예약 {n}개', { n: sched.count })}` : ''}{x.kind === 'session' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
 				use:dragSource={{ id: x.id, outside: x.kind === "session" ? () => popOutTab(app.serverId, targetOf(x)) : undefined, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
 				use:dropTarget={tabTarget(x)}
+				use:chatIntent={x.kind === "session" && !on && !rename.is(x.id) ? (phase) => {
+					if (!drag.id && app.serverId && app.link?.online) app.prefetchChat(app.serverId, x.id, phase);
+				} : undefined}
 				onclick={() => {
 					if (rename.is(x.id)) return;
 					workspaceViewer.deactivateFile();

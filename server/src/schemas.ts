@@ -88,7 +88,9 @@ export const Usage = Type.Object({
 	turns: Type.Integer(),
 });
 
+export const RecoveryHead = Type.Object({ id: Type.Integer(), count: Type.Integer() });
 export const SessionStatus = Type.Object({
+	queueRecovery: Type.Optional(RecoveryHead),
 	acp: Type.Optional(AcpState),
 	running: Type.Boolean(),
 	runId: Type.Optional(Type.String({ description: "Identity of the active run, also supplied by run_started" })),
@@ -456,12 +458,14 @@ export const QuestionRequest = Type.Object({
 	requestedAt: Type.Integer(),
 });
 export const QuestionList = Type.Object({ questions: Type.Array(QuestionRequest) });
-export const SessionDetail = Type.Object({
-	...sessionFields, status: SessionStatus, usage: Usage,
+const detailFields = {
+	status: SessionStatus, usage: Usage,
 	chat: Type.Optional(Type.Object({ questions: Type.Array(QuestionRequest), hasEntries: Type.Boolean(), hasCheckpoints: Type.Boolean() })),
 	context: Type.Optional(ContextUsage),
 	compaction: Type.Optional(Type.Object({ supported: Type.Boolean(), autoEnabled: Type.Boolean() })),
-});
+};
+export const SessionDetail = Type.Object({ ...sessionFields, ...detailFields });
+export const CreatedSession = Type.Object({ ...sessionFields, bootstrap: Type.Optional(Type.Object(detailFields)) });
 
 export const QuestionAnswerBody = Type.Object({
 	requestedAt: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -816,6 +820,12 @@ export const EVENTS: EventDef[] = [
 			answered: Type.Boolean(),
 			source: Type.Union([Type.Literal("user"), Type.Literal("abort")]),
 		}),
+	},
+	{
+		type: "queue_recovery",
+		persisted: true,
+		description: "Unsent input available for manual recovery. Reset clears the dead run's waiting list, not the composer's draft.",
+		data: Type.Object({ head: Nullable(RecoveryHead), reset: Type.Optional(Type.Boolean()) }),
 	},
 	{
 		type: "queue_changed",

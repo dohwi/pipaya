@@ -77,6 +77,32 @@ describe("foreground recovery", () => {
 		return { link, state, api, streams, cursors, ready, finish: (live: boolean) => complete(live), counts: () => ({ probes, closed, activityReads }) };
 	}
 
+	test("a create snapshot is single-use, scoped to the new id and invalidated by a stream change", () => {
+		const { link, state } = setup();
+		try {
+			const a = link.watchCreation()!, b = link.watchCreation()!;
+			state.receive({ id: 41, type: "session_created", sessionId: "a" });
+			state.receive({ id: 0, type: "acp_state", sessionId: "b" });
+			expect(a("a")).toBe(true);
+			expect(a("a")).toBe(false);
+			expect(b("b")).toBe(false);
+			const changed = link.watchCreation()!;
+			state.receive({ id: 42, type: "message_end", sessionId: "s" });
+			expect(changed("s")).toBe(false);
+			const removed = link.watchCreation()!;
+			state.receive({ id: 43, type: "session_deleted", sessionId: null, data: { id: "gone" } });
+			expect(() => removed("gone")).toThrow();
+			const overflow = link.watchCreation()!;
+			for (let i = 0; i < 130; i++) state.receive({ id: 0, type: "acp_state", sessionId: `c-${i}` });
+			expect(overflow("other")).toBe(false);
+			const switched = link.watchCreation()!;
+			state.unsubscribe = () => {};
+			expect(switched("other")).toBe(false);
+			expect(state.creating.size).toBe(0);
+		} finally { link.stop(); }
+		expect(link.watchCreation()).toBeUndefined();
+	});
+
 	for (const [name, latestId, prunedThrough] of [
 		["fully expired", 42, 42], ["partly expired", 44, 42], ["rewound database", 10, 0], ["legacy after a day", 44, undefined],
 	] as const) test(`${name}: recover from the requested cursor despite a racing replay`, async () => {

@@ -23,28 +23,52 @@ async function* frames(stdout: ReadableStream<Uint8Array>) {
 	}
 }
 
-/** The CLI owns the OAuth exchange and any unsaved credential until its connection closes. */
-export async function copilotLogin(stdin: Bun.FileSink, stdout: ReadableStream<Uint8Array>, ui: {
-	running(): boolean;
-	challenge(url: string, code: string): void;
-	consent(): Promise<boolean>;
-}) {
+function connection(stdin: Bun.FileSink, stdout: ReadableStream<Uint8Array>, running: () => boolean) {
 	const replies = frames(stdout);
 	let sequence = 0;
 	const call = async (method: string, params: object = {}) => {
-		if (!ui.running()) throw new Error("closed");
+		if (!running()) throw new Error("closed");
 		const id = ++sequence;
 		const body = JSON.stringify({ jsonrpc: "2.0", id, method, params });
 		stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
 		await stdin.flush();
 		for (;;) {
 			const { done, value } = await replies.next();
-			if (done || !ui.running() || value.jsonrpc !== "2.0") throw new Error("closed");
+			if (done || !running() || value.jsonrpc !== "2.0") throw new Error("closed");
 			if (value.id === undefined && typeof value.method === "string") continue;
 			if (value.id !== id || value.error || !("result" in value)) throw new Error("RPC failed");
 			return value.result;
 		}
 	};
+	return { call, replies };
+}
+
+/** A list is not ordered by active account. Never guess between saved users or use an opaque account id. */
+export function copilotHandle(accounts: unknown): string | undefined {
+	if (!Array.isArray(accounts) || accounts.length !== 1) return;
+	const account = accounts[0];
+	if (account?.kind !== "gitHub" || account.host !== "https://github.com" || account.health !== "available" || account.supportsInference !== true) return;
+	const login = account.login;
+	if (typeof login === "string" && /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(login) && !login.includes("--")) return `@${login}`;
+}
+
+/** Read-only: no authentication flow, chat, tools, or token access. */
+export async function copilotAccountHint(stdin: Bun.FileSink, stdout: ReadableStream<Uint8Array>, running: () => boolean) {
+	const { call, replies } = connection(stdin, stdout, running);
+	try {
+		const init = await call("connect", { supportedTaskKinds: [] });
+		if (init.protocolVersion === 4) return copilotHandle(await call("account.list"));
+	} finally { await replies.return(undefined); }
+}
+
+/** The CLI owns the OAuth exchange and any unsaved credential until its connection closes. */
+export async function copilotLogin(stdin: Bun.FileSink, stdout: ReadableStream<Uint8Array>, ui: {
+	running(): boolean;
+	challenge(url: string, code: string): void;
+	consent(): Promise<boolean>;
+	displayHint(handle: string): void;
+}) {
+	const { call, replies } = connection(stdin, stdout, ui.running);
 	const { protocolVersion } = await call("connect", { supportedTaskKinds: [] });
 	if (protocolVersion !== 4) return "Incompatible Copilot CLI; update Copilot CLI and Pipaya";
 	const accounts = await call("account.list");
@@ -81,5 +105,8 @@ export async function copilotLogin(stdin: Bun.FileSink, stdout: ReadableStream<U
 		}
 	}
 	await replies.return(undefined);
+	// A first login may already include the SDK's full account record. Never infer a default from multiple accounts.
+	const handle = !accounts.length && copilotHandle([step.account]);
+	if (handle) ui.displayHint(handle);
 	return undefined;
 }

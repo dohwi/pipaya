@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createReplay, mapTool, newTurns, promptText, replayTurns } from "../src/acp/transcript.ts";
+import { createReplay, mapTool, newTurns, promptText, replayTurns, type AcpCallEntry } from "../src/acp/transcript.ts";
 
 /**
  * What an agent CLI replays of a conversation on `session/load` becomes pi messages, so turns made in the CLI's own
@@ -280,4 +280,119 @@ test("replay charges retained content, not overwritten progress, and matches chu
 	for (let i = 0; i < 100; i++) replay.push(patch);
 	expect(replay.retainedBytes).toBeLessThan(11000);
 	expect(newTurns(replay.finish(), ["first question"])).toHaveLength(0);
+});
+
+describe("tool merge during replay", () => {
+	const calls = () => new Map<string, AcpCallEntry>();
+	const block = (text: string) => [{ type: "content", content: { type: "text", text } }];
+	const size = (wire: unknown) => Buffer.byteLength(JSON.stringify(wire));
+	// Replay charges the prose it kept plus each tool's current merged payload, never every snapshot it replaced.
+	const charged = (replay: ReturnType<typeof createReplay>, map: Map<string, AcpCallEntry>, prose: string, ids: string[]) =>
+		expect(replay.retainedBytes).toBe(Buffer.byteLength(prose) + ids.reduce((sum, id) => sum + size(map.get(id)!.wire), 0));
+
+	test("adding or omitting fields preserves the exact charge across the large-call threshold", () => {
+		const map = calls();
+		const replay = createReplay({ ...meta, calls: map });
+		replay.push(user("a"));
+		for (const patch of [
+			{ rawInput: { value: "a".repeat(5000) } },
+			{ ["\"\n번"]: { nested: ["\ud800", false, null] }, more: null },
+			{ ["\"\n번"]: undefined, more: "now present", constructor: "test" },
+			{ rawInput: { value: "b" } },
+			{ status: "in_progress" },
+		]) {
+			replay.push({ sessionUpdate: "tool_call_update", toolCallId: "t", ...patch });
+			charged(replay, map, "a", ["t"]);
+		}
+		replay.push(user("[Request interrupted by user]"));
+		charged(replay, map, "a", ["t"]);
+	});
+
+	test("a large input preview survives status-only and sparse updates; a late report after agent text repairs the result", () => {
+		const map = calls();
+		const replay = createReplay({ ...meta, calls: map });
+		const preview = `escaped "quotes" \\ back\\slash\n\ttab 😀 한글 ${"p".repeat(6000)}`;
+		replay.push(user("deploy it 🤖"));
+		replay.push({ sessionUpdate: "tool_call", toolCallId: "t", kind: "execute", title: "Run", rawInput: { command: "deploy" }, status: "pending", content: block(preview) });
+		charged(replay, map, "deploy it 🤖", ["t"]);
+		for (let i = 0; i < 20; i++) {
+			replay.push({ sessionUpdate: "tool_call_update", toolCallId: "t", status: i % 2 ? "in_progress" : "pending" });
+			charged(replay, map, "deploy it 🤖", ["t"]);
+			expect(map.get("t")!.wire.content).toEqual(block(preview));
+		}
+		for (let i = 0; i < 20; i++) {
+			// each streamed report replaces the last one; the CLI's own input preview still wins the display
+			replay.push({ sessionUpdate: "tool_call_update", toolCallId: "t", rawOutput: `progress ${i} 😀 \\ "q"\n` });
+			charged(replay, map, "deploy it 🤖", ["t"]);
+			expect(map.get("t")!.wire.content).toEqual(block(preview));
+		}
+		// a missing and an explicitly null report leave the shown blocks and the arguments alone
+		replay.push({ sessionUpdate: "tool_call_update", toolCallId: "t", rawOutput: null });
+		replay.push({ sessionUpdate: "tool_call_update", toolCallId: "t" });
+		charged(replay, map, "deploy it 🤖", ["t"]);
+		expect(map.get("t")!.wire.rawOutput).toBeNull();
+		expect(map.get("t")!.wire.rawInput).toEqual({ command: "deploy" });
+		expect(map.get("t")!.wire.content).toEqual(block(preview));
+		replay.push(agent("처리 중 ")); replay.push(agent("완료"));
+		charged(replay, map, "deploy it 🤖처리 중 완료", ["t"]);
+		// the report arrives after the prose: the result card written earlier is repaired, not duplicated
+		replay.push({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed", content: block("deployed 2 files ✅") });
+		charged(replay, map, "deploy it 🤖처리 중 완료", ["t"]);
+		const [turn] = replay.finish();
+		expect(turn!.messages[1]).toMatchObject({ content: [{ type: "toolCall", id: "t", name: "bash", arguments: { command: "deploy" } }] });
+		expect(turn!.messages[2]).toMatchObject({ role: "toolResult", toolCallId: "t", toolName: "bash", isError: false, content: [{ type: "text", text: "deployed 2 files ✅" }], details: { acp: { status: "completed" } } });
+		expect(turn!.messages[3]).toMatchObject({ role: "assistant", content: [{ type: "text", text: "처리 중 완료" }] });
+		expect(turn!.messages).toHaveLength(4);
+	});
+
+	test("agy: the streamed preview and every progress report are replaced, not retained; a late exit report repairs the result", () => {
+		const map = calls();
+		const replay = createReplay({ ...meta, provider: "acp-agy", calls: map });
+		replay.push(user("run 한글"));
+		replay.push({ sessionUpdate: "tool_call", toolCallId: "g", kind: "execute", name: "run_command", title: "Run", rawInput: { command: "build" }, content: block("preview ✨ \\ \"q\"") });
+		charged(replay, map, "run 한글", ["g"]);
+		for (let i = 0; i < 40; i++) {
+			replay.push({ sessionUpdate: "tool_call_update", toolCallId: "g", status: "in_progress", rawOutput: `build step ${i} 😀 \\ "q"\n` });
+			// a raw report drops the input preview, so only the newest report sits on the card and in the charge
+			expect(map.get("g")!.wire.content).toBeUndefined();
+			charged(replay, map, "run 한글", ["g"]);
+		}
+		replay.push(agent("다 됐어요"));
+		replay.push({ sessionUpdate: "tool_call_update", toolCallId: "g", status: "completed", rawOutput: "Command exited with code 0.\n", content: null });
+		charged(replay, map, "run 한글다 됐어요", ["g"]);
+		const [turn] = replay.finish();
+		expect(turn!.messages[1]).toMatchObject({ content: [{ type: "toolCall", id: "g", name: "bash", arguments: { command: "build" } }] });
+		expect(turn!.messages[2]).toMatchObject({ role: "toolResult", toolCallId: "g", toolName: "bash", isError: false,
+			content: [{ type: "text", text: "Command exited with code 0.\n" }], details: { acp: { status: "completed", exitCode: 0 } } });
+	});
+
+	test("Codex: sparse updates keep the spawn input, and a wait outcome repairs the spawn result with parented activity", () => {
+		const map = calls();
+		const replay = createReplay({ ...meta, provider: "acp-codex", calls: map });
+		const thread = { senderThreadId: "root", receiverThreadIds: ["child"], model: "mini" };
+		replay.push(user("spawn 🌱"));
+		replay.push({ sessionUpdate: "tool_call", toolCallId: "s", title: "spawnAgent", rawInput: { ...thread, prompt: "look 👀" }, status: "pending" });
+		replay.push({ sessionUpdate: "tool_call", toolCallId: "w", title: "wait", rawInput: { ...thread, agentsStates: {} }, status: "pending" });
+		replay.push({ sessionUpdate: "tool_call", toolCallId: "r", kind: "read", rawInput: { agentThreadId: "child", path: "a" }, status: "pending" });
+		charged(replay, map, "spawn 🌱", ["s", "w", "r"]);
+		for (let i = 0; i < 30; i++) {
+			replay.push({ sessionUpdate: "tool_call_update", toolCallId: i % 2 ? "s" : "w", status: "in_progress" });
+			charged(replay, map, "spawn 🌱", ["s", "w", "r"]);
+		}
+		expect(map.get("s")!.wire).toMatchObject({ title: "spawnAgent", rawInput: { ...thread, prompt: "look 👀" } });
+		replay.push(agent("기다리는 중"));
+		// the wait's outcome revises the spawn card by receiver thread, after its result was already written
+		replay.push({ sessionUpdate: "tool_call_update", toolCallId: "w", status: "completed",
+			rawInput: { ...thread, agentsStates: { child: { status: "completed", message: "report ✅" } } } });
+		expect(map.get("s")!.wire).toMatchObject({ status: "completed", rawOutput: "report ✅" });
+		charged(replay, map, "spawn 🌱기다리는 중", ["s", "w", "r"]);
+		const [turn] = replay.finish();
+		expect(turn!.messages[1]).toMatchObject({ content: [
+			{ type: "toolCall", id: "s", name: "subagent", arguments: { task: "look 👀", model: "mini" } },
+			{ type: "toolCall", id: "w", name: "acp_tool" },
+			{ type: "toolCall", id: "r", name: "read", arguments: { path: "a", acpParentId: "s" } },
+		] });
+		expect(turn!.messages[2]).toMatchObject({ role: "toolResult", toolCallId: "s", toolName: "subagent", isError: false, content: [{ type: "text", text: "report ✅" }] });
+		expect(turn!.messages[5]).toMatchObject({ role: "assistant", content: [{ type: "text", text: "기다리는 중" }] });
+	});
 });

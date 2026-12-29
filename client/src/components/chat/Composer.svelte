@@ -42,6 +42,7 @@
 	import AcpPlan from "./AcpPlan.svelte";
 	import { canScheduleSession, isAcpChat, isAcpProvider } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
+	import QueueRecovery from "./QueueRecovery.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
 	import { sendLocked, toggleSendLock } from "../../lib/composer/send-lock.svelte";
 	import SendControls from "./SendControls.svelte";
@@ -259,16 +260,17 @@
 		saveTimer = setTimeout(() => saveNow(), SAVE_DELAY_MS);
 		return () => clearTimeout(saveTimer);
 	});
+	async function flushDraft() {
+		const busy = () => attachLoading || paneSending || capturePhase || voiceActive || ime.composing;
+		if (busy() || !saveNow()) return false;
+		const scope = draftScope, snapshot = lastSaved, sig = attachSaved, files = fileWrite;
+		const unchanged = () => scope === draftScope && fileWrite === files && signature() === snapshot &&
+			attachmentsSignature(attached.images, attached.files) === sig && !busy();
+		return verifyDraftWrite({ key: storageKey, revision, text, reply, signature: sig, files }, unchanged);
+	}
 	$effect(() => {
 		const hidden = () => { if (document.visibilityState === "hidden") saveNow(); };
-		const unregister = registerDraftWriter(() => storageKey, async () => {
-			const busy = () => attachLoading || paneSending || capturePhase || voiceActive || ime.composing;
-			if (busy() || !saveNow()) return false;
-			const scope = draftScope, snapshot = lastSaved, sig = attachSaved, files = fileWrite;
-			const unchanged = () => scope === draftScope && fileWrite === files && signature() === snapshot &&
-				attachmentsSignature(attached.images, attached.files) === sig && !busy();
-			return verifyDraftWrite({ key: storageKey, revision, text, reply, signature: sig, files }, unchanged);
-		});
+		const unregister = registerDraftWriter(() => storageKey, flushDraft);
 		const leaving = () => void saveNow();
 		window.addEventListener("pagehide", leaving);
 		document.addEventListener("visibilitychange", hidden);
@@ -923,20 +925,23 @@
 		if (parsed) return void runSlash(parsed.cmd, parsed.arg), null;
 		const cliCommand = !!acp && isCliCommandMessage(acp.commands, raw);
 		// Freeze the visible attachment choices before an asynchronous extension can change the destination.
+		const attachmentIds = attachmentsSignature(attached.images, attached.files);
+		const replyAtSend = reply ? { ...reply } : null;
 		const fileIds = attached.files.map(file => file.id);
 		const plans = media;
 		const mediaTarget = model?.mediaTarget;
 		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
 		if (locked || scope !== draftScope || pane.id !== draftKey) return null;
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
-		if (fileIds.length !== attached.files.length || fileIds.some((id, i) => id !== attached.files[i]?.id) ||
+		if (attachmentIds !== attachmentsSignature(attached.images, attached.files) ||
+			replyAtSend?.text !== reply?.text || replyAtSend?.who !== reply?.who ||
 			(plans.some(Boolean) && (mediaTarget !== model?.mediaTarget || JSON.stringify(plans) !== JSON.stringify(media)))) {
 			app.toast(t("미디어 전달 조건이 바뀌었습니다. 첨부 표시를 확인하고 다시 보내세요."), "info", pane.id);
 			return null;
 		}
-		const replyCopy = reply && !cliCommand ? { ...reply } : null;
+		const replyCopy = cliCommand ? null : replyAtSend;
 		return {
-			server: pane.server, key: pane.id, storage: storageKey, revision: sentRevision, scope, attachmentIds: attachmentsSignature(attached.images, attached.files),
+			server: pane.server, key: pane.id, storage: storageKey, revision: sentRevision, scope, attachmentIds,
 			// What the input held when this message left: what is typed while it is in flight is kept, the rest is dropped.
 			domAtSend: dom,
 			// Do not turn indented plain text into a CLI command through ordinary send trimming.
@@ -944,7 +949,7 @@
 			body: (replyCopy ? makeQuote(replyCopy.text, replyCopy.who) : "") + filtered.text,
 			reply: replyCopy,
 			// A CLI command goes out without the quote, which is still what the input held.
-			replyAtSend: reply ? { ...reply } : null,
+			replyAtSend,
 			replyBody: replyCopy ? filtered.text : undefined,
 			images: attached.images.map((a) => ({ type: "image" as const, data: a.data, mimeType: a.mimeType })),
 			fileIds,
@@ -1435,6 +1440,27 @@
 	const composerDisabled = $derived(app.net !== "online");
 	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
 	const composerReadonly = $derived(locked || Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
+	// A recovered submission is never merged into an unrelated draft or sent automatically.
+	const recoveryBlocked = $derived(composerReadonly || attachLoading || paneSending || !!text || !!reply || attached.any || !!scheduling);
+	async function recoverQueueDraft(item: Outgoing) {
+		if (recoveryBlocked || !draftScope || pane.id !== draftKey || ime.composing || editor?.currentText() || freshDraft(storageKey)) return false;
+		text = placeholderless(item);
+		caret = text.length;
+		attached.load(
+			item.images.map((b) => ({ id: uid(), name: "image", preview: `data:${b.mimeType};base64,${b.data}`, data: b.data, mimeType: b.mimeType })),
+			item.files.map((f) => uploadFileToDraft(f)),
+		);
+		const scope = draftScope, restored = signature(), files = attachmentsSignature(attached.images, attached.files);
+		if (await flushDraft()) return true;
+		// Keep the copy on the server. Retract only our own unchanged insertion, never a new edit.
+		if (scope === draftScope && signature() === restored && attachmentsSignature(attached.images, attached.files) === files) {
+			text = "";
+			caret = 0;
+			attached.clear();
+			if (revision && freshDraft(storageKey)?.revision === revision) saveNow();
+		}
+		return false;
+	}
 
 	let capture: AudioCapture | undefined;
 	const captureFormat = typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
@@ -1746,6 +1772,9 @@
 	<ExtensionMount slot="composer.top" props={{ paneId: pane.id }} />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
+	{#if chat?.queueRecovery && app.api && !pane.readonly}
+		{#key chat}<QueueRecovery {chat} api={app.api} head={chat.queueRecovery} blocked={recoveryBlocked} onrestore={recoverQueueDraft} />{/key}
+	{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
 	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
 		{#if dragging === "box"}<DropZone />{/if}
@@ -2147,7 +2176,15 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		padding: 4px 8px 8px calc(var(--composer-line) - 9px); /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
+		padding: 4px 8px 8px;
+	}
+	.tools > :global(.iconbtn:first-child) {
+		/* Keep the entire 38px target inside the box; offset only the clip ink. */
+		margin-inline-start: -8px;
+		outline-offset: -2px;
+	}
+	.tools > :global(.iconbtn:first-child svg) {
+		transform: translateX(-3px);
 	}
 	.capture-status {
 		min-width: 0;
@@ -2169,6 +2206,12 @@
 	}
 	/* narrow pane (split group, small window): tighter paddings and smaller type instead of wrapping or overlapping */
 	@container (max-width: 480px) {
+		.tools > :global(.iconbtn:first-child) {
+			margin-inline-start: -4px;
+		}
+		.tools > :global(.iconbtn:first-child svg) {
+			transform: translateX(-7px);
+		}
 		.input-surface {
 			--stop-inset: 4px;
 		}
@@ -2177,7 +2220,7 @@
 		}
 		.bar {
 			gap: 4px;
-			padding: 4px 4px 4px calc(var(--composer-line) - 9px); /* the same rule: the glyph stays on the text line */
+			padding: 4px;
 			min-width: 0;
 		}
 	}

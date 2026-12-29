@@ -50,6 +50,33 @@ test("maps calls, results and subsequent assistant turn", async () => {
 	expect(events.filter(e => e.type.startsWith("tool_")).map(e => e.type)).toEqual(["tool_execution_start", "tool_execution_update", "tool_execution_end"]);
 	expect(events.filter(e => e.type === "turn_end")[0]?.toolResults).toEqual(agent.state.messages.filter(m => m.role === "toolResult")); expect(agent.state.pendingToolCalls.size).toBe(0);
 });
+test("sparse progress omits start arguments but sends every real edit refinement", async () => {
+	const { agent, events } = setup({ kind: "claude" });
+	await agent.prompt("map tool updates");
+	const patch = events.filter(e => e.type === "tool_execution_update" && e.toolCallId === "patch");
+	expect(patch).toMatchObject([
+		{ toolName: "edit", args: { path: "second", newText: "after", edits: [{ oldText: "x", newText: "y" }] } },
+		{ toolName: "edit", args: undefined, partialResult: { details: { acp: { status: "completed" } } } },
+	]);
+});
+
+test("diff updates keep the final status, invalidate a replaced preview and send revised nested hunks", () => {
+	const { agent, events } = setup({ kind: "codex" });
+	agent["controller"] = new AbortController();
+	const diff = (text: string) => ["a", "b"].map(path => ({ type: "diff", path, newText: text }));
+	const original = { sessionUpdate: "tool_call", toolCallId: "x", kind: "edit", content: diff("before") };
+	agent["addCall"](original);
+	const update = (patch: object) => agent["toolUpdate"]({ sessionUpdate: "tool_call_update", toolCallId: "x", ...patch });
+	update({ status: "in_progress", rawOutput: "hidden" });
+	update({ content: diff("after"), locations: [{ path: "b" }] });
+	update({ status: "completed" });
+	const changes = events.filter(e => e.type === "tool_execution_update");
+	expect(changes.map(e => e.args?.edits?.[1].newText)).toEqual([undefined, undefined, "after", undefined]);
+	expect(changes.map(e => e.partialResult.details.acp.status)).toEqual(["pending", "in_progress", "in_progress", "completed"]);
+	expect(changes.at(-1)?.partialResult.content).toEqual([{ type: "text", text: "diff a\nafter\ndiff b\nafter" }]);
+	expect(agent.state.messages.at(-1)).toMatchObject({ role: "toolResult", isError: false, details: { acp: { locations: [{ path: "b" }] } } });
+});
+
 test("a completed Antigravity command with a nonzero exit emits and stores an error", async () => {
 	const { agent, events } = setup(); await agent.prompt("shell failure");
 	expect(events.find(e => e.type === "tool_execution_end")).toMatchObject({ isError: true });

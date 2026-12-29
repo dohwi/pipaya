@@ -439,14 +439,14 @@
 	</div>
 {/snippet}
 
-{#snippet serverPicker()}
-	<div class="srvbar">
+{#snippet serverPicker(inPane = false)}
+	<div class="srvbar" class:aligned={!inPane && chips.length > 1}>
 		{#if !chips.length}
 			<Button variant="ghost" size="sm" onclick={() => (app.serverForm = "new")}><Icon name="plus" /> {t("서버 추가")}</Button>
 		{:else}
 			{#if chips.length > 1}
 				<div class="target" class:external={server && !server.local}>
-					<Select size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
+					<Select size="sm" centered={!inPane} centerMenu={!inPane} label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
 						indicator={attention ? { tone: app.issueCount(attention.id) ? "danger" : "ok", label: `${app.serverLabel(attention)} · ${serverHint(attention.id)}` } : undefined}
 						leadingIcon={scopeIcon} options={serverOptions} />
 				</div>
@@ -483,7 +483,7 @@
 		<div class="body editor-scroll">
 			{#if words.length}
 				<div class="pane" role="region" aria-label={t("검색 결과")} in:fadeIn>
-					{#if chips.length > 1}{@render serverPicker()}{/if}
+					{#if chips.length > 1}{@render serverPicker(true)}{/if}
 					<SearchHits {hits} {resultsId} {hitId} activeKey={active?.key} onpick={pick} />
 				</div>
 			{:else}
@@ -634,6 +634,8 @@
 		min-width: 0;
 	}
 	.pane > .srvbar { width: min(100%, 240px); }
+	/* Start at the section icons; put the add glyph on the phone rows’ chevron axis. */
+	.srvbar.aligned { padding-inline: 12px 4px; }
 	.target.external { --sel-icon: var(--info); }
 	.subopt { position: relative; --pin-ring: var(--bg); }
 	.target, .srvname { flex: 1; min-width: 0; }

@@ -897,7 +897,8 @@ export class AcpProfiles {
 				if (!codex) return { error: "error", message: "the Codex CLI is not installed yet" };
 				return { agent: p.agent, cwd: dir, cmd: { command: codex, args: ["app-server"], env: agentEnv(AGENT_SPECS.codex, dir) } };
 			}
-			case "pi": case "opencode": case "copilot": return { agent: p.agent, cwd: dir, cmd: launch };
+			case "copilot": return { agent: p.agent, cwd: dir, cmd: p.autoLabel && existsSync(join(dir, LOGIN_MARK)) ? this.loginCommandOf(p) : launch };
+			case "pi": case "opencode": return { agent: p.agent, cwd: dir, cmd: launch };
 			case "agy": return { agent: p.agent, cwd: dir, cmd: { ...launch, args: ["usage", "--json"] } };
 		}
 	}

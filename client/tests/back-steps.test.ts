@@ -8,9 +8,15 @@ import type { BackTrailOptions } from "../src/lib/back-steps.svelte";
 // The real rune module, driven by a small rune rig. `backLayer` is a plain stack here (dialog.test.ts covers the real one).
 type Layer = { onclose: () => void; dismissible?: boolean };
 type Trail = { depth: number; back(): void; skip(): void };
+/** A `usable` over rune state: `add` closes a place the way a closed tab or a removed card changes its own store. */
+interface Gone {
+	usable(place: string): boolean;
+	add(place: string): void;
+}
 interface Rig {
 	trail<T>(first: T, o: Omit<BackTrailOptions<T>, "place" | "restore">): { place: T; trail: Trail; stop(): void };
 	steps(first: number, ready?: () => boolean): { n: number; stop(): void };
+	gone(): Gone;
 	flushSync(): void;
 }
 let h: Rig;
@@ -44,6 +50,13 @@ beforeAll(async () => {
 			let n = $state(first);
 			const stop = $effect.root(() => backSteps(() => n, () => n--, ready));
 			return { get n() { return n; }, set n(v) { n = v; flushSync(); }, stop };
+		}
+		export function gone() {
+			let closed = $state.raw([]);
+			return {
+				usable: (place) => !closed.includes(place),
+				add(place) { closed = [...closed, place]; flushSync(); },
+			};
 		}
 	`, "rig.svelte.js"));
 	h = await import(join(dir, "rig.mjs"));
@@ -143,6 +156,34 @@ describe("backTrail", () => {
 		gone.add("b");
 		press();
 		expect(s.place).toBe("a");
+		expect(layers.length).toBe(0);
+		s.stop();
+	});
+	test("closing the inactive file releases the last step without a wasted Back press", async () => {
+		const gone = h.gone();
+		const s = h.trail("a", { ...text, usable: gone.usable });
+		await start();
+		s.place = "b";
+		expect(layers.length).toBe(1);
+		gone.add("a");
+		expect(s.trail.depth).toBe(0);
+		expect(layers.length).toBe(0);
+		s.stop();
+	});
+	test("removing a page coalesces adjacent visits without losing earlier destinations", async () => {
+		const gone = h.gone();
+		const s = h.trail("chat", { ...text, usable: gone.usable });
+		await start();
+		s.place = "a";
+		s.place = "b";
+		s.place = "a";
+		s.place = "c";
+		gone.add("b");
+		expect(s.trail.depth).toBe(2);
+		press();
+		expect(s.place).toBe("a");
+		press();
+		expect(s.place).toBe("chat");
 		expect(layers.length).toBe(0);
 		s.stop();
 	});

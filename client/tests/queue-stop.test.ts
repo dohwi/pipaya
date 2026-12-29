@@ -11,6 +11,24 @@ const event = (type: string, data: unknown = {}): PipayaEvent => ({ id: ++seq, s
 const chat = () => new ChatState("s", {} as unknown as Api);
 const img = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
 
+test("restart replaces a dead waiting list with a manual recovery offer, never the current draft", () => {
+	const c = chat();
+	c.apply(event("message_queued", { mode: "follow_up", text: "after", deferred: true }));
+	c.mine.push({ text: "after", images: [img], files: [] });
+	const parked = event("queue_recovery", { head: { id: 9, count: 2 }, reset: true });
+	c.apply(parked);
+	c.apply(event("run_finished", { status: "error", cause: "restart" }));
+	expect(c.waiting).toEqual([]);
+	expect(c.mine).toEqual([]);
+	expect(c.restored).toEqual([]);
+	expect(c.queueRecovery).toEqual({ id: 9, count: 2 });
+	c.apply(event("message_queued", { mode: "steer", text: "new" }));
+	c.apply(event("queue_recovery", { head: null }));
+	c.apply(parked);
+	expect(c.queueRecovery).toBeUndefined();
+	expect(c.waiting).toEqual([{ mode: "steer", text: "new" }]);
+});
+
 test("a loop pause keeps the queue and attached images for resume", () => {
 	const c = chat();
 	c.apply(event("run_started", { mode: "prompt" }));

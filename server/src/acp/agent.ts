@@ -30,6 +30,14 @@ function bridgeKey(name: string, args: unknown): string {
 	return `${name}\n${JSON.stringify(sorted(args))}`;
 }
 
+/** Progress-only patches commonly retain the same large diff or tool input. Object keys are in JSON
+ * order; fall back to the original serialized comparison when any nested value was rebuilt. */
+function sameArguments(a: ToolCall["arguments"], b: ToolCall["arguments"]) {
+	const keys = Object.keys(a), other = Object.keys(b);
+	if (keys.length === other.length && keys.every((key, i) => key === other[i] && a[key] === b[key])) return true;
+	return JSON.stringify(a) === JSON.stringify(b);
+}
+
 type ImportCursor = { prompts: string[]; sameConversation: boolean };
 export type { AcpAgentKind } from "./profiles.ts";
 export type AcpMcpServer =
@@ -394,6 +402,7 @@ export class AcpAgent {
 	}
 	private finishCall(id: string, isError: boolean) {
 		const entry = this.calls.get(id)!;
+		this.editPreviews.delete(entry);
 		const { call, content, details } = mapTool(id, entry.wire, this.state.model.provider, this.codexBridgeName);
 		isError ||= commandFailed(details);
 		this.state.pendingToolCalls.delete(id); this.askedFirst.delete(id);
@@ -594,23 +603,42 @@ export class AcpAgent {
 			// Reparenting revises the call, not the child's already finished report.
 			const entry = this.calls.get(id);
 			if (!entry || id === patch.codexParentId || parentCall(entry.wire)) return;
+			this.editPreviews.delete(entry);
 			entry.wire.codexParentId = patch.codexParentId;
 			entry.call.arguments.acpParentId = patch.codexParentId;
 			this.opts.onToolCallChanged?.(entry.message, entry.call);
 		});
 	}
+	// Until completion a diff already supplies the visible report. A later status/rawOutput
+	// patch cannot change its arguments or preview. Reuse only for that exact shape;
+	// a new diff, metadata, parent or location always goes through the normal mapper.
+	private readonly editPreviews = new WeakMap<AcpCallEntry, ReturnType<typeof mapTool>>();
 	private toolUpdate(u: Wire, observe = true) {
 		this.flushCalls(); const entry = this.calls.get(u.toolCallId);
 		if (!entry) return;
-		entry.wire = mergeTool(this.state.model.provider, entry.wire, u);
+		const previous = entry.wire;
+		entry.wire = mergeTool(this.state.model.provider, previous, u);
 		if (this.kind === "codex") entry.wire = this.codex.withParent(entry.wire);
 		// A sparse replay may have older/empty output. Keep the stored blocks until the CLI
 		// actually sends new output (mergeTool may reject a native task's input preview).
 		if (entry.keepStoredReport && (explicitOutput(u) || u.content?.length && entry.wire.content === u.content)) entry.keepStoredReport = false;
-		const { call, content, details: acpDetails } = mapTool(u.toolCallId, entry.wire, this.state.model.provider, this.codexBridgeName, entry.keepStoredReport ? entry.result?.content : undefined);
+		const preview = this.editPreviews.get(entry);
+		const reuse = preview && !entry.result && entry.wire.content === previous.content &&
+			entry.wire.codexParentId === previous.codexParentId && Object.keys(u).every(k =>
+				k === "sessionUpdate" || k === "toolCallId" || k === "status" || k === "rawOutput");
+		const mapped = reuse ? preview : mapTool(u.toolCallId, entry.wire, this.state.model.provider, this.codexBridgeName, entry.keepStoredReport ? entry.result?.content : undefined);
+		if (!reuse) {
+			if (preview) this.editPreviews.delete(entry);
+			if (!entry.result && mapped.call.name === "edit" && entry.wire.kind === "edit" && entry.wire.content?.[0]?.type === "diff") {
+				this.editPreviews.set(entry, mapped);
+			}
+		}
+		const { call, content } = mapped;
+		const acpDetails = reuse ? { acp: { ...mapped.details.acp, status: typeof entry.wire.status === "string" ? entry.wire.status : "pending" } } : mapped.details;
 		// a card that got a pipaya tool's own details (a subagent's usage) keeps them: a later CLI update only renews `acp`
 		const details = entry.pipayaDetails ? { ...entry.pipayaDetails, ...acpDetails } : acpDetails;
-		if (call.name !== entry.call.name || JSON.stringify(call.arguments) !== JSON.stringify(entry.call.arguments)) {
+		const revised = !reuse && (call.name !== entry.call.name || !sameArguments(call.arguments, entry.call.arguments));
+		if (revised) {
 			Object.assign(entry.call, call);
 			this.opts.onToolCallChanged?.(entry.message, call);
 		}
@@ -622,7 +650,9 @@ export class AcpAgent {
 			}
 		} else {
 			const model = this.bridgeModel(call);
-			this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: call.arguments,
+			// The durable start already carried the arguments. Progress must not resend a multi-MiB
+			// patch on every tick. Refinements still carry the new name and complete arguments.
+			this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: revised ? call.arguments : undefined,
 				partialResult: { content, details: model ? { ...details, model } : details } });
 			if (finalStatus(entry.wire.status)) this.finishCall(u.toolCallId, entry.wire.status === "failed");
 		}
@@ -808,7 +838,7 @@ export class AcpAgent {
 		const notify = (m: string, p: Wire) => this.onUpdate(m, p);
 		const request = (m: string, p: Wire) => this.incoming(m, p);
 		const start = () => new AcpRpc(this.opts.launch, this.opts.cwd, notify, request, this.opts.bridgeBearer, this.opts.setupTimeoutMs);
-		const standby = !this.id && !this.rpc ? this.opts.takeStandby?.() : undefined;
+		const standby = !this.rpc ? this.opts.takeStandby?.() : undefined;
 		const initializing = performance.now();
 		let rpc: AcpRpc;
 		try {

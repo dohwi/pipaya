@@ -3,7 +3,7 @@ import type { AcpLoginState } from "./types";
 
 interface LoginApi {
 	startAcpLogin(profileId: string): Promise<AcpLoginState>;
-	consentAcpLogin(id: string): Promise<AcpLoginState>;
+	consentAcpLogin(id: string, action?: "consent" | "allow-fallback"): Promise<AcpLoginState>;
 	acpLogin(id: string, signal: AbortSignal): Promise<AcpLoginState>;
 	answerAcpLogin(id: string, code: string): Promise<AcpLoginState>;
 	cancelAcpLogin(id: string): Promise<AcpLoginState>;
@@ -90,6 +90,13 @@ export class AcpLoginWatches {
 		if (prior?.pending || prior?.state?.status === "running" || (prior?.id && !prior.state)) return;
 		const w = this.watch(profile);
 		await this.act(profile, w, () => this.api.startAcpLogin(profile));
+	}
+
+	/** Only the explicit Open GitHub action, never a restored watch or a polling response. */
+	async allowFallback(profile: string, id: string) {
+		const w = this.watches.get(profile);
+		if (!w || w.hidden || id !== w.id || w.state?.status !== "running" || !w.state.canAllowFallback || !w.state.userCode || !w.state.url) return;
+		await this.act(profile, w, () => this.api.consentAcpLogin(id, "allow-fallback"));
 	}
 
 	async consent(profile: string, id: string) {

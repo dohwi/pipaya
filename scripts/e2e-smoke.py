@@ -674,6 +674,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     settings = page.get_by_role("dialog", name="설정")
                     settings.get_by_role("tab", name="대화 관리", exact=True).click()
                     expect(settings.get_by_role("switch", name="오래된 대화 자동 삭제")).to_be_visible()
+                    prompt = settings.get_by_role("textbox", name="기본 시스템 프롬프트", exact=True)
+                    original_prompt = prompt.input_value()
+                    prompt.fill("pending prompt edit")
+                    settings.get_by_role("tab", name="프롬프트 템플릿", exact=True).click()
+                    settings.get_by_role("tab", name="기본 설정", exact=True).click()
+                    expect(prompt).to_have_value("pending prompt edit")
+                    prompt.fill(original_prompt)
                     settings.get_by_role("tab", name="백업", exact=True).click()
                     expect(settings.get_by_role("tab", name="항목별 백업")).to_be_visible()
                     settings.get_by_role("tab", name="기기 설정 이전").click()
@@ -720,6 +727,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     expect(api_tab).to_have_attribute("aria-selected", "true")
                     # The API tab keeps only the connections; the default model is on its own tab.
                     expect(settings.get_by_role("button", name="API 연결 추가", exact=True)).to_be_visible()
+                    settings.get_by_role("button", name="API 연결 추가", exact=True).click()
+                    connect = page.locator(".cm")
+                    connect.get_by_role("tab", name="API", exact=True).click()
+                    connect.locator("button.custom").click()
+                    name_field = connect.locator('input[aria-label="이름"]')
+                    name_field.fill("unsaved connection")
+                    connect.get_by_role("button", name="닫기", exact=True).click()
+                    confirm = page.get_by_role("alertdialog")
+                    confirm.get_by_role("button", name="계속 편집", exact=True).click()
+                    expect(name_field).to_have_value("unsaved connection")
+                    connect.get_by_role("button", name="닫기", exact=True).click()
+                    confirm.get_by_role("button", name="저장하지 않고 닫기", exact=True).click()
+                    expect(connect).to_have_count(0)
                     card = settings.locator('[data-provider="echo"]')
                     card.get_by_role("button", name="이 연결의 기본 모델", exact=True).click()
                     endpoint = page.get_by_role("dialog", name="이 연결의 기본 모델")
@@ -759,8 +779,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                         expect(info_tab).to_have_attribute("aria-selected", "true")
                         models_tab.click()
                         expect(editor.locator(".mname")).to_have_text("Replacement")
+                        # Saving from the unsaved-changes dialog must commit even on the model detail page.
+                        editor.locator(".mopen").click()
+                        editor.get_by_placeholder("ID와 같으면 비워 두세요").fill("Edited replacement")
+                        editor.get_by_role("button", name="닫기", exact=True).click()
                         with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(provider_path) and r.status == 200):
-                            save.click()
+                            confirm.get_by_role("button", name="저장", exact=True).click()
                         expect(editor).to_have_count(0)
                     finally:
                         api.call("PUT", provider_path, seer)
@@ -1526,7 +1550,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             note.write_text("a note")
             switch_default("seer", "seer-model")
             page.get_by_role("button", name="새 대화 또는 터미널").click()
-            # A fresh session must not paint its composer at the bottom while waiting for history.
+            # Exercise fallback to a server that does not include the optional empty snapshot.
+            # Even there the composer must not paint at the bottom while waiting for history.
+            def legacy_create(route):
+                response = route.fetch()
+                body = response.json()
+                body.pop("bootstrap", None)
+                route.fulfill(response=response, json=body)
+            page.route("**/sessions?view=chat", legacy_create, times=1)
             pending = []
             pattern = "**/sessions/*/messages?*"
             box = page.locator('[data-part="composer.box"]')
@@ -1548,6 +1579,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 for route in pending:
                     route.continue_()
                 page.unroute(pattern, hold_history)
+                page.unroute("**/sessions?view=chat", legacy_create)
             assert pending, "new transcript was not held"
             page.wait_for_timeout(250)
             check_centered_input()

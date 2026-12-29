@@ -397,7 +397,7 @@ describe("Api.launch manual retry", () => {
 			expect(await rid(() => api.forkSession("s", 0), false)).toBe(fork);
 			expect(await rid(() => api.forkSession("s", 0), false)).not.toBe(fork); // a second fork is a new creation
 			status(502);
-			const created = await rid(() => api.createSession({ cwd: "x" }, true), true);
+			const created = await rid(() => api.createSession({ cwd: "x" }, true, true), true); // losing snapshot support must not change the retry key
 			expect(await rid(() => api.createSession({ cwd: "x" }, true), true)).toBe(created);
 			status(400);
 			expect(await rid(() => api.createSession({ cwd: "x" }, true), true)).toBe(created); // this rejection ends the uncertain attempt

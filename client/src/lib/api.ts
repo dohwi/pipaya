@@ -33,6 +33,8 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ProviderInfo,
 	SendMode,
 	UploadFile,
+	ImageBlock,
+	RecoveryHead,
 	Session,
 	SessionDetail,
 	SessionContext,
@@ -99,7 +101,7 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
 		(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && m === "GET")) ||
-		/^\/sessions\/[^/]+\/(?:clear|copy-settings|queue\/change)$/.test(path) ||
+		/^\/sessions\/[^/]+\/(?:clear|copy-settings|queue\/change|queue\/drafts\/[^/]+)$/.test(path) ||
 		/^\/sessions\/[^/]+\/acp\/(?:mode|approval)$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
@@ -417,6 +419,8 @@ function fileLocation(res: Response) {
 }
 
 export interface Continuation { id: string; revision: number; reason: "limit" | "transient" }
+
+type CreatedSession = Session & { bootstrap?: Omit<SessionDetail, keyof Session> };
 
 export class Api {
 	constructor(
@@ -975,13 +979,14 @@ export class Api {
 	/** Reuse an id only on a manual retry of an uncertain POST, never on a second successful creation.
 	 * Local to this connection: reconnecting to a different server cannot reuse a request. */
 	private uncertain = new Map<string, { requestId: string; until: number }>();
-	private async launch(path: string, input: object): Promise<Session> {
+	private async launch(path: string, input: object, chat = false): Promise<CreatedSession> {
 		const key = JSON.stringify([path, input]);
 		const now = Date.now();
 		for (const [k, v] of this.uncertain) if (v.until <= now) this.uncertain.delete(k);
 		const attempt = this.uncertain.get(key) ?? { requestId: uid(), until: now + 5 * 60_000 };
 		try {
-			const result = await this.req<Session>("POST", path, { ...input, requestId: attempt.requestId });
+			// Response shape can change on reconnect. The creation intent (and retry key) cannot.
+			const result = await this.req<CreatedSession>("POST", chat ? `${path}?view=chat` : path, { ...input, requestId: attempt.requestId });
 			if (!result?.id) throw new ApiError(0, "network", t("서버에 연결할 수 없습니다"));
 			this.uncertain.delete(key);
 			return result;
@@ -994,7 +999,10 @@ export class Api {
 		}
 	}
 	// Only explicit new-chat actions share manual retries. A scheduler, split or first prompt is a separate intent.
-	createSession = (input: CreateSessionInput = {}, launch = false) => launch ? this.launch("/sessions", input) : this.req<Session>("POST", "/sessions", input);
+	createSession = (input: CreateSessionInput = {}, launch = false, chat = false) => {
+		const path = chat ? "/sessions?view=chat" : "/sessions";
+		return launch ? this.launch("/sessions", input, chat) : this.req<CreatedSession>("POST", path, input);
+	};
 	copySettings = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/copy-settings`);
 	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
 	getSession = (id: string, view?: "chat") => this.req<SessionDetail>("GET", `/sessions/${id}${view ? "?view=chat" : ""}`);
@@ -1051,6 +1059,7 @@ export class Api {
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
 	prepareAcp = (provider: string, model: string, cwd: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare", { provider, model, cwd });
+	prepareAcpResume = (id: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare-resume", { id });
 	warmAcp = (id: string) => this.req<{ warm: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/acp/warm`);
 	/** `base`: ids of the list the change was made from; the server refuses (409) when accounts came or went since. Older servers ignore it. */
 	setAcpProfiles = (profiles: AcpProfileInput[], base?: string[]) => this.req<AcpProfilesInfo>("PUT", base ? `/acp/profiles?base=${encodeURIComponent(base.join(","))}` : "/acp/profiles", { profiles });
@@ -1070,7 +1079,7 @@ export class Api {
 	checkAcpProfile = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/check`);
 	installAcpTool = (agent: string) => this.req<AcpProfilesInfo>("POST", `/acp/tools/${encodeURIComponent(agent)}/install`);
 	startAcpLogin = (profileId: string) => this.req<AcpLoginState>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/login`);
-	consentAcpLogin = (id: string) => this.req<AcpLoginState>("POST", `/acp/logins/${encodeURIComponent(id)}/consent`, { allowPlaintext: true });
+	consentAcpLogin = (id: string, action: "consent" | "allow-fallback" = "consent") => this.req<AcpLoginState>("POST", `/acp/logins/${encodeURIComponent(id)}/${action}`, { allowPlaintext: true });
 	acpLogin = (id: string, signal?: AbortSignal) => this.req<AcpLoginState>("GET", `/acp/logins/${encodeURIComponent(id)}`, undefined, signal);
 	answerAcpLogin = (id: string, code: string) => this.req<AcpLoginState>("POST", `/acp/logins/${encodeURIComponent(id)}/answer`, { code });
 	cancelAcpLogin = (id: string) => this.req<AcpLoginState>("DELETE", `/acp/logins/${encodeURIComponent(id)}`);
@@ -1260,6 +1269,10 @@ export class Api {
 		this.req<{ changed: boolean }>("POST", `/sessions/${id}/queue/change`, { mode, text, ...patch });
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
 		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
+	queueDraft = (id: string, draft: number) =>
+		this.req<{ text: string; images: ImageBlock[]; files: UploadFile[] }>("GET", `/sessions/${id}/queue/drafts/${draft}`);
+	ackQueueDraft = (id: string, draft: number) =>
+		this.req<{ head: RecoveryHead | null }>("DELETE", `/sessions/${id}/queue/drafts/${draft}`);
 	/** Queue a command behind the current run (it runs when the run ends, in order with the follow-ups). */
 	queueCommand = (id: string, text: string, instructions?: string, expectedRunId?: string, mode: "prompt" | "follow_up" = "follow_up") =>
 		this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, {

@@ -187,6 +187,23 @@ describe("AcpQuotas", () => {
 		return { q, tick: (ms: number) => { now += ms; }, calls: () => calls };
 	};
 
+	test("a first-login display hint obeys normal cache limits, invalidation and shutdown", async () => {
+		const t = setup(async () => ok);
+		t.q.rememberCopilot("a", "@first");
+		t.q.rememberCopilot("a", "@other");
+		expect((await t.q.read("a")).ownerHandle).toBe("@first");
+		expect(t.calls()).toBe(0);
+		t.tick(11_000);
+		expect((await t.q.read("a", true)).ownerHandle).toBeUndefined();
+		expect(t.calls()).toBe(1);
+		t.q.rememberCopilot("b", "@another");
+		t.q.forget("b");
+		expect(t.q.cached("b")).toBeUndefined();
+		t.q.close();
+		t.q.rememberCopilot("c", "@closed");
+		expect(t.q.cached("c")).toBeUndefined();
+	});
+
 	test("a completed sibling disappears from a pending batch on forget; closing prevents any later work", async () => {
 		let release!: () => void;
 		const wait = new Promise<void>((r) => { release = r; });

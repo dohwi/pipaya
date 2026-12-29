@@ -31,6 +31,10 @@ Starting a server changes the database: runs left active are finalized as interr
 
 Do not delete the lock file while a server runs, and never open it from the server process: on Linux and macOS, a process that closes the file again gives up its own lock.
 
+## Undelivered input
+
+`queue_drafts` (v69) journals waiting client submissions separately from `active_runs` and transcript history. A row holds the original text and attachment bytes, not prompt decorations, file paths added by the server or an authorization to run. Object identity links it to a live message even when texts repeat. Delivery removes it in the transaction that saves the user turn or promotes a deferred prompt to `active_runs`. Cancellation and explicit stops retire waiting copies. On startup any remaining live rows become non-executable recovery copies, including those left during compaction. They survive another restart until acknowledged or the session is deleted. There is no backfill from events: those may be pruned and do not contain the attachments.
+
 ## Storage maintenance
 
 At startup and every six hours the server scans closed sessions last updated over seven days ago. It replaces inline tool-result images with placeholders, preserving user attachments and text. Each slice reads one payload at a time and resumes after its last committed key, checking eligibility again. The cursor is in memory: restarting repeats the scan safely. Incremental vacuum continues in small batches while it makes progress, even after the scan ends. Shutdown cancels pending batches.

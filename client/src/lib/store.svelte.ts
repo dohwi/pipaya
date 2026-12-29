@@ -110,6 +110,7 @@ import type {
   RewindResult,
   SendMode,
   Session,
+  SessionDetail,
   ToolInfo,
   UploadFile,
   WorkspaceInfo,
@@ -3403,6 +3404,19 @@ class AppStore {
     }).catch(() => {}); // older servers simply start on create
   }
 
+  /** Observe before POST and validate at installation, not when the HTTP response first arrives. */
+  private async createChat(link: ServerLink, input: CreateSessionInput, launch: boolean) {
+    const finish = link.watchCreation?.();
+    try {
+      const { bootstrap, ...session } = await link.api.createSession(input, launch, !!finish);
+      const initial = finish && bootstrap?.chat && bootstrap.status && bootstrap.usage ? { ...bootstrap, ...session } : undefined;
+      return { session, initial, finish };
+    } catch (e) {
+      finish?.();
+      throw e;
+    }
+  }
+
   /** Start a fresh session in the requested folder, even if another empty session is already open. */
   async startChat(selection?: Draft, { cwd = this.workdir, replaceEmpty }: { cwd?: string; replaceEmpty?: string } = {}): Promise<void> {
     const link = this.link;
@@ -3429,7 +3443,7 @@ class AppStore {
       const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
       if (!d?.model) return replaceEmpty ? this.toastNoModel() : this.newChat();
       if (replaceEmpty) this.folderLaunch = { launch, source: replaceEmpty };
-      const s = await link.api.createSession({
+      const { session: s, initial, finish } = await this.createChat(link, {
         cwd: cwd && cwd !== "." ? cwd : undefined,
         provider: d.provider,
         model: d.model,
@@ -3437,12 +3451,13 @@ class AppStore {
         serviceTier: d.serviceTier,
         ...(selection?.accountPinned ? { accountPinned: true } : {}),
       }, true);
+      const bootstrap = finish?.(s.id) ? initial : undefined;
       task.allowReclaim(false);
       if (this.links[sid] !== link) return;
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
       if (!current()) return;
       this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
-      await this.openSession(s.id, true, true, { created: true });
+      await this.openSession(s.id, true, true, { created: true, bootstrap });
       if (replaceEmpty && this.link === link && this.activeId === s.id && this.chat?.ready && !this.chat.loadError) {
         // No transcript does not mean no user data. Keep a drafted tab in its original folder,
         // even if typing or an attachment arrived during the create request.
@@ -3578,7 +3593,7 @@ class AppStore {
    * Focus a session (showing its group if it has one). `reveal` false leaves the sidebar's folds alone (restoring what
    * was open on connect is not the user opening something).
    */
-  async openSession(id: string, force = false, reveal = true, options?: { created?: boolean; replacing?: string }) {
+  async openSession(id: string, force = false, reveal = true, options?: { created?: boolean; replacing?: string; bootstrap?: SessionDetail }) {
     if (!this.api) return;
     if (this.conversation) {
       if (this.conversation.session !== id) await this.showInMain(this.conversation.server, id);
@@ -3636,7 +3651,7 @@ class AppStore {
     // POST /sessions already started this CLI. Do not compete for a socket with its transcript.
     if (options?.created && isAcpChat(this.session(id)) && this.serverId) this.acpWarmer.mark(`${this.serverId}\0${id}`);
     else this.warmChat(id);
-    const loading = this.ensureChat(id, force, options?.created);
+    const loading = this.ensureChat(id, force, options?.created, options?.bootstrap);
     const chat = this.chats[id];
     if (completed && chat) chat.showLatestPrompt = true;
     await loading;
@@ -3665,8 +3680,24 @@ class AppStore {
    * starting the request then. It joins the cached transcripts, so events keep it current, and is the first to go when the
    * cache is trimmed (it was never seen).
    */
-  prefetchChat(serverId: string, id: string) {
-    if (serverId !== this.serverId || isTerminalId(id) || this.chats[id] || !this.session(id)) return;
+  prefetchChat(serverId: string, id: string, phase: "read" | "prepare" = "read") {
+    if (serverId !== this.serverId || isTerminalId(id)) return;
+    const session = this.session(id);
+    if (!session) return;
+    if (phase === "prepare") {
+      const link = this.link;
+      if (!link?.online || !link.loaded || link.catalogStale || !isAcpChat(session) || !needsEarlyPrepare(session.provider) ||
+          session.closed || session.scheduled || this.activeId === id || this.visibleIds.includes(id) || this.running[id] ||
+          this.chats[id]?.running || this.chats[id]?.acp || this.isSending(null) || this.isSending(id) || this.nextConnection(id)) return;
+      // A hover must never suppress a real open/warm request. Limit speculative traffic
+      // across all rows, including chats already in the transcript cache.
+      const now = Date.now();
+      if (now < (this.resumeHintAfter ?? 0)) return;
+      this.resumeHintAfter = now + 2_000;
+      void link.api.prepareAcpResume(id).catch(() => {});
+      return;
+    }
+    if (this.chats[id]) return;
     // The creation event can expose the draft's row before POST /sessions returns its id.
     // Don't let a speculative hover take ownership while a first send is preparing its transcript.
     if (this.isSending(null)) return;
@@ -3681,6 +3712,8 @@ class AppStore {
       if (!chat.ready && this.hoverChat === chat) this.dropHover(chat);
     });
   }
+
+  private resumeHintAfter?: number;
 
   private dropHover(chat: ChatState) {
     this.hoverChat = undefined;
@@ -3720,7 +3753,7 @@ class AppStore {
   }
 
   /** Make sure a session's transcript is loaded. `fresh` reloads it from the server. */
-  async ensureChat(id: string, fresh = false, created = false): Promise<void> {
+  async ensureChat(id: string, fresh = false, created = false, bootstrap?: SessionDetail): Promise<void> {
     const api = this.api;
     const link = this.link;
     if (!api || !link) return;
@@ -3748,7 +3781,7 @@ class AppStore {
     shown?.dispose();
     const chat = this.chatState(id, api);
     this.chats = { ...this.chats, [id]: chat };
-    await chat.load(created ? { firstPrompt: true } : { readingDepth: messageScroll.get(id)?.depth });
+    await chat.load(created ? { firstPrompt: true, bootstrap: shown ? undefined : bootstrap } : { readingDepth: messageScroll.get(id)?.depth });
     if (this.chats[id] !== chat) return;
     if (chat.notFound && !this.conversation) {
       chat.dispose();
@@ -3974,7 +4007,8 @@ class AppStore {
           return false;
         }
         this.preparingChat = undefined;
-        const s = await api.createSession(this.newChatInput());
+        const { session: s, initial, finish } = await this.createChat(link, this.newChatInput(), false);
+        const bootstrap = finish?.(s.id) ? initial : undefined;
         if (tx.abort.signal.aborted) return false;
         // Switched servers while createSession was slow: do not attach the old server's session to the new server.
         if (this.api !== api || this.link !== link) return false;
@@ -3987,7 +4021,7 @@ class AppStore {
         const fresh = this.chatState(s.id, api);
         this.draftLoads.set(link, fresh);
         try {
-          await fresh.load({ firstPrompt: true });
+          await fresh.load({ firstPrompt: true, bootstrap });
           if (this.draftLoads.get(link) !== fresh || tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || !stillHere() || this.chats[s.id] || this.isSending(s.id)) return false;
           if (!fresh.ready) throw new Error(fresh.loadError || t("불러오지 못했습니다"));
           this.chats = { ...this.chats, [s.id]: fresh };

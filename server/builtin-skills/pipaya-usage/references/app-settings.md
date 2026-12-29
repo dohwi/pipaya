@@ -24,7 +24,7 @@ Display → Chat appearance / Footer and Input → Open chat / Terminal start co
 
 | Key | Values |
 |---|---|
-| `accentColor` | `"blue"` (default), `"teal"`, `"green"`, `"violet"`, `"rose"`, `"mono"`. Display → Accent color. Applies to working sessions, links and progress, not primary buttons or success/warning/error colours. |
+| `accentColor` | `"blue"` (default), `"teal"`, `"green"`, `"violet"`, `"rose"`, `"mono"` or a custom `"#RRGGBB"`. Display → Accent color. Applies to working sessions, links and progress, not primary buttons or success/warning/error colours. |
 | `theme` | `"system"`, `"dark"`, `"light"` |
 | `language` | `"system"` or a tag the device lists under "Languages it can show" (`"ko"`, `"en"`, or a language-pack tag) |
 | `sound` · `volume` | boolean · 0–200 (100 = base loudness) |
@@ -42,6 +42,8 @@ Display → Chat appearance / Footer and Input → Open chat / Terminal start co
 | `terminal` | `{ fontFamily, fontSize 8–32, lineHeight 1–2, cursorBlink, scrollback 0–100000, appKeysFirst }`. Name only the fields to change. |
 | `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. The counts (`agents skills mcp roles templates commands`) are listed under More at the right edge, separate from the metrics (left-aligned by default); a failed MCP server also shows by itself. Name only the fields to change. |
 | `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
+
+If a run fails or the server restarts with messages still waiting, open that chat and review the unsent messages above the composer. Restore them one at a time into an empty, unlocked composer, or discard them. Restoring does not send. The default system prompt editor keeps unsaved changes per server in memory when you change settings tabs; save before quitting the app.
 
 ## `keybindings`
 

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -156,7 +157,7 @@ async function setup(observeEnds = false) {
 		).status,
 	).toBe(200);
 	expect((await api("PUT", "/configuration/defaults", { provider: "ctrl", model: "ctrl-model" })).status).toBe(200);
-	return { app, api, upstream };
+	return { app, api, upstream, env };
 }
 
 async function untilIdle(api: ReturnType<typeof clientFor>, id: string): Promise<void> {
@@ -205,12 +206,258 @@ describe("abort prompt recall", () => {
 		const started = upstream.waitForRequest();
 		await api("POST", path + "/messages", { text: "first run" });
 		await started;
+		for (const msg of [
+			{ text: "waiting", mode: "follow_up", clientRequestId: "waiting-id" },
+			{ text: "steering", mode: "steer" },
+			{ text: "/compact", mode: "follow_up", command: { name: "compact" } },
+			{ text: "behind compact", mode: "follow_up" },
+		]) expect((await api("POST", path + "/messages", msg)).status).toBe(202);
 		const live = (app.sessions as any).live.get(id);
 		live.agent.abort(); // simulate provider cancellation; don't set SessionManager's user stop cause
 		await untilIdle(api, id);
 		expect(lastRunFinished(app, id)).toMatchObject({ status: "error" });
 		const messages = (await api("GET", path + "/messages")).json.messages;
 		expect(messages.at(-1)?.message).toMatchObject({ role: "assistant", stopReason: "error" });
+		expect(app.sessions.status(id).queuedMessages).toEqual([]);
+		expect((await api("POST", path + "/messages", { text: "late", mode: "steer" })).json.error.reason).toBe("stopped");
+		const history = app.bus.history({ sessionId: id, after: 0, limit: 200 });
+		expect(history.some(e => e.type === "message_dequeued")).toBe(false);
+		expect(history.filter(e => e.type === "queue_recovery").map(e => e.data)).toMatchObject([{ head: { count: 4 }, reset: true }]);
+		upstream.setMode("ok");
+		expect((await api("POST", path + "/messages", { text: "fresh", clientRequestId: "waiting-id" })).json.accepted).toBe("prompt");
+		await untilIdle(api, id);
+		const turns = (await api("GET", path + "/messages")).json.messages.filter((m: any) => m.role === "user");
+		expect(turns.map((m: any) => m.message.content[0].text)).toEqual(["first run", "fresh"]);
+	});
+
+	for (const mixed of [false, true]) test(`terminal error reports undelivered peer mail separately (mixed=${mixed})`, async () => {
+		const { app, api, upstream } = await setup();
+		const sender = (await api("POST", "/sessions", {})).json.id;
+		const { id, name } = (await api("POST", "/sessions", {})).json;
+		upstream.setMode("silent-hang");
+		const started = upstream.waitForRequest();
+		await api("POST", `/sessions/${id}/messages`, { text: "running" });
+		await started;
+		if (mixed) await api("POST", `/sessions/${id}/messages`, { text: "/compact", mode: "follow_up", command: { name: "compact" } });
+		await app.sessions.peers.send(sender, name, "undelivered-peer-mail");
+		const live = (app.sessions as any).live.get(id);
+		live.agent.abort();
+		await untilIdle(api, id);
+		const events = app.bus.history({ sessionId: id, after: 0, limit: 200 });
+		expect(events.filter(e => e.type === "message_dequeued").map(e => e.data)).toMatchObject([
+			{ text: expect.stringContaining("undelivered-peer-mail"), reason: "stopped", ...(mixed ? { deferred: true } : {}) },
+		]);
+		expect(app.sessions.status(id).queuedMessages).toEqual([]);
+		expect(app.sessions.status(id).queueRecovery?.count).toBe(mixed ? 1 : undefined);
+	});
+
+	test("an uncommitted insert never enqueues; rejected admission and failed delivery leave no phantom IDs", async () => {
+		const { app, api } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const drafts = app.sessions.queueDrafts;
+		const rejected = {}, accepted = {};
+		let calls = 0;
+		expect(() => drafts.admit("missing-session", rejected, "fail", () => { calls++; })).toThrow();
+		expect(calls).toBe(0);
+		expect(drafts.has(rejected)).toBe(false);
+		expect(() => drafts.admit(id, rejected, "not accepted", () => { throw new Error("closing"); })).toThrow("closing");
+		expect(drafts.has(rejected)).toBe(false);
+		drafts.admit(id, accepted, "retained", () => { calls++; });
+		expect(calls).toBe(1);
+		drafts.forget(rejected);
+		expect(() => drafts.consume(accepted, () => { throw new Error("write failed"); })).toThrow("write failed");
+		expect(drafts.has(accepted)).toBe(true);
+		drafts.recover();
+		expect(drafts.head(id)?.count).toBe(1);
+		expect(drafts.read(id, drafts.head(id)!.id).text).toBe("retained");
+	});
+
+	test("successive failures keep earlier recovered batches first", async () => {
+		const { app, api } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const drafts = app.sessions.queueDrafts;
+		for (const batch of [["a", "b"], ["c", "d"]]) {
+			for (const text of batch) drafts.admit(id, {}, text, () => {});
+			drafts.park(id);
+		}
+		for (const text of ["a", "b", "c", "d"]) {
+			const head = drafts.head(id)!;
+			expect(drafts.read(id, head.id).text).toBe(text);
+			drafts.ack(id, head.id);
+		}
+	});
+
+	test("Stop retires drained and retry-held steers, without deleting previously parked drafts", async () => {
+		const { app, api, upstream } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const path = `/sessions/${id}`;
+		const drafts = app.sessions.queueDrafts;
+		drafts.admit(id, {}, "previous", () => {});
+		drafts.park(id);
+		upstream.setMode("silent-hang");
+		const started = upstream.waitForRequest();
+		await api("POST", path + "/messages", { text: "running" });
+		await started;
+		for (const text of ["already drained", "held during retry"]) {
+			expect((await api("POST", path + "/messages", { mode: "steer", text })).status).toBe(202);
+		}
+		const live = (app.sessions as any).live.get(id);
+		const queue = live.agent.steeringQueue.messages;
+		queue.shift(); // pi is preparing a turn with this input and has not emitted message_end yet.
+		live.retrySteers = queue.splice(0);
+		await api("POST", path + "/abort");
+		await untilIdle(api, id);
+		expect(live.retrySteers).toEqual([]);
+		drafts.recover();
+		expect(drafts.head(id)?.count).toBe(1);
+		expect(drafts.read(id, drafts.head(id)!.id).text).toBe("previous");
+	});
+
+	test("event storage failure neither rejects an admitted message nor prevents Stop", async () => {
+		const { app, api, upstream, env } = await setup();
+		const { id, name } = (await api("POST", "/sessions", {})).json;
+		const sender = (await api("POST", "/sessions", {})).json.id;
+		const path = `/sessions/${id}`;
+		upstream.setMode("silent-hang");
+		const started = upstream.waitForRequest();
+		await api("POST", path + "/messages", { text: "running" });
+		await started;
+		const db = new Database(env.cfg.dbPath);
+		try {
+			db.exec(`CREATE TRIGGER reject_queue_event BEFORE INSERT ON events
+				WHEN NEW.type IN ('message_queued','message_dequeued') BEGIN SELECT RAISE(ABORT,'simulated failure'); END`);
+		} finally { db.close(); }
+		const seen: string[] = [];
+		const off = app.bus.subscribe(e => { if (e.type.startsWith("message_queued") || e.type === "message_dequeued") seen.push(e.type); }, id);
+		try {
+			await app.sessions.peers.send(sender, name, "batch-one");
+			await app.sessions.peers.send(sender, name, "batch-two");
+			const input = { mode: "follow_up", text: "once", clientRequestId: "same-request" };
+			for (let i = 0; i < 2; i++) expect((await api("POST", path + "/messages", input)).status).toBe(202);
+			const rows = app.sessions.status(id).queuedMessages;
+			expect(rows.map(row => row.text)).toEqual(["once", expect.stringContaining("batch-one")]);
+			expect(rows[1]?.text).toContain("batch-two");
+			expect((await api("POST", path + "/abort")).status).toBe(200);
+			await untilIdle(api, id);
+			expect(seen).toEqual([
+				"message_queued", "message_dequeued", "message_queued", // initial peer row, then merge
+				"message_queued", "message_dequeued", "message_queued", // user row pushes peer mail behind it
+				"message_dequeued", "message_dequeued", // user stop; the retry did not add a third row
+			]);
+			expect(lastRunFinished(app, id).status).toBe("aborted");
+		} finally { off(); }
+	});
+
+	test("shutdown reports peer mail held during idle compaction, never placing it in the user drafts", async () => {
+		const { app, api, upstream, env } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id;
+		upstream.setMode("ok");
+		await api("POST", `/sessions/${id}/messages`, { text: "warm up" });
+		await untilIdle(api, id);
+		const live = (app.sessions as any).live.get(id);
+		live.compacting = new AbortController();
+		live.deferred = [{ kind: "message", text: "mail", origin: "peer", message: { role: "user", content: "mail" } }];
+		await app.close();
+		const restored = await buildApp(env.cfg, { home: env.dir });
+		cleanups.push(() => restored.close());
+		const events = restored.bus.history({ sessionId: id, after: 0, limit: 200 });
+		expect(events.filter(e => e.type === "message_dequeued").map(e => e.data)).toMatchObject([{ text: "mail", deferred: true, reason: "stopped" }]);
+		expect(restored.sessions.status(id).queueRecovery).toBeUndefined();
+	});
+
+	for (const paused of [false, true]) test(`graceful restart recovers ${paused ? "limit-paused" : "running"} queue without also returning it to the composer`, async () => {
+		const { app, api, upstream, env } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		upstream.setMode("silent-hang");
+		const started = upstream.waitForRequest();
+		await api("POST", path + "/messages", { text: "running" });
+		await started;
+		for (const item of [
+			{ mode: "steer", text: "remember" },
+			{ mode: "follow_up", text: "attached", files: [{ name: "note.txt", data: "aGk=" }] },
+			{ mode: "follow_up", text: "/compact", command: { name: "compact" } },
+			{ mode: "follow_up", text: "last" },
+		]) expect((await api("POST", path + "/messages", item)).status).toBe(202);
+		if (paused) {
+			const live = (app.sessions as any).live.get(id);
+			live.stopCause = "limit";
+			live.agent.abort();
+			await untilIdle(api, id);
+			expect(lastRunFinished(app, id).queuePreserved).toBe(true);
+			expect(app.sessions.status(id).queuedMessages).toHaveLength(4);
+		}
+		await app.close();
+		const restored = await buildApp(env.cfg, { home: env.dir });
+		cleanups.push(() => restored.close());
+		const read = clientFor(restored);
+		const events = restored.bus.history({ sessionId: id, after: 0, limit: 200 });
+		expect(events.some(e => e.type === "message_dequeued")).toBe(false);
+		expect(events.filter(e => e.type === "queue_recovery")).toHaveLength(1);
+		expect(restored.sessions.status(id)).toMatchObject({ running: false, queuedMessages: [], queueRecovery: { count: 4 } });
+		for (const text of ["remember", "attached", "/compact", "last"]) {
+			const url = `${path}/queue/drafts/${restored.sessions.status(id).queueRecovery!.id}`;
+			const draft = (await read("GET", url)).json;
+			expect(draft.text).toBe(text);
+			if (text === "attached") expect(draft.files[0]).toMatchObject({ name: "note.txt", data: "aGk=" });
+			await read("DELETE", url);
+		}
+		expect(restored.sessions.status(id).queueRecovery).toBeUndefined();
+	});
+
+	test("a crash parks the actual remaining client queue, never executing it or returning cancelled rows", async () => {
+		const { api, upstream, env } = await setup();
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		upstream.setMode("silent-hang");
+		const started = upstream.waitForRequest();
+		await api("POST", path + "/messages", { text: "running" });
+		await started;
+		const queue = async (text: string, extra = {}) => {
+			expect((await api("POST", path + "/messages", { text, mode: "follow_up", ...extra })).status).toBe(202);
+		};
+		await queue("old"); await queue("second"); await queue("cancelled", { mode: "steer" });
+		expect((await api("POST", path + "/queue/change", { text: "old", mode: "follow_up", replacement: "edited" })).json.changed).toBe(true);
+		expect((await api("POST", path + "/queue/change", { text: "edited", mode: "follow_up", swap: "second" })).json.changed).toBe(true);
+		expect((await api("POST", path + "/queue/cancel", { text: "cancelled", mode: "steer" })).json.cancelled).toBe(true);
+		await queue("same", { mode: "steer", files: [{ name: "note.txt", data: "aGk=" }] });
+		await queue("/compact", { command: { name: "compact" } });
+		await queue("same", { files: [{ name: "other.txt", data: "YQ==" }] });
+		expect((await api("GET", path + "/queue/drafts/1")).status).toBe(404);
+		expect((await api("DELETE", path + "/queue/drafts/1")).json.head).toBeNull();
+		// Snapshot committed WAL pages while still busy, not a graceful shutdown.
+		const dbPath = join(env.dir, "snapshot.db");
+		const db = new Database(env.cfg.dbPath);
+		try { db.query("VACUUM INTO ?").run(dbPath); } finally { db.close(); }
+		await api("POST", path + "/abort");
+		await untilIdle(api, id);
+		const restored = await buildApp({ ...env.cfg, dbPath }, { home: env.dir });
+		cleanups.push(() => restored.close());
+		const read = clientFor(restored);
+		const status = (await read("GET", path + "/status")).json;
+		expect(status).toMatchObject({ running: false, queuedMessages: [], queueRecovery: { count: 5 } });
+		expect(lastRunFinished(restored, id).cause).toBe("restart");
+		expect(restored.sessions.recoverInterruptedRuns()).toBe(0);
+		expect((await read("POST", path + "/messages", { text: "late", mode: "follow_up" })).json.error.reason).toBe("stopped");
+		upstream.setMode("ok");
+		await read("POST", path + "/messages", { text: "unrelated" });
+		await untilIdle(read, id);
+		expect((await read("GET", path + "/messages")).json.messages.filter((m: any) => m.role === "user")).toHaveLength(2);
+		let head = status.queueRecovery;
+		for (const [text, data] of [["second"], ["edited"], ["same", "aGk="], ["/compact"], ["same", "YQ=="]]) {
+			const url = `${path}/queue/drafts/${head.id}`;
+			expect((await read("GET", `/sessions/other/queue/drafts/${head.id}`)).status).toBe(404);
+			await read("DELETE", `/sessions/other/queue/drafts/${head.id}`);
+			const draft = (await read("GET", url)).json;
+			expect(draft.text).toBe(text);
+			expect(draft.files[0]?.data).toBe(data);
+			expect((await read("GET", url)).json).toEqual(draft);
+			head = (await read("DELETE", url)).json.head;
+			expect((await read("DELETE", url)).json.head).toEqual(head);
+			expect((await read("GET", url)).status).toBe(404);
+		}
+		expect(head).toBeNull();
+		expect((await read("GET", path)).json.status.queueRecovery).toBeUndefined();
 	});
 
 	test("recalls user prompt and rolls back DB + memory when aborted before any assistant output", async () => {
