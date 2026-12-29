@@ -179,9 +179,9 @@
 		color: var(--text-dim);
 		opacity: 0.3;
 	}
-	/* Keep the reset and spend in the middle column, outside the accessible meter. */
+	/* Keep the reset and spend after the percentage, outside the accessible meter. */
 	.wide {
-		grid-template-columns: fit-content(32%) minmax(0, 1fr) 40px 20px;
+		grid-template-columns: fit-content(32%) 20px 36px minmax(0, 1fr);
 		column-gap: 8px;
 	}
 	/* Short period names share a reset column across accounts. Longer labels can still take up to 32%. */
@@ -189,7 +189,7 @@
 		min-width: 48px;
 	}
 	.wide .row-wrap {
-		min-height: 24px;
+		min-height: 20px;
 		align-items: center;
 	}
 	.wide .row,
@@ -197,15 +197,15 @@
 		grid-row: 1;
 	}
 	.wide .sub {
-		grid-column: 2;
-		margin-right: 4px;
+		grid-column: 4;
+		margin-left: 4px;
 		align-items: center;
 	}
-	.wide .value {
-		grid-area: 1 / -3;
+	.wide .row {
+		grid-column: 1 / 4;
 	}
 	.ring {
-		grid-area: 1 / -2;
+		grid-area: 1 / 2;
 		width: 20px;
 		height: 20px;
 	}
@@ -213,13 +213,13 @@
 	@container (width >= 260px) {
 		.wide .row-wrap:has(.reset + .amount) .row {
 			align-self: start;
-			min-height: 24px;
+			min-height: 20px;
 		}
 		.wide .sub {
 			display: grid;
 		}
 		.wide .sub:has(.reset + .amount) {
-			padding-top: 4px;
+			padding-top: 2px; /* centre the 16px reset line on the 20px meter */
 		}
 	}
 	/* Below 260px the popover can no longer fit both monthly budgets inline. Give details the full row. */
@@ -229,7 +229,8 @@
 			column-gap: 4px;
 		}
 		.wide .row {
-			grid-template-columns: minmax(0, 1fr) auto 16px;
+			grid-column: 1 / -1;
+			grid-template-columns: minmax(0, 1fr) 16px auto;
 		}
 		.ring {
 			width: 16px;
@@ -242,7 +243,7 @@
 		}
 		.wide .sub {
 			grid-row: 2;
-			margin-right: 0;
+			margin-left: 0;
 		}
 		.lrows .sub {
 			display: grid;

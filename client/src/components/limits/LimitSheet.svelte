@@ -49,7 +49,7 @@
 	);
 </script>
 
-<Modal {onclose} title={t("계정 잔량")} {sub} width={count <= 1 ? "s" : "720px"} maxHeight="760px" safeArea portal>
+<Modal {onclose} title={t("계정 잔량")} {sub} width={count <= 1 ? "s" : "552px"} compact maxHeight="760px" safeArea portal>
 	{#snippet headerActions()}
 		<IconButton icon="retry" size="sm" label={t("잔량 다시 조회")} tip disabled={busy} onclick={() => void limitBoard.retry()} />
 	{/snippet}
@@ -110,6 +110,7 @@
 	}
 	.wrap > :global(.dbody) {
 		overflow: visible;
+		--dlg-px: 16px;
 	}
 	.tile + .tile {
 		margin-top: 8px;
@@ -118,7 +119,7 @@
 		flex: none;
 		max-height: calc(var(--dvh) * 0.3);
 		overflow-y: auto;
-		margin: var(--dlg-gap-sm) var(--dlg-px);
+		margin: var(--dlg-gap-sm) 16px;
 	}
 	.status.issue { color: var(--warn); }
 	.tile {
@@ -146,7 +147,7 @@
 	}
 	.acct {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
 		align-items: center;
 		gap: 16px;
 		padding: 12px;
@@ -161,10 +162,10 @@
 		column-gap: 8px;
 	}
 	.acct .status { text-align: right; overflow-wrap: anywhere; }
-	@container (width < 536px) {
+	@container (width < 496px) {
 		.acct {
 			grid-template-columns: minmax(0, 1fr);
-			gap: 12px;
+			gap: 8px;
 		}
 		.acct .status { text-align: left; }
 	}
