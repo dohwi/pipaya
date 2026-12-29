@@ -2176,7 +2176,15 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		padding: 4px 8px 8px calc(var(--composer-line) - 9px); /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
+		padding: 4px 8px 8px;
+	}
+	.tools > :global(.iconbtn:first-child) {
+		/* Keep the entire 38px target inside the box; offset only the clip ink. */
+		margin-inline-start: -8px;
+		outline-offset: -2px;
+	}
+	.tools > :global(.iconbtn:first-child svg) {
+		transform: translateX(-3px);
 	}
 	.capture-status {
 		min-width: 0;
@@ -2198,6 +2206,12 @@
 	}
 	/* narrow pane (split group, small window): tighter paddings and smaller type instead of wrapping or overlapping */
 	@container (max-width: 480px) {
+		.tools > :global(.iconbtn:first-child) {
+			margin-inline-start: -4px;
+		}
+		.tools > :global(.iconbtn:first-child svg) {
+			transform: translateX(-7px);
+		}
 		.input-surface {
 			--stop-inset: 4px;
 		}
@@ -2206,7 +2220,7 @@
 		}
 		.bar {
 			gap: 4px;
-			padding: 4px 4px 4px calc(var(--composer-line) - 9px); /* the same rule: the glyph stays on the text line */
+			padding: 4px;
 			min-width: 0;
 		}
 	}
