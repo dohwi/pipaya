@@ -23,6 +23,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   press     a scoped touch-press selector that Svelte prunes (use :global([data-touch-press]))
   tooltip   a native title on an HTML control (use data-tip and keep the accessible name)
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
+  hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
@@ -155,6 +156,10 @@ def main():
     files = sorted(SRC.rglob("*.svelte")) + [SRC / "app.css"]
     defined_tokens = collect_defined_tokens()
     hits, allowed = [], []
+    app_css = (SRC / "app.css").read_text(encoding="utf-8")
+    for token in ("--font", "--font-input", "--mono"):
+        if not re.search(rf"^\s*{token}:\s*[^,;]+,\s*var\(--font-ko\)", app_css, re.M):
+            hits.append((f"client/src/app.css ({token})", "hangul", "Use var(--font-ko) after the primary face"))
     for f in files:
         has_pin = "pinmark" in f.read_text(encoding="utf-8").lower()
         for offset, css in style_blocks(f):

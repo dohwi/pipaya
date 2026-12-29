@@ -227,7 +227,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
-            if not a.webkit_lifecycle:  # Chromium caret paging semantics
+            if not a.webkit_lifecycle:  # Chromium font inspection and caret paging semantics
+                check_composer_hangul()
                 check_composer_paging()
 
         def reload_and_resize():
@@ -339,6 +340,23 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 assert 0 < box['top'] - folder['bottom'] <= 13, boxes
             else:
                 assert 0 < box['top'] - title['bottom'] <= 25, boxes
+
+        def check_composer_hangul():
+            # Check painted glyphs: document.fonts.check() can succeed even with missing syllables.
+            field = composer()
+            cdp = ctx.new_cdp_session(page)
+            try:
+                field.fill("앱앶숮슽쳌힣")
+                field.evaluate("e => { e.getBoundingClientRect(); return document.fonts.ready.then(() => true) }")
+                cdp.send("DOM.enable")
+                cdp.send("CSS.enable")
+                root = cdp.send("DOM.getDocument")["root"]["nodeId"]
+                editor = cdp.send("DOM.querySelector", {"nodeId": root, "selector": ".pane.centered .editor"})
+                fonts = cdp.send("CSS.getPlatformFontsForNode", editor)["fonts"]
+                assert len(fonts) == 1 and fonts[0]["isCustomFont"] and fonts[0]["glyphCount"] == 6, fonts
+            finally:
+                cdp.detach()
+                field.fill("")
 
         def check_composer_paging():
             # Simulate off-screen content at either shell boundary. Chromium can scroll
