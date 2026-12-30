@@ -134,7 +134,7 @@
 </button>
 
 {#if quick?.kind === "level" && current?.reasoning && shownLevel && onoption}
-	<Select size="sm" label={t("추론 강도")} anchor={quick?.el ?? null} onclose={() => (quick = null)} value={shownLevel}
+	<Select size="sm" centerMenu label={t("추론 강도")} anchor={quick?.el ?? null} onclose={() => (quick = null)} value={shownLevel}
 		options={levels.map((l) => ({ value: l, label: thinkingLabel(l), level: l }))} onchange={(l) => onoption({ thinkingLevel: l })} />
 {:else if quick?.kind === "tier" && current && takesTier(current) && onoption}
 	<TierOptions cell anchor={quick?.el ?? null} onclose={() => (quick = null)} api={tierApi} model={current.tierCatalogId ?? current.id} lookup={!!current.openRouterTiers || !!current.tierCatalogId}
