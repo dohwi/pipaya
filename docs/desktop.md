@@ -62,7 +62,7 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 - `backgroundThrottling` is `throttle` for the main window: by default macOS suspends a page hidden for some minutes, and the icon would stop changing. WebKit has this switch from macOS 14; on older versions the icon can lag until the window is opened.
 - **Quit ... and Stop Server** shows the window first, because the page asks for confirmation when work is running.
 - **Start in Background at Login** starts the app with `--background`: no window, server on. If the server fails, or there is no tray icon on Windows, the window is shown, so a hidden app is never unreachable.
-- Only one instance runs; starting the app again shows the existing window.
+- Only one instance runs; starting the app again shows the existing window. On Windows `--background` only hides a cold start, so a pinned taskbar shortcut that repeats the login arguments can still reopen the window.
 
 Linux has no tray: closing the window follows the normal exit path. Only one instance runs there too, as long as there is a D-Bus session bus. Without one, the second server still refuses the data folder ([database.md](database.md#one-server-per-database)).
 

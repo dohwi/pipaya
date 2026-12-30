@@ -847,7 +847,7 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _| {
         #[cfg(any(windows, target_os = "macos"))]
-        if _args.iter().any(|arg| arg == tray::BACKGROUND) {
+        if !tray_core::reopen_on_launch(cfg!(windows), _args.iter().any(|arg| arg == tray::BACKGROUND)) {
             return;
         }
         show_main(app);
