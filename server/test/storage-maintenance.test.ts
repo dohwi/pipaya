@@ -269,6 +269,33 @@ describe("SessionStore toolResult image replacement", () => {
 		}
 	});
 
+	test("file reads retain metadata instead of copying large previews into history and forks", () => {
+		const db = openDb(":memory:");
+		try {
+			const store = new SessionStore(db);
+			makeSession(db, store, "s1");
+			makeSession(db, store, "s2");
+			const text = { type: "text" as const, text: "Read image plot.png (image/png 800x600, 384 KB)." };
+			const image = { type: "image" as const, mimeType: "image/png", data: "AAAA".repeat(131072) };
+			const result = { role: "toolResult" as const, toolCallId: "read1", toolName: "read", timestamp: Date.now(),
+				isError: false, details: { path: "plot.png", image: true, shown: true }, content: [text, image] };
+			store.appendMessage("s1", 0, result);
+			store.copyMessages("s1", "s2");
+			for (const id of ["s1", "s2"]) {
+				const stored = store.messages(id)[0]!.message;
+				expect(JSON.stringify(stored).length * 1000).toBeLessThan(JSON.stringify(result).length);
+				expect(contentOf(store, id)).toEqual([text, { type: "text", text: expect.stringContaining("Preview not stored") }]);
+			}
+			expect(result.content[1]).toBe(image);
+			store.replaceMessage("s1", 0, { ...result, isError: true });
+			expect(contentOf(store, "s1")[1]).toEqual(image);
+			store.replaceMessage("s1", 0, { ...result, content: [text, { ...image, data: "AAAA" }] });
+			expect(contentOf(store, "s1")[1]).toMatchObject({ type: "image" });
+		} finally {
+			db.close();
+		}
+	});
+
 	test("replaceToolMessageImages preserves non-empty content via placeholder and leaves non-image messages untouched", () => {
 		const imageOnly = toolResultWithImage("t0");
 		const replaced = replaceToolMessageImages(imageOnly) as unknown as { content: { type: string; text?: string }[] };

@@ -37,6 +37,8 @@ Do not delete the lock file while a server runs, and never open it from the serv
 
 ## Storage maintenance
 
+Successful built-in image reads keep previews live but omit more than 1 KiB of base64 from new message writes. History and forks retain the file path, metadata and a notice that a new read would show the current file, not a snapshot. User attachments and non-file tool images are unaffected by this write policy.
+
 At startup and every six hours the server scans closed sessions last updated over seven days ago. It replaces inline tool-result images with placeholders, preserving user attachments and text. Each slice reads one payload at a time and resumes after its last committed key, checking eligibility again. The cursor is in memory: restarting repeats the scan safely. Incremental vacuum continues in small batches while it makes progress, even after the scan ends. Between sweeps, a one-minute check starts the same incremental reclamation when at least 16 MiB of unused pages accumulate. It does not scan messages or change retention. SQLite limits the retained WAL to 8 MiB on reset. Shutdown cancels pending batches.
 
 `tool_previews` (v68) holds only small metadata for newly saved large single-text tool results. The source is still `messages.data`. A page can read a preview without transferring the original output from SQLite. Older rows, forks and writes from an older server fall back to normal decoding; there is no backfill. An update invalidates the preview and a delete cascades. New writes save both in the same transaction. Exact output, model context, search and exports still read the original.
