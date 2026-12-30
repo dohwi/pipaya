@@ -3435,6 +3435,7 @@ export class SessionManager {
 		let releaseCutLoose = () => {};
 		const cutLoosePromise = new Promise<void>((r) => { releaseCutLoose = r; });
 		live.cutLoose = releaseCutLoose;
+		const runId = live.runId;
 		this.queueDrafts.consume(pendingPrompt, () => this.store.markRunActive(id, { origin, startedAt: live.runStartedAt, ...(pendingPrompt ? { pendingPrompt } : {}) }));
 		this.bus.publish(id, "run_started", { mode, origin, runId: live.runId, ...(droppedSeq !== undefined ? { droppedSeq } : {}) });
 		this.goals?.onRunStarted(id);
@@ -3621,7 +3622,11 @@ export class SessionManager {
 		const tracked = Promise.race([settled, cutLoosePromise]);
 		this.settledOrCutLoose.set(live, tracked);
 		this.pendingRuns.add(tracked);
-		void tracked.finally(() => this.pendingRuns.delete(tracked));
+		void tracked.finally(() => {
+			// Release decoded excerpts even on force-stop, without clearing a queued successor.
+			if (live.runId === runId) live.videoBudget = undefined;
+			this.pendingRuns.delete(tracked);
+		});
 	}
 
 	/**

@@ -22,12 +22,25 @@ const readTool = {
 const MAX_CALLS = 16;
 const MAX_REPLAY_BYTES = 32 * 1024 * 1024;
 
-/** Shared by retries and ordinary agent tool turns. Never retain any media bytes on the live session. */
+/** Run-scoped. Keep only charged excerpts, never the source video or provider call history. */
 export class VideoBudget {
 	constructor(readonly dataDir?: string) {}
 	private calls = MAX_CALLS;
 	private remaining = MAX_REPLAY_BYTES;
 	private readonly metadata = new Map<string, Awaited<ReturnType<typeof videoMetadata>>>();
+	private readonly excerpts = new Map<string, Item[]>();
+	get available() { return this.calls > 0 && this.remaining > 0; }
+
+	samples(ref: MediaRef) { return this.excerpts.get(ref.id) ?? []; }
+	remember(ref: MediaRef, segment: Awaited<ReturnType<typeof videoSegment>>) {
+		const parts: Item[] = [{ type: "input_text", text: `Video #file${ref.n} samples:` }];
+		for (const frame of segment.frames ?? []) {
+			parts.push({ type: "input_text", text: `${frame.timestamp_seconds}s:` }, { type: "input_image", image_url: frame.image_url });
+		}
+		if (segment.audio) parts.push({ type: "input_text", text: `Audio from ${segment.audio.start_seconds}s:` }, { type: "input_audio", audio_url: segment.audio.audio_url });
+		this.excerpts.set(ref.id, [...this.samples(ref), ...parts]);
+		return parts;
+	}
 
 	// Metadata replies cannot carry diagnostics. Probe before sending a reference, not after
 	// the first billed model turn. Cache only the result for these exact verified bytes.
@@ -62,7 +75,7 @@ class MediaRequest {
 	private seen = new Set<string>();
 	private readonly videos = new Map<string, MediaRef>();
 	private output: Item[] = [];
-	private readonly videoParts = new Map<string, Item>();
+	private readonly videoParts = new Map<string, { reference: Item; prior: Item[] }>();
 	private readonly audio = new Map<string, string>();
 
 	constructor(private budget: VideoBudget, private groups: MediaRef[][], private cwd: string, private bridge: boolean, private signal?: AbortSignal) {
@@ -89,19 +102,27 @@ class MediaRequest {
 					}
 					content.push({ type: "input_audio", audio_url: this.audio.get(ref.id) });
 				} else {
-					if (!this.videoParts.has(ref.id)) {
+					let video = this.videoParts.get(ref.id);
+					if (!video) {
 						const meta = await this.budget.inspect(ref, await mediaBytes(this.cwd, ref, this.signal), this.signal);
-						this.videoParts.set(ref.id, this.bridge
-							? { type: "input_text", text: `Use ${readTool.name} to inspect ${JSON.stringify({ video_id: ref.id, ...meta })}` }
-							: { type: "input_video_reference", execution: "client", video_id: ref.id });
+						// Snapshot prior tool turns once. Reads in this request are already in replay.
+						const prior = this.budget.samples(ref);
+						const hint = prior.length ? "only for additional samples of" : "to inspect";
+						const reference = this.bridge
+							? { type: "input_text", text: `Use ${readTool.name} ${hint} ${JSON.stringify({ video_id: ref.id, ...meta })}` }
+							: { type: "input_video_reference", execution: "client", video_id: ref.id };
+						video = { reference, prior };
+						this.videoParts.set(ref.id, video);
 					}
-					content.push(this.videoParts.get(ref.id));
+					if (this.budget.available) content.push(video.reference, ...video.prior);
+					else content.push({ type: "input_text", text: "Video read limit reached. Continue with available samples." }, ...this.budget.samples(ref));
 				}
 			}
 			input[input.indexOf(user)] = { ...user, content };
 		}
+		// Once the tool is withdrawn, send samples directly, not calls referring to a missing video/tool.
+		if (!this.videos.size || !this.budget.available) return { ...payload, input, store: false };
 		const body = { ...payload, input: input.concat(this.replay), store: false };
-		if (!this.videos.size) return body;
 		const tools = Array.isArray(payload.tools) ? payload.tools : [];
 		if (this.bridge && tools.some(t => t.name === readTool.name)) throw new Error("Video tool name conflict");
 		return { ...body, parallel_tool_calls: false, tools: [...tools, this.bridge ? readTool : { type: "video_read", execution: "client" }] };
@@ -120,11 +141,13 @@ class MediaRequest {
 	get needsRead() { return this.output.some(this.isRead); }
 
 	async answer() {
+		if (!this.budget.available) throw new Error("Unexpected video call after the video tool was withdrawn.");
 		if (this.output.some(item => (item.type === "function_call" && !this.isRead(item)) || item.type === "custom_tool_call")) throw new Error("Unsupported mixed video and function calls");
 		this.replay.push(...this.output);
 		const samples: Item[] = [];
 		for (const item of this.output.filter(this.isRead)) {
 			this.signal?.throwIfAborted();
+			if (!this.budget.available) break; // A single response can request several excerpts.
 			const { call_id } = item;
 			if (typeof call_id !== "string" || !call_id || this.seen.has(call_id) || (!this.bridge && item.execution !== "client") || item.file_id != null) {
 				throw new Error("Invalid or excessive video calls. Try a shorter clip.");
@@ -148,19 +171,17 @@ class MediaRequest {
 						const meta = await this.budget.inspect(ref, bytes, this.signal);
 						const scale = Math.min(1, 1024 / Math.max(meta.width, meta.height));
 						const size = { width: Math.max(1, Math.round(meta.width * scale)), height: Math.max(1, Math.round(meta.height * scale)) };
-						const segment = await videoSegment(bytes, { ...args, frames: { fps: args.fps ?? 1, size } }, this.signal, this.budget.dataDir);
-						samples.push({ type: "input_text", text: `Video #file${ref.n} samples:` });
-						for (const frame of segment.frames ?? []) {
-							samples.push({ type: "input_text", text: `${frame.timestamp_seconds}s:` }, { type: "input_image", image_url: frame.image_url });
-						}
-						if (segment.audio) samples.push({ type: "input_text", text: `Audio from ${segment.audio.start_seconds}s:` }, { type: "input_audio", audio_url: segment.audio.audio_url });
-						output = segment;
+						output = await videoSegment(bytes, { ...args, frames: { fps: args.fps ?? 1, size } }, this.signal, this.budget.dataDir);
 					} else output = read ? await videoSegment(bytes, item, this.signal, this.budget.dataDir) : await this.budget.inspect(ref, bytes, this.signal);
 				} catch (error) {
 					this.signal?.throwIfAborted();
 					output = error instanceof Error ? error.message : "Unable to read video.";
 				}
 				this.budget.charge(Buffer.byteLength(JSON.stringify(output)));
+				if (typeof output !== "string" && !("duration_seconds" in output)) {
+					const parts = this.budget.remember(ref, output);
+					if (this.bridge) samples.push(...parts);
+				}
 			}
 			if (this.bridge) {
 				this.replay.push({ type: "function_call_output", call_id, output: typeof output === "string" ? output : "Requested video samples follow." });
@@ -181,7 +202,8 @@ export function streamWithMedia(budget: VideoBudget | undefined, model: Model<Ap
 export async function streamWithMedia(budget: VideoBudget | undefined, model: Model<Api>, ctx: Context, opts: SimpleStreamOptions, cwd: string, dispatch: Dispatch<Stream | undefined>): Promise<Stream | undefined> {
 	const groups = mediaCapabilities(model).audioInput ? currentMedia(ctx, model, cwd) : [];
 	if (!groups.length) return dispatch(model, opts, false);
-	const target = usesResponsesForMedia(model) ? { ...model, api: "openai-responses", compat: undefined } : model;
+	// Responses may otherwise normalize omitted strict flags and require optional tool fields (e.g. peer.server).
+	const target = usesResponsesForMedia(model) ? { ...model, api: "openai-responses", compat: { supportsStrictMode: true } } : model;
 	const request = new MediaRequest(budget ?? new VideoBudget(), groups, cwd, isCliProxy(model.provider), opts.signal);
 	const options: SimpleStreamOptions = {
 		...opts, transport: "sse",
