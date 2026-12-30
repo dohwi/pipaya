@@ -35,6 +35,8 @@ function mode(): Mode {
 class Updater {
 	upToDate = $state(false);
 	private retrying = $state(false);
+	// The busy phase also covers preflight, the optional server update and native installation.
+	stage = $state<"checking" | "server" | "download" | "installing">("download");
 	phase = $state<Phase>("idle");
 	version = $state("");
 	current = $state("");
@@ -65,6 +67,16 @@ class Updater {
 				.then((v) => { if (!this.current) this.current = v; })
 				.catch(() => {});
 		}
+	}
+
+	get progressLabel(): string {
+		if (this.phase === "ready") return t("재시작하는 중…");
+		if (this.phase === "checking") return t("확인하는 중…");
+		if (this.phase !== "downloading") return "";
+		if (this.stage === "checking") return t("확인하는 중…");
+		if (this.stage === "server") return serverUpdater.progressLabel || t("서버를 업데이트하는 중…");
+		if (this.stage === "installing") return t("설치하는 중…");
+		return t("업데이트를 내려받는 중…");
 	}
 
 	get visible(): boolean {
@@ -178,6 +190,7 @@ class Updater {
 
 	/** Requests installation. The first time, Android asks the user to allow installs from this app; then try again. */
 	private async openInstaller(invoke: typeof import("@tauri-apps/api/core").invoke): Promise<void> {
+		this.stage = "installing";
 		const r = await invoke<{ needsPermission?: boolean; failed?: boolean }>("plugin:pipaya-push|install_apk");
 		if (r?.failed) {
 			this.error = t("업데이트를 설치하지 못했습니다");
@@ -217,7 +230,7 @@ class Updater {
 		this.serverStep = "";
 		const conn = this.connection?.();
 		if (!conn?.api || !serverUpdater.available || !serverUpdater.withApp) return;
-		this.phase = "downloading";
+		this.stage = "server";
 		const outcome = await serverUpdater.apply(conn.api);
 		this.serverStep = outcome === "updated" ? "updated" : outcome === "pending" ? "pending" : serverUpdater.error ? "failed" : "skipped";
 	}
@@ -253,10 +266,12 @@ class Updater {
 		if (!android && !update) return;
 		this.error = "";
 		this.progress = 0;
+		this.stage = "checking";
 		this.phase = "downloading";
 		try {
 			if (!android) await this.checkDesktop();
 			await this.updateServerFirst();
+			this.stage = "download";
 			if (android) return this.installAndroid();
 			if (!update) return;
 			let total = 0;
@@ -268,12 +283,14 @@ class Updater {
 					this.progress = total ? Math.min(1, got / total) : 0;
 				}
 			});
+			this.stage = "checking";
 			const unsaved = () => new LocalizedError(t("열린 대화의 초안이나 첨부파일을 저장하지 못했습니다. 확인 후 다시 시도하세요."));
 			if (!await prepareUpdateWindows()) throw unsaved();
 			await this.checkDesktop();
 			// On Windows install() may exit without pagehide or another JavaScript turn.
 			if (!await flushUpdateDrafts()) throw unsaved();
 			this.checkEditors();
+			this.stage = "installing";
 			await update.install();
 			this.phase = "ready";
 			const { relaunch } = await import("@tauri-apps/plugin-process");
