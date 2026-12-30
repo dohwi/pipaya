@@ -75,7 +75,7 @@ function formatServer(s: McpServerView): string {
 
 function formatSummary(info: McpInfoData): string {
 	if (!info.servers.length) return "No MCP servers configured.";
-	const head = `${info.servers.length} MCP server(s) (${info.ready} ready, ${info.tools} tool(s)${info.truncatedTools ? `, ${info.truncatedTools} truncated` : ""}):`;
+	const head = `${info.servers.length} MCP server(s) (${info.ready} ready, ${info.tools} tool(s)):`;
 	return `${head}\n${info.servers.map(formatServer).join("\n")}`;
 }
 
@@ -83,8 +83,7 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 	const s = info.servers.find((x) => x.name.toLowerCase() === name.toLowerCase());
 	if (!s) return `${verb} MCP server "${name}".`;
 	const readyNote = s.status === "ready" && s.tools.length > 0 ? "\nNew MCP tools are available from the next turn." : "";
-	const truncNote = info.truncatedTools ? `\nNote: ${info.truncatedTools} MCP tool(s) were omitted because total tools exceeded the server limit.` : "";
-	return `${verb} MCP server "${s.name}":\n${formatServer(s)}${readyNote}${truncNote}`;
+	return `${verb} MCP server "${s.name}":\n${formatServer(s)}${readyNote}`;
 }
 
 const DESCRIPTION = [

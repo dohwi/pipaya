@@ -50,7 +50,8 @@ const MAX_SERVERS = 50;
 const MAX_TOOLS_PER_SERVER = 200;
 const MAX_CACHED_TOOLS_JSON_CHARS = 512_000;
 const CACHED_TOOL_NAME_RE = /^mcp_[a-zA-Z0-9_-]{1,60}$/;
-export const MAX_TOTAL_MCP_TOOLS = 128;
+/** Budget for remote schemas in one agent context, not a cutoff on discovery. */
+export const MAX_SESSION_MCP_TOOLS = 128;
 /** When active MCP tools exceed this count, sessions expose `mcp_search` instead of injecting every MCP tool schema upfront. */
 export const MCP_DEFERRED_THRESHOLD = 15;
 export const MCP_SEARCH_TOOL = "mcp_search";
@@ -130,7 +131,6 @@ export const McpInfo = Type.Object({
 	})),
 	ready: Type.Integer({ description: "Servers connected right now" }),
 	tools: Type.Integer({ description: "Tools the connected servers offer" }),
-	truncatedTools: Type.Optional(Type.Integer({ description: "Tools dropped because total MCP tools exceeded MAX_TOTAL_MCP_TOOLS" })),
 });
 
 /** Builds the environment for a stdio MCP server: filtered by default, or full host env (excluding PIPAYA_*) when `inheritEnv` is true. */
@@ -165,7 +165,7 @@ export interface McpCatalogEntry {
 }
 export interface McpSearchSessionHooks {
 	getLoaded(): ReadonlySet<string>;
-	load(names: readonly string[]): { loaded: string[]; alreadyLoaded: string[] };
+	load(names: readonly string[]): { loaded: string[]; alreadyLoaded: string[]; remaining?: number };
 	/** Server names whose attached guide skills were already delivered in the active (post-compaction) context window. */
 	getGuidedServers?(): ReadonlySet<string>;
 	/** Records server names whose attached guide skills were just delivered in full. */
@@ -195,6 +195,7 @@ const McpSearchParams = Type.Object({
 		maximum: 100,
 		description: "Maximum number of search results to return (default 20 for filtered search, 50 for full browse; max 100).",
 	})),
+	offset: Type.Optional(Type.Integer({ minimum: 0, description: "Skip this many matching tools to browse the next page." })),
 	load: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 100 }), {
 		maxItems: 50,
 		description: "Exact exposed MCP tool names (e.g. `mcp_search_web_search`) to load into this session. Loaded tools become callable starting on the next step.",
@@ -783,8 +784,7 @@ export class McpManager {
 		return {
 			servers,
 			ready: servers.filter((s) => s.status === "ready").length,
-			tools: Math.min(totalTools, MAX_TOTAL_MCP_TOOLS),
-			truncatedTools: Math.max(0, totalTools - MAX_TOTAL_MCP_TOOLS),
+			tools: totalTools,
 		};
 	}
 
@@ -1237,7 +1237,7 @@ export class McpManager {
 		return conn;
 	}
 
-	/** Active MCP tools in deterministic config/sorted order, capped globally at MAX_TOTAL_MCP_TOOLS. Never spawns lazy stdio servers. */
+	/** Active MCP tools in deterministic config/sorted order. Never spawns lazy stdio servers. */
 	private resolveCatalog(): McpCatalogEntry[] {
 		const entries: McpCatalogEntry[] = [];
 		const orderedNames: string[] = [];
@@ -1256,7 +1256,6 @@ export class McpManager {
 			const conn = this.conns.get(server);
 			if (!conn || conn.status !== "ready") continue;
 			for (const t of conn.tools) {
-				if (entries.length >= MAX_TOTAL_MCP_TOOLS) return entries;
 				let exposedName = t.name;
 				for (let i = 2; usedNames.has(exposedName); i++) {
 					const suffix = `_${i}`;
@@ -1278,10 +1277,12 @@ export class McpManager {
 		return entries;
 	}
 
-	/** Tools of the connected servers, in deterministic config/sorted order, capped globally at MAX_TOTAL_MCP_TOOLS. */
-	toolDefs(): Record<string, ToolDef> {
+	/** Tools of the connected servers, in deterministic config/sorted order. */
+	toolDefs(only?: ReadonlySet<string>): Record<string, ToolDef> {
 		const defs: Record<string, ToolDef> = {};
+		if (only?.size === 0) return defs;
 		for (const e of this.resolveCatalog()) {
+			if (only && !only.has(e.name)) continue;
 			defs[e.name] = {
 				name: e.name,
 				description: e.fullDescription,
@@ -1297,14 +1298,19 @@ export class McpManager {
 		return defs;
 	}
 
-	/** Every MCP tool is offered to every session while its server is connected. */
+	/** All active names, including tools not yet loaded into any session. */
 	toolNames(): string[] {
 		return this.resolveCatalog().map((e) => e.name);
 	}
 
 	/** True when active MCP tools exceed MCP_DEFERRED_THRESHOLD and sessions should use on-demand loading via `mcp_search`. */
 	isDeferred(): boolean {
-		return this.resolveCatalog().length > MCP_DEFERRED_THRESHOLD;
+		let count = 0;
+		for (const conn of this.conns.values()) {
+			if (conn.status === "ready") count += conn.tools.length;
+			if (count > MCP_DEFERRED_THRESHOLD) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -1331,7 +1337,7 @@ export class McpManager {
 	}
 
 	/** Search cached/active MCP tool metadata without spawning lazy stdio processes. */
-	searchCatalog(opts?: { query?: string; server?: string; limit?: number }): McpSearchResult {
+	searchCatalog(opts?: { query?: string; server?: string; limit?: number; offset?: number }): McpSearchResult {
 		const catalog = this.resolveCatalog();
 		const servers = summarizeCatalogServers(catalog);
 		const serverFilter = opts?.server?.trim() ?? "";
@@ -1374,8 +1380,9 @@ export class McpManager {
 		const limit = typeof rawLimit === "number" && Number.isInteger(rawLimit)
 			? Math.max(1, Math.min(100, rawLimit))
 			: defaultLimit;
+		const offset = opts?.offset ?? 0;
 		return {
-			entries: matched.slice(0, limit),
+			entries: matched.slice(offset, offset + limit),
 			totalMatched: matched.length,
 			totalTools: catalog.length,
 			servers,
@@ -1625,7 +1632,7 @@ export class McpManager {
 			`Search and load deferred MCP tools into this session (${initialCatalog.length} active tools across ${initialServers.length} server(s): ${serverSummary}).`,
 			"Search by query and/or server, or omit both for an overview. Schemas load on demand.",
 			"Use load (exact mcp_<server>_<tool> names) or loadServer (server name), together or separately, with or without search.",
-			"Loaded tools are callable from the next step for the rest of this session.",
+			`Loaded tools are callable from the next step for the rest of this session (up to ${MAX_SESSION_MCP_TOOLS} MCP tools). If a batch does not fit, no new tools are loaded.`,
 			"Servers marked `guide` return usage guides on load; repeat loadServer to reread.",
 		].join("\n");
 
@@ -1645,7 +1652,7 @@ export class McpManager {
 					const serverListText = summarizeCatalogServers(catalog).map((s) => `${s.name} (${s.count})`).join(", ") || "none";
 
 					const hasLoadIntent = params.load !== undefined || params.loadServer !== undefined;
-					const hasSearchIntent = params.query !== undefined || params.server !== undefined || !hasLoadIntent;
+					const hasSearchIntent = params.query !== undefined || params.server !== undefined || params.offset !== undefined || !hasLoadIntent;
 
 					const toLoad = new Set<string>();
 					const notFoundSet = new Set<string>();
@@ -1674,9 +1681,9 @@ export class McpManager {
 						}
 					}
 
-					const { loaded, alreadyLoaded } = hasLoadIntent
+					const { loaded, alreadyLoaded, remaining } = hasLoadIntent
 						? hooks.load([...toLoad])
-						: { loaded: [] as string[], alreadyLoaded: [] as string[] };
+						: { loaded: [], alreadyLoaded: [] };
 					const notFound = [...notFoundSet];
 
 					const sections: string[] = [];
@@ -1691,6 +1698,12 @@ export class McpManager {
 						}
 						if (alreadyLoaded.length) {
 							loadLines.push(`Already loaded in this session: ${alreadyLoaded.join(", ")}`);
+						}
+						if (remaining !== undefined) {
+							loadLines.push(`No new tools loaded: this session has ${remaining} of ${MAX_SESSION_MCP_TOOLS} MCP slots free. ` +
+								(remaining ? "Retry with fewer exact names in load instead of loadServer." : "Use a new session to load other tools."));
+							// Allow an explicit guide re-read only if the session already has tools from that server.
+							if (!alreadyLoaded.some((t) => toolToServer.get(t) === explicitServer)) explicitServer = undefined;
 						}
 						if (notFound.length) {
 							loadLines.push(`Not found: ${notFound.join(", ")} (available servers: ${serverListText})`);
@@ -1793,12 +1806,14 @@ export class McpManager {
 					}
 
 					if (hasSearchIntent) {
-						const res = this.searchCatalog({ query: params.query, server: params.server, limit: params.limit });
+						const res = this.searchCatalog(params);
 						matchedCount = res.totalMatched;
 						const currentlyLoaded = hooks.getLoaded();
 						const availText = res.servers.map((s) => `${s.name} (${s.count})`).join(", ") || "none";
 						if (res.unknownServer) {
 							sections.push(`No ready MCP server named "${res.unknownServer}". Available servers: ${availText}`);
+						} else if (res.entries.length === 0 && res.totalMatched > 0) {
+							sections.push(`No more results. ${res.totalMatched} tools matched; start at offset 0.`);
 						} else if (res.entries.length === 0) {
 							const qPart = params.query?.trim() ? ` query "${params.query.trim()}"` : "";
 							const sPart = params.server?.trim() ? ` on server "${params.server.trim()}"` : "";
@@ -1840,8 +1855,9 @@ export class McpManager {
 									}
 								}
 							}
-							if (res.totalMatched > res.entries.length) {
-								lines.push(`\nShowing ${res.entries.length} of ${res.totalMatched} matching tools. Narrow with \`query\`, \`server\`, or a higher \`limit\`.`);
+							const next = (params.offset ?? 0) + res.entries.length;
+							if (next < res.totalMatched) {
+								lines.push(`\nShowing ${res.entries.length} of ${res.totalMatched} matching tools. Continue with offset ${next} or narrow by query/server.`);
 							}
 							sections.push(lines.join("\n"));
 						}
@@ -1853,6 +1869,7 @@ export class McpManager {
 							loaded,
 							alreadyLoaded,
 							notFound,
+							...(remaining !== undefined ? { remaining } : {}),
 							...(guidedServers.length ? { guided: guidedServers } : {}),
 							...(instructedKeys.length ? { instructed: instructedKeys } : {}),
 							...(matchedCount !== undefined ? { matched: matchedCount } : {}),

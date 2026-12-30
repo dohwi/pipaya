@@ -93,7 +93,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Subagents | `subagents.ts` ([delegate.md](delegate.md)) |
 | Messages between sessions | `peers.ts`, `peer-batches.ts`, `peer-inbox.ts` |
 | Schedules and goals | `scheduler.ts`, `goals.ts` |
-| MCP | `mcp.ts`, `mcp-tool.ts`, `mcp-skills.ts` |
+| MCP | `mcp.ts` keeps discovery independent of the per-session schema budget. `sessions.ts` reserves space for explicit and deferred tools before loading, including on restore. `mcp-tool.ts` manages servers; `mcp-skills.ts` serves skill metadata. |
 | Extensions | `extensions/` (`host.ts`, public API in `types.ts`) |
 | Login, devices, access | `auth-policy.ts`, `device-tokens.ts`, `pairing.ts`, `http-hooks.ts` |
 | Custom model settings | API connections are curated lists. Reads, startup and CLI polling never import models. Explicit discovery previews changes in the form; saving commits availability and rows together. Forms echo a revision of the saved metadata, availability and key list (order, labels, caps, primary presence and masked proxy URLs; never secret material or cooldowns). Stale forms fail without overwriting another editor; revisioned saves and agent edits recheck references before removing IDs. Explicit refresh merges new IDs and marks missing upstream IDs unavailable without touching tuned fields. `server-settings.ts` exposes metadata only; `sessions.ts` requires an interactive turn and checks the owner policy before each mutation. Only an authenticated owner composer send can start an auto-approved turn; mixing other senders or disabling automatic approval revokes it. The `ask_user` switch alone cannot authorize a write. `configuration.ts` rechecks before commit, and a provider event invalidates model caches. |
