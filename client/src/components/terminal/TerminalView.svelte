@@ -1,6 +1,6 @@
 <script lang="ts">
 	import "@xterm/xterm/css/xterm.css";
-	import { Terminal, type ITheme } from "@xterm/xterm";
+	import { Terminal, type IBufferRange, type ITheme } from "@xterm/xterm";
 	import { FitAddon } from "@xterm/addon-fit";
 	import { onMount } from "svelte";
 	import { t } from "../../lib/i18n";
@@ -10,6 +10,10 @@
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
+	import Modal from "../ui/Modal.svelte";
+	import DialogBody from "../ui/DialogBody.svelte";
+	import DialogFooter from "../ui/DialogFooter.svelte";
+	import { cellAt, extend, needsPasteReview, wordAt } from "../../lib/terminal-selection";
 	import TerminalKeybar from "./TerminalKeybar.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { isTouch } from "../../lib/format";
@@ -46,6 +50,132 @@
 	let toggleKeyboard: (() => void) | undefined;
 	let toBottom: (() => void) | undefined;
 	const appCursor = () => !!term?.modes.applicationCursorKeysMode;
+
+	// The renderer owns the selection. Position the two touch targets from its buffer coordinates,
+	// not the DOM text (soft wraps, wide glyphs and scrollback all differ from DOM offsets).
+	const edges = ["start", "end"] as const;
+	type Grip = Point & { flip: boolean };
+	let handles = $state<{ start: Grip | null; end: Grip | null }>();
+	type Point = { x: number; y: number };
+	let dragging: { edge: "start" | "end"; dx: number; dy: number } | undefined;
+	function screenRect() {
+		return host?.querySelector(".xterm-screen")?.getBoundingClientRect();
+	}
+	function syncHandles() {
+		const range = term?.getSelectionPosition();
+		const rect = range && screenRect();
+		if (!term || !range || !rect || !host || !showBar || status === "exited") {
+			handles = undefined;
+			return;
+		}
+		const view = host.parentElement!.getBoundingClientRect();
+		const { cols, rows, buffer } = term;
+		const point = (cell: Point, start: boolean) => {
+			const row = cell.y - buffer.active.viewportY;
+			if (row < 0 || row >= rows) return null;
+			const x = rect.left - view.left + cell.x * rect.width / cols;
+			const y = rect.top - view.top + (row + 0.5) * rect.height / rows;
+			return { x, y, flip: start ? y < 28 : y > view.height - 28 };
+		};
+		handles = { start: point(range.start, true), end: point(range.end, false) };
+	}
+	function grid(xt: Terminal, x: number, y: number) {
+		const rect = screenRect();
+		if (!rect?.width || !rect.height) return;
+		return {
+			x: Math.max(0, Math.min(xt.cols - 1, Math.floor((x - rect.left) * xt.cols / rect.width))),
+			y: xt.buffer.active.viewportY + Math.max(0, Math.min(xt.rows - 1, Math.floor((y - rect.top) * xt.rows / rect.height))),
+		};
+	}
+	function select(xt: Terminal, { start, end }: IBufferRange) {
+		const length = (end.y - start.y) * xt.cols + end.x - start.x;
+		if (length <= 0) return;
+		xt.select(start.x, start.y, length);
+		// xterm can skip onSelectionChange when the same range is selected again after clearSelection().
+		syncHandles();
+	}
+	function grab(e: PointerEvent & { currentTarget: HTMLElement }, edge: "start" | "end") {
+		const point = handles?.[edge];
+		if (!point || !e.isPrimary) return;
+		e.preventDefault();
+		e.currentTarget.setPointerCapture(e.pointerId);
+		const view = e.currentTarget.parentElement!.getBoundingClientRect();
+		dragging = { edge, dx: view.left + point.x - e.clientX, dy: view.top + point.y - e.clientY };
+	}
+	function drag(e: PointerEvent) {
+		const range = term?.getSelectionPosition();
+		if (!dragging || !range || !term || !e.isPrimary) return;
+		const { edge, dx, dy } = dragging;
+		const cell = grid(term, e.clientX + dx + (edge === "end" ? -1 : 0), e.clientY + dy);
+		if (!cell) return;
+		range[edge] = cellAt(term.buffer.active, term.cols, cell)[edge];
+		select(term, range);
+	}
+	function selectLine() {
+		const range = term?.getSelectionPosition();
+		if (!term || !range) return;
+		const b = term.buffer.active;
+		let from = range.start.y, to = range.end.y;
+		while (from > 0 && b.getLine(from)?.isWrapped) from--;
+		while (b.getLine(to + 1)?.isWrapped) to++;
+		term.selectLines(from, to);
+	}
+	let copyMessage = $state("");
+	let clearMessage: ReturnType<typeof setTimeout> | undefined;
+	function copied(ok: boolean) {
+		// A regular toast would intercept the next long press or cover the Paste key.
+		copyMessage = ok ? t("복사했습니다") : t("복사하지 못했습니다");
+		clearTimeout(clearMessage);
+		clearMessage = setTimeout(() => (copyMessage = ""), 1400);
+	}
+	async function copySelection() {
+		const xt = term;
+		const text = xt?.getSelection();
+		if (!text || !xt) {
+			copied(false);
+			return;
+		}
+		const keepFocus = document.activeElement === xt.textarea;
+		const ok = await copyText(text);
+		if (term !== xt) return;
+		// The plain HTTP fallback temporarily selects a textarea outside xterm.
+		if (keepFocus && focused && document.activeElement === document.body) xt.textarea?.focus({ preventScroll: true });
+		if (ok && xt.getSelection() === text) xt.clearSelection();
+		copied(ok);
+	}
+
+	let pasteDraft = $state<string | null>(null);
+	let reading: object | undefined;
+	let replaying = $state(0);
+	function paste(text: string) {
+		if (!text || !term || replaying || status !== "open" || !focused) return;
+		mods = { ctrl: false, alt: false, shift: false };
+		term.paste(text);
+		pasteDraft = null;
+	}
+	async function readPaste() {
+		if (reading || !focused || status !== "open") return;
+		const request = {};
+		reading = request;
+		copyMessage = "";
+		let text = "";
+		try {
+			text = await navigator.clipboard.readText();
+		} catch {
+			// Plain HTTP and some webviews only allow the system Paste menu in an editable field.
+		}
+		if (request !== reading) return;
+		reading = undefined;
+		if (!term || !focused || status !== "open") return;
+		if (!text || replaying || needsPasteReview(text)) pasteDraft = text;
+		else paste(text);
+	}
+	$effect(() => {
+		if (!focused || status !== "open") {
+			reading = undefined;
+			pasteDraft = null;
+		}
+	});
 
 	function css(name: string, fallback: string) {
 		return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -169,7 +299,7 @@
 		let disposed = false;
 		let fresh = true;
 		/** The next binary message is the server's kept output; how many of those xterm is still working through. */
-		let replayNext = false, replaying = 0;
+		let replayNext = false;
 		const OPEN_TIMEOUT_MS = 15_000;
 
 		const send = (msg: unknown) => {
@@ -344,20 +474,57 @@
 		const scrollBy = (lines: number) => {
 			if (!lines) return;
 			if (xt.buffer.active.type === "alternate") {
+				if (handles) return; // selection gestures must never send keys to a running program
 				// Full-screen apps (vim, less) have no scrollback: the arrow keys scroll them
 				const seq = keySequence(lines < 0 ? "up" : "down", {}, appCursor());
 				input(seq.repeat(Math.min(Math.abs(lines), 8)));
 			} else xt.scrollLines(lines);
 		};
+		let hold: ReturnType<typeof setTimeout> | undefined;
+		let anchor: IBufferRange | undefined;
+		let sx = 0, selecting = false;
+		const onSelection = xt.onSelectionChange(() => {
+			if (showBar && xt.hasSelection()) cancelAnimationFrame(glide);
+			syncHandles();
+		});
+		const onRender = xt.onRender(() => { if (handles) syncHandles(); });
+		const suppressMenu = (e: Event) => {
+			if (hold || selecting || (handles && e instanceof PointerEvent && e.pointerType === "touch")) {
+				e.preventDefault();
+				e.stopPropagation();
+			}
+		};
+		const cancelHold = () => {
+			clearTimeout(hold);
+			hold = undefined;
+		};
 		const tStart = (e: TouchEvent) => {
+			cancelHold();
+			copyMessage = "";
+			anchor = undefined;
+			selecting = false;
 			cancelAnimationFrame(glide);
-			if (e.touches.length === 2) {
+			if (e.touches.length >= 2) {
+				if (handles) xt.clearSelection();
 				pinch0 = dist(e);
 				pinchSize = app.prefs.terminal.fontSize;
 				moved = true;
 				return;
 			}
+			sx = e.touches[0].clientX;
 			sy = e.touches[0].clientY;
+			if (showBar) {
+				hold = setTimeout(() => {
+					cancelHold();
+					const cell = grid(xt, sx, sy);
+					if (!cell) return;
+					anchor = wordAt(xt.buffer.active, xt.cols, cell) ?? undefined;
+					if (anchor) {
+						selecting = true;
+						select(xt, anchor);
+					}
+				}, 420);
+			}
 			carry = vel = 0;
 			lastT = e.timeStamp;
 			moved = false;
@@ -369,10 +536,18 @@
 				if (size !== app.prefs.terminal.fontSize) app.prefs.setTerminal({ fontSize: size });
 				return;
 			}
-			if (e.touches.length !== 1) return;
+			if (e.touches.length !== 1 || pinch0) return;
+			const x = e.touches[0].clientX;
+			if (selecting) {
+				e.preventDefault();
+				const cell = grid(xt, x, e.touches[0].clientY);
+				if (anchor && cell) select(xt, extend(anchor, cellAt(xt.buffer.active, xt.cols, cell)));
+				return;
+			}
 			const y = e.touches[0].clientY;
 			const dy = y - sy;
-			if (!moved && Math.abs(dy) < 6) return;
+			if (!moved && Math.hypot(x - sx, dy) < 8) return;
+			cancelHold();
 			moved = true;
 			e.preventDefault();
 			const dt = Math.max(1, e.timeStamp - lastT);
@@ -384,8 +559,16 @@
 			scrollBy(r.lines);
 		};
 		const tEnd = (e: TouchEvent) => {
+			cancelHold();
 			if (e.touches.length) return;
-			pinch0 = 0;
+			if (e.type === "touchcancel" || pinch0 || selecting || (handles && !moved)) {
+				if (e.cancelable) e.preventDefault();
+				if (!selecting && !moved && e.type === "touchend") xt.clearSelection();
+				pinch0 = 0;
+				selecting = false;
+				anchor = undefined;
+				return;
+			}
 			if (!moved || Math.abs(vel) < 0.3 || e.timeStamp - lastT > 80) return;
 			let v = vel * 16;
 			let c = 0;
@@ -405,6 +588,7 @@
 			e.stopPropagation();
 		};
 		const ts = stop(tStart), tm = stop(tMove), te = stop(tEnd);
+		host.addEventListener("contextmenu", suppressMenu, true);
 		host.addEventListener("touchstart", ts, opts);
 		host.addEventListener("touchmove", tm, opts);
 		host.addEventListener("touchend", te, opts);
@@ -426,6 +610,10 @@
 			window.removeEventListener("orientationchange", later);
 			onScroll.dispose();
 			onWrite.dispose();
+			cancelHold();
+			onSelection.dispose();
+			onRender.dispose();
+			host?.removeEventListener("contextmenu", suppressMenu, true);
 			host?.removeEventListener("touchstart", ts, opts);
 			host?.removeEventListener("touchmove", tm, opts);
 			host?.removeEventListener("touchend", te, opts);
@@ -444,10 +632,21 @@
 <div class="term" data-terminal={targetId}>
 	<div class="view">
 		<div class="screen" bind:this={host}></div>
+		{#if handles}
+			{#each edges as side}
+				{@const point = handles[side]}
+				{#if point}
+					<!-- Touch hit area only. Keyboard selection remains xterm's. -->
+					<span aria-hidden="true" class="grip" class:start={side === "start"} class:flip={point.flip} style:left="{point.x}px" style:top="{point.y}px"
+						onpointerdown={(e) => grab(e, side)} onpointermove={drag} onlostpointercapture={() => (dragging = undefined)}></span>
+				{/if}
+			{/each}
+		{/if}
 		{#if lost || status === "connecting"}
 			<div class="note" class:first={!lost} role="status"><Spinner size={14} />{lost ? t("터미널에 다시 연결하는 중…") : t("연결하는 중…")}</div>
 		{/if}
-		{#if scrolledUp}
+		{#if copyMessage}<div class="note copied" role="status">{copyMessage}</div>{/if}
+		{#if !handles && scrolledUp}
 			<!-- pointerdown is cancelled so the terminal keeps its focus, and a phone its keyboard -->
 			<button class="jump tap" onpointerdown={(e) => e.preventDefault()} onclick={() => toBottom?.()} in:fadeIn out:fadeOut aria-label={t("맨 아래로")} data-tip={t("맨 아래로")}>
 				<Icon name="arrow-down" />
@@ -459,6 +658,13 @@
 			<span role="status">{exitCode === null ? t("셸이 종료되었습니다") : t("셸이 종료되었습니다 (코드 {code})", { code: exitCode })}</span>
 			<Button size="sm" onclick={() => app.dropTerminal(terminal.id)}>{t("터미널 닫기")}</Button>
 		</div>
+	{:else if showBar && handles}
+		<div class="selection" role="toolbar" tabindex="-1" aria-label={t("선택")} onpointerdown={(e) => e.preventDefault()}>
+			<Button variant="ghost" size="sm" onclick={() => term?.clearSelection()}>{t("취소")}</Button>
+			<Button variant="ghost" size="sm" onclick={selectLine}>{t("줄 선택")}</Button>
+			<Button variant="ghost" size="sm" onclick={() => term?.selectAll()}>{t("전체 선택")}</Button>
+			<Button variant="primary" size="sm" onclick={copySelection}><Icon name="copy" />{t("복사")}</Button>
+		</div>
 	{:else if showBar}
 		<TerminalKeybar
 			bind:mods
@@ -466,11 +672,69 @@
 			off={lost}
 			onsend={(d) => sendInput?.(d)}
 			onkeyboard={() => toggleKeyboard?.()}
+			onpaste={readPaste}
 		/>
 	{/if}
 </div>
 
+{#if pasteDraft !== null}
+	<Modal title={t("터미널에 붙여넣기")} onclose={() => (pasteDraft = null)} width="s" portal sheet={false}>
+		<DialogBody>
+			<textarea class="field" rows="4" aria-label={t("붙여넣기")} placeholder={t("여기를 길게 눌러 붙여넣으세요")} bind:value={pasteDraft} spellcheck={false} autocapitalize="off" autocomplete="off"></textarea>
+			{#if needsPasteReview(pasteDraft)}<p class="warning">{t("줄바꿈이나 제어 문자가 있으면 명령이 실행될 수 있습니다.")}</p>{/if}
+		</DialogBody>
+		<DialogFooter>
+			<Button variant="primary" disabled={!pasteDraft || !!replaying || status !== "open"} onclick={() => paste(pasteDraft ?? "")}>{t("붙여넣기")}</Button>
+		</DialogFooter>
+	</Modal>
+{/if}
+
 <style>
+	.selection {
+		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px;
+		/* Match the helper bar, including the home indicator: xterm clears selection on a row resize. */
+		padding: 0 16px var(--sab);
+		height: calc(var(--control-h-sm) + 9px + var(--sab));
+		border-top: 1px solid var(--border);
+		background: var(--bg-elev);
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.selection :global(.btn) { height: 36px; padding-inline: 8px; flex: none; }
+	.warning { margin: 0; color: var(--warn); font-size: var(--fs-sm); }
+	.grip {
+		position: absolute;
+		z-index: 3;
+		width: 36px;
+		height: 36px;
+		transform: translate(-12px, -8px);
+		touch-action: none;
+		cursor: grab;
+	}
+	.grip::before, .grip::after {
+		content: "";
+		position: absolute;
+		background: var(--info);
+		left: 12px;
+		top: 0;
+		width: 2px;
+		height: 16px;
+	}
+	.grip::after {
+		top: 16px;
+		width: 12px;
+		height: 12px;
+		border-radius: 0 50% 50%;
+	}
+	.grip.start { transform: translate(-24px, -28px) rotate(180deg); }
+	/* Keep both handles within reach at the edges of the viewport. */
+	.grip.start.flip { transform: translate(-24px, -8px) scaleX(-1); }
+	.grip.flip:not(.start) { transform: translate(-12px, -28px) scaleY(-1); }
+
 	.term {
 		flex: 1;
 		min-height: 0;
@@ -485,6 +749,7 @@
 		min-height: 0;
 		position: relative;
 		display: flex;
+		overflow: hidden;
 	}
 	.screen {
 		flex: 1;
@@ -493,6 +758,7 @@
 		overflow: hidden;
 		margin: 4px 4px 4px 16px; /* text starts on the same 16px line as the tabs above and the conversation column */
 		touch-action: none;
+		-webkit-touch-callout: none;
 		overscroll-behavior: contain;
 	}
 	.screen :global(.xterm) {
@@ -524,6 +790,7 @@
 		z-index: 5;
 		pointer-events: none;
 	}
+	.note.copied { top: auto; bottom: 12px; }
 	/* A terminal usually connects in a few ms: name the wait only when there is one, instead of flashing it on every open */
 	.note.first {
 		animation: appear 1ms 400ms backwards;
