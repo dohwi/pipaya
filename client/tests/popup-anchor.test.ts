@@ -214,3 +214,11 @@ describe("composerPopup", () => {
 		}
 	});
 });
+
+
+test("fractional composer origins keep both popup edges on whole layout pixels", () => {
+	const above = placePopup({ ...oneLine, boxTop: 600.5, boxBottom: 640.5 });
+	expect(above.bottom).toBe(47.5);
+	const below = placePopup({ ...oneLine, boxTop: 10.5, boxBottom: 50.5, anchorTop: 22.5, anchorBottom: 46.5 });
+	expect(below.top).toBe(43.5);
+});
