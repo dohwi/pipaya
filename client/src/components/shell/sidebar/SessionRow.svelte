@@ -150,6 +150,25 @@
 		.marks { flex-direction: column; }
 		.marks > span { height: 16px; }
 	}
+	/* If a clock would displace the name, use the empty first column before the fold
+	   or branch. The row, not the size container, positions these marks. */
+	@container sidebar-list (width < 196px) {
+		:global(.item.tab) .marks {
+			position: absolute;
+			left: 0;
+			margin: 0;
+			flex-direction: column;
+		}
+		.marks > span { height: 16px; }
+		/* Only borrow the 8px padding before the action. */
+		.copy.identified .handle :global(.who) {
+			max-width: min(var(--handle-max), calc(100% + 8px));
+		}
+	}
+	/* Only reclaim the metadata gap when the remaining width cannot show a title. */
+	@container session-row (width < 48px) {
+		.identified { gap: 0; }
+	}
 	/* Inline rename owns the entire text area, even if the title was hidden. */
 	.copy:has(:global(.inline-rename)) .handle,
 	.copy:has(:global(.inline-rename)) .from {

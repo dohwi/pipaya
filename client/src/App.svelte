@@ -1009,8 +1009,8 @@
 			left: 0;
 			top: 0;
 			bottom: 0;
-			/* A visible scrim even when CSS zoom leaves fewer than 320 layout px. */
-			width: min(clamp(320px, var(--vw) * 0.8, 400px), var(--vw) * 0.9);
+			/* At high zoom keep up to 200px for the tree, leaving at least 8px of scrim. */
+			width: min(clamp(320px, var(--vw) * 0.8, 400px), max(var(--vw) * 0.9, min(200px, var(--vw) - 8px)));
 			translate: -102% 0;
 			transition: translate var(--motion-normal) var(--ease);
 			box-shadow: none;
