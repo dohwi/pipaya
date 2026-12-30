@@ -186,8 +186,9 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 }
 
 /** Keep automatic headers out of saved manual membership. A pending repo lookup, an explicit
- * opt-out or a path without a real parent stays standalone. Git owns its root on collisions. */
-export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}): SidebarBlock[] {
+ * opt-out or a path without a real parent stays standalone. Git owns its root on collisions.
+ * When sorting closed members too, only a listed folder can displace its own parent header. */
+export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}, listed: ReadonlySet<string> = new Set(dirs.map(d => d.path))): SidebarBlock[] {
 	const blocks = projectBlocks(dirs, repos, over);
 	const separate = new Set(over.ungrouped);
 	const roots = new Set(blocks.flatMap((b) => b.kind === "project" ? [b.root] : repos[b.dir.path]?.root ?? []));
@@ -206,7 +207,7 @@ export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: Pro
 		}
 		const parent = repo === null && /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)
 			? path.replace(/[\\/]+$/, "").replace(/[\\/]+[^\\/]+$/, "") : "";
-		if (!parent || /^[A-Za-z]:$/.test(parent) || roots.has(parent)) {
+		if (!parent || /^[A-Za-z]:$/.test(parent) || roots.has(parent) || listed.has(parent)) {
 			tree.push(b);
 			continue;
 		}
@@ -218,7 +219,8 @@ export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: Pro
 			tree.push({ kind: "project", root: parent, parent: true, dirs: siblings });
 		}
 	}
-	return tree;
+	// A parent header earns its slot only when it actually groups siblings.
+	return tree.map((b) => b.kind === "project" && b.parent && b.dirs.length === 1 ? { kind: "dir", dir: b.dirs[0]! } : b);
 }
 
 /** Where a block stands in the saved order: the earliest place of its folders. */

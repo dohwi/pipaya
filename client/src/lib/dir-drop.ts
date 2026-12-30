@@ -202,12 +202,15 @@ function isAdjacentInPlace(fromIdx: number, toIdx: number, edge: "before" | "aft
 /** Put closed members immediately after their visible siblings before setDirOrder merges
  * hidden slots. Otherwise reopening a member of either side can undo a header move.
  * Use the same ownership rules as the tree; unknown repos keep their saved slots. */
-export function includeClosedMembers(order: string[], source: string, targetId: string, saved: readonly string[], repos: RepoMap, over: ProjectOverrides): string[] {
+export function includeClosedMembers(order: string[], sourceId: string, targetId: string, saved: readonly string[], repos: RepoMap, over: ProjectOverrides): string[] {
 	const placed = new Set(order);
 	const folders = [...new Set([...saved, ...order])].filter((path) => !isManualRoot(path)).map((path) => ({ path, tabs: [] }));
 	const after = new Map<string, string[]>();
-	for (const b of sidebarTree(folders, repos, over)) {
-		if (b.kind !== "project" || (b.root !== source && `project:${b.root}` !== targetId)) continue;
+	const moved = new Set([sourceId, targetId]);
+	for (const b of sidebarTree(folders, repos, over, placed)) {
+		if (b.kind !== "project") continue;
+		// A lone folder has a dir: id until its closed siblings reappear.
+		if (!moved.has(`project:${b.root}`) && !(b.parent && b.dirs.some(d => moved.has(`dir:${d.path}`)))) continue;
 		const anchor = b.manual && placed.has(b.root) ? b.root : b.dirs.find((d) => placed.has(d.path))?.path;
 		if (!anchor) continue;
 		const hidden = b.dirs.filter((d) => !placed.has(d.path)).map((d) => d.path);

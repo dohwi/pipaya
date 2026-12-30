@@ -106,9 +106,7 @@
 				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" data-tip={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
 			</button>
 		{/if}
-		{#if folded || dirs.length !== 1 || home !== dirs[0]?.path}
-			<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
-		{/if}
+		<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded}
 		<div class="fold projdirs" in:collapseIn out:collapseOut>
@@ -279,7 +277,7 @@
 		.proj.folded .cbadge {
 			transition: opacity var(--motion-fast) var(--ease-std);
 		}
-		.proj.folded:global([data-hovered]) .cbadge,
+		.proj.folded:is(:global([data-hovered]), :has(:global(:focus-visible))) .cbadge,
 		.proj.folded:has(:global(.dirnew.on)) .cbadge {
 			opacity: 0;
 		}

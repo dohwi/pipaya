@@ -343,13 +343,11 @@
 		if (!n) return;
 		const sid = n.server.id;
 		const rawDirOrder = (app.rawDirsByServer[sid] ?? n.dirs).map((d) => d.path);
+		const withClosed = (order: string[]) => includeClosedMembers(order, bid(kind, dragPath), drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
 		if (kind === "project") {
 			const members = n.projectLabels.get(dragPath)?.manual?.dirs ?? [];
 			const order = moveProjectBlock(n.blocks, rawDirOrder, dragPath, drop, members);
-			if (order) {
-				const placed = includeClosedMembers(order, dragPath, drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
-				app.sidebar.setDirOrder(sid, placed);
-			}
+			if (order) app.sidebar.setDirOrder(sid, withClosed(order));
 			return;
 		}
 		const res = applyDirDrop(
@@ -365,7 +363,11 @@
 			drop,
 		);
 		if (!res) return;
-		if (res.dirOrder) app.sidebar.setDirOrder(sid, res.dirOrder);
+		if (res.dirOrder) {
+			// A standalone row may have closed siblings. Leave joins and internal reorders alone.
+			const topLevel = !res.overrides && n.blocks.some(b => b.kind === "dir" && b.dir.path === dragPath);
+			app.sidebar.setDirOrder(sid, topLevel ? withClosed(res.dirOrder) : res.dirOrder);
+		}
 		if (res.overrides) app.sidebar.setOverrides(sid, res.overrides);
 		if (res.revealRoot) app.sidebar.reveal(projectKey(sid, res.revealRoot));
 		if (res.promotedFrom && res.revealRoot && app.tabProject?.serverId === sid && app.tabProject.root === res.promotedFrom) {
@@ -1122,6 +1124,7 @@
 		color: var(--text-faint);
 		opacity: 0;
 	}
+	:global(:where(.side) .proj:is([data-hovered], :has(:focus-visible)) .dirnew),
 	:global(:where(.side) .dir[data-hovered] .dirnew),
 	:global(:where(.side) .srvhead[data-hovered] .dirnew),
 	:global(:where(.side) .dirnew:focus-visible) {

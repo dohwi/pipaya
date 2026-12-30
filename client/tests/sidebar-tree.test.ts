@@ -1,6 +1,6 @@
 /**
  * `sidebarTree`: the rows of `projectBlocks`, with two rules on top — a lone folder of a repository is still a project at
- * its repository root, and folders outside any repository group under their real parent path (`parent: true`) where their
+ * its repository root, and non-repository siblings share an unlisted parent header (`parent: true`) where their
  * first folder stands. Hand-made projects still win, and a folder taken out of its project keeps its own row.
  */
 import { describe, expect, test } from "bun:test";
@@ -44,11 +44,11 @@ const rows = [dir("/w/notes", "n"), dir("/w/app-x", "x"), dir("/w/api", "b"), di
 
 describe("sidebarTree precedence", () => {
 	test("repositories and hand-made projects retain their members", () => {
-		expect(shape(sidebarTree(rows, repo))).toEqual(["P:/w[/w/notes]", "G:/w/app[/w/app,/w/app-x,/w/app/client]", "G:/w/api[/w/api,/w/api-x]", "P:/m[/m/docs]"]);
+		expect(shape(sidebarTree(rows, repo))).toEqual(["/w/notes", "G:/w/app[/w/app,/w/app-x,/w/app/client]", "G:/w/api[/w/api,/w/api-x]", "/m/docs"]);
 
 		// A hand-made project keeps its explicit order and inherits the worktrees of the repository it holds
 		const over: ProjectOverrides = { projects: [{ id: "p", name: "P", dirs: ["/w/app", "/m/docs"] }] };
-		expect(shape(sidebarTree(rows, repo, over))).toEqual(["P:/w[/w/notes]", "M:manual:p[/w/app,/w/app-x,/w/app/client,/m/docs]", "G:/w/api[/w/api,/w/api-x]"]);
+		expect(shape(sidebarTree(rows, repo, over))).toEqual(["/w/notes", "M:manual:p[/w/app,/w/app-x,/w/app/client,/m/docs]", "G:/w/api[/w/api,/w/api-x]"]);
 	});
 
 	test("a folder taken out of its project keeps a folder row; a hand-made project wins over a parent group", () => {
@@ -100,25 +100,39 @@ describe("sidebarTree: folders outside any repository group under their real par
 		expect(shape(sidebarTree([dir("/p/a", "1"), dir("/q/x", "2"), dir("/p/b", "3"), dir("/q/y", "4")], two))).toEqual(["P:/p[/p/a,/p/b]", "P:/q[/q/x,/q/y]"]);
 	});
 
-	test("a lone folder, and folders under different parents, keep their headers", () => {
-		expect(shape(sidebarTree([dir("/p/one", "o")], { "/p/one": null }))).toEqual(["P:/p[/p/one]"]);
-		expect(shape(sidebarTree([dir("/p/one", "o"), dir("/q/two", "t")], { "/p/one": null, "/q/two": null }))).toEqual(["P:/p[/p/one]", "P:/q[/q/two]"]);
+	test("a lone folder, and folders under different parents, stay standalone", () => {
+		expect(shape(sidebarTree([dir("/p/one", "o")], { "/p/one": null }))).toEqual(["/p/one"]);
+		expect(shape(sidebarTree([dir("/p/one", "o"), dir("/q/two", "t")], { "/p/one": null, "/q/two": null }))).toEqual(["/p/one", "/q/two"]);
+	});
+
+	test("a listed parent is never repeated as a header, even after more children appear", () => {
+		const paths = ["/home/u/workspace", "/home/u/workspace/app", "/home/u/workspace/lib"];
+		const r = Object.fromEntries(paths.map((p) => [p, null]));
+		for (const order of [paths.slice(0, 2), paths, [...paths].reverse()]) {
+			expect(shape(sidebarTree(order.map(p => dir(p)), r))).toEqual(order);
+		}
+	});
+
+	test("only confirmed non-repository siblings count toward the header", () => {
+		const dirs = [dir("/s/a"), dir("/s/b"), dir("/s/pending")];
+		expect(shape(sidebarTree(dirs, { "/s/a": null }))).toEqual(["/s/a", "/s/b", "/s/pending"]);
+		expect(shape(sidebarTree(dirs, r))).toEqual(["P:/s[/s/a,/s/b]", "/s/pending"]);
 	});
 
 	test("a repository folder and a plain sister under the same parent are no parent group", () => {
-		expect(shape(sidebarTree([dir("/w/notes", "n"), dir("/w/app", "a")], r))).toEqual(["P:/w[/w/notes]", "G:/w/app[/w/app]"]);
+		expect(shape(sidebarTree([dir("/w/notes", "n"), dir("/w/app", "a")], r))).toEqual(["/w/notes", "G:/w/app[/w/app]"]);
 	});
 
 	test("an explicitly ungrouped folder keeps its own row and leaves its sister alone", () => {
 		const plain: RepoMap = { "/s/a": null, "/s/b": null };
-		expect(shape(sidebarTree([dir("/s/a", "1"), dir("/s/b", "2")], plain, { ungrouped: ["/s/b"] }))).toEqual(["P:/s[/s/a]", "/s/b"]);
+		expect(shape(sidebarTree([dir("/s/a", "1"), dir("/s/b", "2")], plain, { ungrouped: ["/s/b"] }))).toEqual(["/s/a", "/s/b"]);
 		expect(shape(sidebarTree([dir("/s/a", "1"), dir("/s/b", "2")], plain, { ungrouped: ["/s/a", "/s/b"] }))).toEqual(["/s/a", "/s/b"]);
 	});
 
 	test("Windows siblings group under their parent path", () => {
 		const win: RepoMap = { "C:\\w\\app": null, "C:\\w\\docs": null };
 		expect(shape(sidebarTree([dir("C:\\w\\docs", "d"), dir("C:\\w\\app", "a")], win))).toEqual(["P:C:/w[C:\\w\\docs,C:\\w\\app]"]);
-		expect(shape(sidebarTree([dir("C:\\w\\docs", "d")], win))).toEqual(["P:C:/w[C:\\w\\docs]"]);
+		expect(shape(sidebarTree([dir("C:\\w\\docs", "d")], win))).toEqual(["C:\\w\\docs"]);
 	});
 });
 
@@ -134,14 +148,14 @@ describe("projectHomeDir of a parent group", () => {
 });
 
 test("automatic headers use the parent leaf and never add it to membership or saved order", () => {
-	const paths = ["/work/home/lab", "/work/other/wiki"];
-	const repos = { "/work/home/lab": null, "/work/other/wiki": null };
+	const paths = ["/work/home/lab", "/work/home/web", "/work/other/wiki", "/work/other/docs"];
+	const repos = Object.fromEntries(paths.map((p) => [p, null]));
 	const blocks = sidebarTree(paths.map((path) => dir(path)), repos);
 	expect(indexProjectLabels(blocks, [], undefined, () => undefined).get("/work/home")?.name).toBe("home");
-	expect(moveProjectBlock(blocks, paths, "/work/home", { id: "project:/work/other", place: "after" }, [])).toEqual([...paths].reverse());
+	expect(moveProjectBlock(blocks, paths, "/work/home", { id: "project:/work/other", place: "after" }, [])).toEqual([...paths.slice(2), ...paths.slice(0, 2)]);
 	const ctx = { blocks, repos, overrides: {}, dirOrder: paths, labelOf: String, projectNameOf: String, newId: () => "combined" };
-	const joined = applyDirDrop(ctx, paths[1]!, { id: "project:/work/home", place: "over" });
-	expect(joined?.overrides?.projects[0]?.dirs).toEqual(paths);
+	const joined = applyDirDrop(ctx, paths[2]!, { id: "project:/work/home", place: "over" });
+	expect(joined?.overrides?.projects[0]?.dirs).toEqual(paths.slice(0, 3));
 });
 
 const { SidebarState } = await loadRunes<typeof import("../src/lib/sidebar.svelte")>("sidebar.svelte");
@@ -149,21 +163,40 @@ const { SidebarState } = await loadRunes<typeof import("../src/lib/sidebar.svelt
 for (const git of [false, true]) {
 	for (const place of ["before", "after"] as const) {
 		test(`reopening a closed ${git ? "checkout" : "sibling"} after moving ${place} another header retains the new order`, () => {
-			const visible = ["/s/a", "/w/x"];
-			const saved = ["/s/c", ...visible, "/s/separate", "/s/manual"];
+			const visible = ["/s/a", "/s/b", "/w/x", "/w/y"];
+			const saved = ["/s/c", ...visible, "/s", "/s/separate", "/s/manual"];
 			const repos = Object.fromEntries(saved.map((p) => [p, git && p.startsWith("/s/") ? checkout("/s", p, "dev", false) : null]));
 			const over = { ungrouped: ["/s/separate"], projects: [{ id: "m", name: "M", dirs: ["/s/manual", "/other"] }] };
 			const tree = (paths: string[]) => sidebarTree(paths.map((path) => dir(path)), repos, over);
 			const source = place === "before" ? "/w" : "/s";
 			const target = place === "before" ? "/s" : "/w";
 			const order = moveProjectBlock(tree(visible), visible, source, { id: `project:${target}`, place }, [])!;
-			const placed = includeClosedMembers(order, source, `project:${target}`, saved, repos, over);
-			expect(placed).toEqual(["/w/x", "/s/a", "/s/c"]);
+			const placed = includeClosedMembers(order, `project:${source}`, `project:${target}`, saved, repos, over);
+			expect(placed).toEqual(["/w/x", "/w/y", "/s/a", "/s/c", "/s/b"]);
 			const state = new SidebarState();
 			state.dirOrder = { test: saved };
 			state.setDirOrder("test", placed);
-			expect(state.dirOrder.test).toEqual([...placed, "/s/separate", "/s/manual"]);
-			expect(shape(tree(state.dirOrder.test!))[0]).toBe("P:/w[/w/x]");
+			expect(state.dirOrder.test).toEqual([...placed, "/s", "/s/separate", "/s/manual"]);
+			expect(shape(tree(state.dirOrder.test!.filter(p => p !== "/s")))[0]).toBe("P:/w[/w/x,/w/y]");
+		});
+	}
+}
+
+for (const grouped of [false, true]) {
+	for (const place of ["before", "after"] as const) {
+		test(`closed siblings keep their slot when a lone folder moves ${place} a ${grouped ? "project" : "folder"} or vice versa`, () => {
+			const visible = grouped ? ["/s/a", "/s/b", "/w/x"] : ["/s/a", "/w/x"];
+			const saved = ["/s/c", "/w/y", ...visible];
+			const repos = Object.fromEntries(saved.map(p => [p, null]));
+			const tree = (paths: string[]) => sidebarTree(paths.map(p => dir(p)), repos);
+			const blocks = tree(visible);
+			const s = grouped ? "project:/s" : "dir:/s/a";
+			const source = place === "before" ? "dir:/w/x" : s;
+			const drop = { id: place === "before" ? s : "dir:/w/x", place };
+			const ctx = { blocks, dirOrder: visible, repos, overrides: {}, labelOf: String, projectNameOf: String };
+			const order = source === "project:/s" ? moveProjectBlock(blocks, visible, "/s", drop, []) : applyDirDrop(ctx, source.slice(4), drop)?.dirOrder;
+			const placed = includeClosedMembers(order!, source, drop.id, saved, repos, {});
+			expect(shape(tree(placed))).toEqual(["P:/w[/w/x,/w/y]", grouped ? "P:/s[/s/a,/s/c,/s/b]" : "P:/s[/s/a,/s/c]"]);
 		});
 	}
 }
