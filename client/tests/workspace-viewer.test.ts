@@ -25,7 +25,7 @@ describe("workspace-viewer recent edits", () => {
 	it("returns no changes for an empty session", () => {
 		const res = deriveLatestTurnEdits(fakeChat([]), "/repo");
 		expect(res.changes).toEqual([]);
-		expect(res.turnKey).toBeNull();
+		expect(res.diffs.size).toBe(0);
 	});
 
 	it("returns only the latest editing turn and ignores earlier turns or errored edits", () => {
@@ -82,9 +82,9 @@ describe("workspace-viewer recent edits", () => {
 			{ kind: "user", key: "new", seq: 4, text: "follow up", images: [], files: [], ts: 4 },
 		];
 		Object.defineProperty(items, 0, { get() { throw new Error("read past latest edit"); } });
-		expect(deriveLatestTurnEdits(fakeChat(items), "/repo").turnKey).toBe("edited|call:a.ts");
+		expect(deriveLatestTurnEdits(fakeChat(items), "/repo").changes.map((c) => c.path)).toEqual(["a.ts"]);
 		// A paged transcript can start in the middle of an editing turn, before any loaded prompt.
-		expect(deriveLatestTurnEdits(fakeChat(items.slice(2)), "/repo").turnKey).toBe("turn:0|call:a.ts");
+		expect(deriveLatestTurnEdits(fakeChat(items.slice(2)), "/repo").changes.map((c) => c.path)).toEqual(["a.ts"]);
 	});
 
 	it("extracts multiple hunks from edit.edits[] calls", () => {

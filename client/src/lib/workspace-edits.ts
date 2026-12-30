@@ -184,11 +184,10 @@ export function deriveLatestTurnEdits(
 	workDir: string,
 	contentFor?: (path: string) => string | undefined,
 ): {
-	turnKey: string | null;
 	changes: WorkspaceChange[];
 	diffs: Map<string, WorkspaceDiffData>;
 } {
-	if (!chat || chat.items.length === 0) return { turnKey: null, changes: [], diffs: new Map() };
+	if (!chat || chat.items.length === 0) return { changes: [], diffs: new Map() };
 
 	// Walk one prompt at a time from the tail. Once an editing turn is found, older
 	// history cannot affect the result. Keep calls within each turn in execution order.
@@ -196,10 +195,8 @@ export function deriveLatestTurnEdits(
 	for (let end = items.length; end > 0;) {
 		let start = end - 1;
 		while (start > 0 && items[start]!.kind !== "user") start--;
-		const first = items[start]!;
 		const changesMap = new Map<string, WorkspaceChange>();
 		const diffs = new Map<string, WorkspaceDiffData>();
-		const sigParts: string[] = [first.kind === "user" ? first.key : "turn:0"];
 
 		for (let i = start; i < end; i++) {
 			const item = items[i]!;
@@ -218,7 +215,6 @@ export function deriveLatestTurnEdits(
 					run?.state === "pending" ||
 					run?.state === "awaiting_input" ||
 					(item.streaming && (!run || run.state !== "done"));
-				sigParts.push(`${block.id || block.name}:${path}`);
 
 				let change = changesMap.get(path);
 				if (!change) {
@@ -284,7 +280,6 @@ export function deriveLatestTurnEdits(
 
 		if (changesMap.size > 0) {
 			return {
-				turnKey: sigParts.join("|"),
 				changes: [...changesMap.values()],
 				diffs,
 			};
@@ -292,7 +287,7 @@ export function deriveLatestTurnEdits(
 		end = start;
 	}
 
-	return { turnKey: null, changes: [], diffs: new Map() };
+	return { changes: [], diffs: new Map() };
 }
 
 /** Format sorted or unsorted 1-based line numbers into compact ranges (e.g. `[3,4,5,9,14,15]` -> `"3-5,9,14-15"`). */

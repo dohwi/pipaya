@@ -1099,9 +1099,6 @@
 							</button>
 						{/if}
 					{/each}
-					{#if !workspaceViewer.search.trim()}
-						<button type="button" class="chclr tap" onclick={() => workspaceViewer.clearChanges()}>{t("변경 목록 비우기")}</button>
-					{/if}
 				{/if}
 			{:else if workspaceViewer.treeLoading && workspaceViewer.rootEntries.length === 0}
 				<div class="pad-sm"><EmptyState loading compact>{t("파일 목록을 불러오는 중…")}</EmptyState></div>
@@ -1472,8 +1469,7 @@
 		margin-right: -8px; /* 16px glyph on the filter's right edge */
 	}
 	.head :global(.iconbtn:focus-visible),
-	.trow:focus-visible,
-	.chclr:focus-visible {
+	.trow:focus-visible {
 		outline-offset: -2px; /* inside the scrolling list and header */
 	}
 	.tseg {
@@ -1647,20 +1643,6 @@
 		font-size: var(--fs-2xs);
 		line-height: 16px;
 		color: var(--text-faint);
-	}
-	.chclr {
-		display: block;
-		margin-left: auto;
-		padding: 8px 12px;
-		font-size: var(--fs-xs);
-		color: var(--text-dim);
-		cursor: pointer;
-		line-height: 20px;
-	}
-	@media (hover: hover) {
-		.chclr:hover {
-			color: var(--text);
-		}
 	}
 	.pend {
 		font-size: var(--fs-2xs);
