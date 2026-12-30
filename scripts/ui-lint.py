@@ -27,6 +27,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
+  workdir   distinguish working folder changes from tool rows even when paths wrap
   rowfit    session branch / parent label shrink together; preserve sidebar depth; work-status logos span both lines
   draftfit  folded Send keeps its space; the mic travels its width plus the full mic gap
   footerfit empty metrics must not push a lone setup button to the edge
@@ -207,6 +208,10 @@ def main():
                 row = "interrupt" if f.name == "AssistantMessage.svelte" else "notice-row"
                 if not re.search(rf"\.{row}\s*\{{[^{{}}]*container:\s*notice-actions\s*/\s*inline-size", nc):
                     hits.append((str(f.relative_to(ROOT)), "noticefit", f"Use the shared notice-actions container on .{row}"))
+            if f.name == "MessageList.svelte":
+                marker = re.search(r"\.change-summary\s*\{([^{}]+)\}", nc)
+                if not marker or not all(rule in marker[1] for rule in ("background: var(--info-soft)", "flex-wrap: wrap")):
+                    hits.append((str(f.relative_to(ROOT)), "workdir", "Keep folder changes on a distinct surface with room to wrap"))
             if f.name == "StatusItem.svelte":
                 base = re.search(r"\.b\s*\{([^{}]+)\}", nc)
                 if not base or not all(rule in base[1] for rule in ("padding: 4px 8px", "background: var(--bg-group)", "border-radius:")):
