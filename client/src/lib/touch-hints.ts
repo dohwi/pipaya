@@ -24,14 +24,15 @@ export function hintOnce(key: string, text: string): void {
  * still does whatever else it does (a message's tap still shows its buttons).
  */
 const told = new WeakSet<Event>();
-export function tapTitle(node: HTMLElement) {
+export function tapTitle(node: HTMLElement, mode?: "readout") {
 	const onClick = (e: Event) => {
 		// nested titles (a time inside the stats line): the innermost one is what the finger was on
 		if (told.has(e)) return;
 		const title = node.dataset.tip ?? node.getAttribute("title");
 		if (!title || !isTouch()) return;
 		told.add(e);
-		app.toast(tipLine(title));
+		if (mode === "readout") app.feedback.readout(title);
+		else app.toast(tipLine(title));
 	};
 	node.addEventListener("click", onClick);
 	return { destroy: () => node.removeEventListener("click", onClick) };

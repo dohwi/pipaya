@@ -7,6 +7,7 @@
 	import Notice from "../ui/Notice.svelte";
 	import { localeTag, t, tc } from "../../lib/i18n";
 	import { dayLabel, dayStart, fullTime, timeOfDay } from "../../lib/format";
+	import { tapTitle } from "../../lib/touch-hints";
 	import { today } from "../../lib/today.svelte";
 	import { fadeIn, fadeOut, ms } from "../../lib/motion";
 	import { tick, untrack } from "svelte";
@@ -542,26 +543,25 @@
 							{@const change = u.item}
 							{@const names = workdirNames(change.from, change.to)}
 							{@const peer = change.actor === "peer" && change.peerName ? `@${change.peerName}` : ""}
-							{@const subject = peer ? t("{peer} 세션이") : change.actor === "user" ? t("사용자가") : change.actor === "agent" ? t("에이전트가") : change.actor === "system" ? t("시스템이") : ""}
+							{@const subject = peer ? t("{peer} 세션이", { peer }) : change.actor === "user" ? t("사용자가") : change.actor === "agent" ? t("에이전트가") : change.actor === "system" ? t("시스템이") : ""}
 							{@const sentence = subject
 								? change.home ? t("{subject} 대화 홈을 변경했습니다", { subject }) : change.back ? t("{subject} 작업 폴더를 원래대로 되돌렸습니다", { subject }) : t("{subject} 작업 폴더를 변경했습니다", { subject })
 								: change.home ? t("대화 홈이 변경되었습니다") : change.back ? t("작업 폴더가 원래대로 돌아왔습니다") : t("작업 폴더가 변경되었습니다")}
-							{@const parts = sentence.split("{peer}")}
+							{@const actor = change.actor === "user" ? t("사용자") : change.actor === "agent" ? t("에이전트") : change.actor === "system" ? t("시스템") : ""}
 							{@const full = `${change.from} → ${change.to}`}
-							<div class="cont workdir" role="group" aria-label={`${parts.join(peer)} · ${full}`} data-tip={`${full} · ${fullTime(change.at)}`}>
+							{@const detail = `${full} · ${fullTime(change.at)}`}
+							<div class="cont workdir" role="group" aria-label={`${sentence} · ${detail}`} data-tip={detail}>
 								<span class="change-summary">
 									<span class="cl" class:returning={change.back && !change.home}>
 										<Icon name={change.home ? "folder" : change.back ? "reply" : "fork"} />
 										{#if peer}
-											{#if parts[0]}<span class="sentence">{parts[0]}</span>{/if}
 											<span class="peer"><TokenText text={peer} mentionSessionId={change.peerId} sessionId={chat.id} /></span>
-											{#if parts[1]}<span class="sentence">{parts[1]}</span>{/if}
-											<span class="compact">{change.home ? tc("activity", "대화 홈 변경") : change.back ? t("작업 폴더 복귀") : tc("activity", "작업 폴더 변경")}</span>
-										{:else}
-											<span>{sentence}</span>
+										{:else if actor}
+											<span class="actor">{actor}</span><span class="dot" aria-hidden="true">·</span>
 										{/if}
+										<span class="action">{change.home ? tc("activity", "대화 홈 변경") : change.back ? t("폴더 복귀") : t("폴더 변경")}</span>
 									</span>
-									<span class="paths mono"><bdi>{names.from}</bdi><Icon name="arrow-right" /><bdi>{names.to}</bdi></span>
+									<span class="paths mono" data-tip={detail} use:tapTitle={"readout"}><bdi>{names.from}</bdi><Icon name="arrow-right" /><bdi>{names.to}</bdi></span>
 								</span>
 							</div>
 						{:else if u.kind === "notice"}
@@ -800,16 +800,16 @@
 		flex-wrap: wrap;
 		gap: 4px 12px;
 		min-width: 0;
-		padding: 8px 12px;
+		padding: 4px 8px;
 		border-radius: var(--radius-sm);
-		background: var(--info-soft);
+		background: color-mix(in srgb, var(--info-soft) 75%, transparent);
 		color: var(--text);
 		font-size: var(--fs-xs);
 		line-height: 20px;
 	}
 	.workdir .cl {
 		min-width: 0;
-		font-weight: 600;
+		font-weight: 500;
 		word-break: keep-all;
 		overflow-wrap: anywhere;
 	}
@@ -831,16 +831,13 @@
 		align-self: flex-start;
 	}
 	/* Shorten the handle first, but leave it 72px alongside the icon and two gaps. */
-	.sentence, .compact { flex: none; max-width: calc(100% - 96px); }
-	.compact { display: none; }
+	.peer + .action { flex: none; max-width: calc(100% - 96px); }
+	.actor, .dot { color: var(--text-dim); }
 	@container folder-change (max-width: 480px) {
 		.change-summary {
 			flex-direction: column;
-			padding-inline: 8px;
 		}
 		.workdir .cl, .paths { max-width: 100%; }
-		.sentence { display: none; }
-		.compact { display: block; }
 	}
 	.peer :global(.tok) { top: 0; font-size: inherit; }
 	.paths {
