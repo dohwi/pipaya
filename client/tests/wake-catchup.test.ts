@@ -34,6 +34,30 @@ describe("catching up after the window was in the background", () => {
 		expect(chat.running).toBe(true);
 	});
 
+	test("a running delegate restores resolved defaults and ignores a wake older than live progress or completion", async () => {
+		const choice = { model: "role/model", thinking: "high" };
+		const fallback = { model: "fallback/model", thinking: "off" };
+		const status = { ...base, running: true, pendingToolCalls: ["a", "b"], pendingDelegates: { a: choice } };
+		const chat = setup(() => status);
+		await chat.load();
+		expect(chat.tools.a?.details).toEqual(choice);
+		expect(chat.tools.b?.details).toBeUndefined();
+		const data = { toolCallId: "a", toolName: "delegate" };
+		const update = (details: object) => chat.apply({ id: 0, sessionId: chat.id, ts: 1, type: "tool_execution_update",
+			data: { ...data, partialResult: { content: [{ type: "text", text: "working" }], details } } });
+		update({ acp: { status: "running" } });
+		await chat.catchUp();
+		expect(chat.tools.a).toMatchObject({ output: "working", details: { ...choice, acp: { status: "running" } } });
+		const stale = chat.catchUp();
+		update(fallback);
+		await stale;
+		expect(chat.tools.a?.details).toEqual(fallback);
+		chat.apply({ id: 2, sessionId: chat.id, ts: 2, type: "tool_execution_end", data: { ...data, result: { content: [], details: { ...fallback, turns: 2 } } } });
+		await chat.catchUp();
+		expect(chat.tools.a).toMatchObject({ state: "done", details: { ...fallback, turns: 2 } });
+		chat.dispose();
+	});
+
 	test("a slower wake cannot restore an older run or its partial response", async () => {
 		const status = (runId: string) => ({ ...base, running: true, runId, streamingMessage: assistant(runId) });
 		const chat = setup(() => status("first"));

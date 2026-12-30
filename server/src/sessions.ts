@@ -1492,6 +1492,7 @@ export class SessionManager {
 			running: live?.running ?? false,
 			...(live?.running && live.runId ? { runId: live.runId } : {}),
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
+			...(live?.pendingDelegates?.size ? { pendingDelegates: Object.fromEntries(live.pendingDelegates) } : {}),
 			pendingQuestions,
 			streamingMessage: (live?.running && live.agent.state.streamingMessage) || null,
 			queued: (live?.agent.hasQueuedMessages() ?? false) || !!live?.deferred?.length,
@@ -5381,9 +5382,15 @@ export class SessionManager {
 				if (event.toolName !== "peer") this.peers.noteWork(sessionId);
 				pub(event.type, event);
 				return;
-			case "tool_execution_update":
+			case "tool_execution_update": {
+				// Progress is live-only. A client opening mid-call needs the actual choice, not the requested defaults.
+				const { model, thinking } = event.partialResult?.details ?? {};
+				if (event.toolName === DELEGATE_TOOL && typeof model === "string" && THINKING_LEVELS.includes(thinking)) {
+					(live.pendingDelegates ??= new Map()).set(event.toolCallId, { model, thinking });
+				} else live.pendingDelegates?.delete(event.toolCallId);
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
+			}
 			case "message_start":
 				// A queued peer can join a user run. Change guidance on consumption, not on enqueue.
 				if (event.message.role === "user") live.promptOrigin = this.promptOrigins.get(event.message) ?? live.origin;
@@ -5403,6 +5410,7 @@ export class SessionManager {
 				);
 				return;
 			case "tool_execution_end":
+				live.pendingDelegates?.delete(event.toolCallId);
 				pub(
 					"tool_execution_end",
 					{ ...event, result: stripOversizedToolResultImages(event.result) },
@@ -5499,6 +5507,7 @@ export class SessionManager {
 				return;
 			}
 			case "agent_end":
+				live.pendingDelegates = undefined;
 				pub("agent_end", { messageCount: event.messages.length });
 				return;
 			case "turn_end":

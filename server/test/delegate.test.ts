@@ -361,13 +361,21 @@ describe("delegate tool", () => {
 
 	test("progress carries the resolved model and effort before completion, even without a model argument", async () => {
 		const id = (await api("POST", "/sessions", { cwd: join(dir, "ws") })).json.id as string;
-		const seen: unknown[] = [];
-		const off = app.bus.subscribe(e => { if (e.type === "tool_execution_update") seen.push(e.data); }, id);
+		const seen: { progress: unknown; status: ReturnType<typeof app.sessions.status> }[] = [];
+		const off = app.bus.subscribe(e => {
+			if (e.type === "tool_execution_update") seen.push({ progress: e.data, status: app.sessions.status(id) });
+		}, id);
 		try {
 			for (const role of ["explore", "two"]) {
 				seen.length = 0;
 				await call(id, { role, task: "hello" });
-				expect(seen[0]).toMatchObject({ toolName: "delegate", partialResult: { details: { running: true, model: `echo/${ECHO_MODEL.id}`, thinking: "medium" } } });
+				const choice = { model: `echo/${ECHO_MODEL.id}`, thinking: "medium" } as const;
+				const { progress, status } = seen[0]!;
+				expect(status.pendingToolCalls).toHaveLength(1);
+				const toolCallId = status.pendingToolCalls[0]!;
+				expect(progress).toMatchObject({ toolCallId, toolName: "delegate", partialResult: { details: { running: true, ...choice } } });
+				expect(status.pendingDelegates).toEqual({ [toolCallId]: choice });
+				expect(app.sessions.status(id).pendingDelegates).toBeUndefined();
 			}
 		} finally { off(); }
 	});

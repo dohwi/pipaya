@@ -621,6 +621,7 @@ export interface SessionDetail extends Session {
 		/** Includes manual and automatic compaction. */
 		compacting: boolean;
 		pendingToolCalls: string[];
+		pendingDelegates?: Record<string, { model: string; thinking: ThinkingLevel }>;
 		pendingQuestions: number;
 		/** Partial assistant message while a run is streaming, else null. Lets late joiners catch up. */
 		streamingMessage: unknown;

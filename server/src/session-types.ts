@@ -62,11 +62,14 @@ export interface CreateSessionInput {
 	scheduled?: boolean;
 }
 
+type PendingDelegate = { model: string; thinking: ThinkingLevel };
+
 export interface SessionStatus {
 	acp?: AcpState;
 	running: boolean;
 	runId?: string;
 	pendingToolCalls: string[];
+	pendingDelegates?: Record<string, PendingDelegate>;
 	pendingQuestions: number;
 	/** Partial assistant message for late-joining clients. */
 	streamingMessage: AgentMessage | null;
@@ -130,6 +133,8 @@ export interface Live {
 	currentTurnSeq?: number;
 	/** Exact model references delivered during this run, independent of context compaction. */
 	delegateRefs?: Set<string>;
+	/** Resolved settings only, never the task or streamed output. */
+	pendingDelegates?: Map<string, PendingDelegate>;
 	running: boolean;
 	runId?: string;
 	runStartedAt: number;
