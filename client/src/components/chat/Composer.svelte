@@ -71,7 +71,7 @@
 	import FileStrip from "./FileStrip.svelte";
 	import { keepKeyboard, typingOnTouch } from "../../lib/focus";
 	import { isTouch, uid } from "../../lib/format";
-	import { shouldTakeFocus } from "../../lib/focus-guard";
+	import { fileKeyTarget, shouldTakeFocus } from "../../lib/focus-guard";
 	import { isNavShortcutEvent, navChain } from "../../lib/nav-focus";
 	import { buildCombo, formatCombo, keyName, shortcutTitle, shownBinding } from "../../lib/keys";
 	import { msg, t } from "../../lib/i18n";
@@ -475,6 +475,11 @@
 	// sends it, as if the input were focused. Any other key, typing or focusing the input ends this.
 	let voiceEnter = false;
 	function onWindowKey(e: KeyboardEvent) {
+		if (!capturePhase && !voiceEnter) return;
+		if (fileKeyTarget(e.target)) {
+			voiceEnter = false;
+			return;
+		}
 		if (capturePhase && pane.focused && e.key === "Escape" && !e.defaultPrevented) {
 			e.preventDefault();
 			stopCapture(true);

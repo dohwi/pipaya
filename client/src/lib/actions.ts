@@ -34,6 +34,7 @@ import {
 } from "./back-trail";
 import {
   ACTIONS, formatCombo, isActionId, actionFor,
+  bindingsOutsidePane,
   buildCombo,
   escapeShouldStop,
   escapeShouldUnzoom,
@@ -48,7 +49,9 @@ import {
   MAX_KEYS,
   nextChord,
   OVERLAY_SELECTOR,
+  PANE_NAV_ACTIONS,
   RENAME_KEY,
+  type ShortcutScope,
   renameShouldFallThrough,
   splitCombo,
   tabComboYieldsFocus,
@@ -58,6 +61,7 @@ import {
 import { handleBack, hasBackLayer, topLayer } from "./dialog";
 import { renameNow } from "./rename-places";
 import { chord } from "./chord.svelte";
+import { fileKeyTarget } from "./focus-guard";
 import { extensions } from "./extensions/host.svelte";
 import { composing, releasedByKeyUp, type ShortcutUpReason } from "./extensions/shortcuts";
 import { voice, voiceKeyPress } from "./voice.svelte";
@@ -414,8 +418,32 @@ async function closeAppWindow() {
   await invoke("close_window").catch(() => {});
 }
 
+// Sticky menus own a Back step. Avoid a document-wide query on every keystroke.
+const stickyMenuOpen = () => hasBackLayer() && !!document.querySelector('[role="menu"][data-sticky]:not([inert])');
+
+/** The store keeps the last chat active even when a file has replaced its pane. */
+function shortcutScope(target: EventTarget | null): ShortcutScope {
+  if (app.graphOpen || (viewport.narrow && (app.filesOpen || app.sidebar.open))) return "covered";
+  // A context menu opened by pointer may leave focus on its opener. A hover-only
+  // menu, on the other hand, should not disable shortcuts in the composer.
+  const el = target as Element | null;
+  if (el?.closest?.('[role="menu"], input.inline-rename') || stickyMenuOpen()) return "control";
+  if (el?.closest?.('[role="search"]')) return "find";
+  if (workspaceViewer.activeFile) return "file";
+  const surface = fileKeyTarget(target);
+  if (surface === "viewer") return "split";
+  return surface ?? "pane";
+}
+
+function shortcutBindings(scope: ShortcutScope, e?: KeyboardEvent) {
+  if (scope === "pane") return e ? followUps.forEvent(e) : followUps.bindings;
+  return bindingsOutsidePane(app.prefs.bindings, scope);
+}
+
+export const chordBindings = () => shortcutBindings(chord.scope);
+
 /** Another shortcut uses the close key too, so the usual key rules decide. Not over a dialog, where none of them run. */
-const closeKeyShared = (e: KeyboardEvent) => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, followUps.forEvent(e));
+const closeKeyShared = (e: KeyboardEvent) => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, shortcutBindings(shortcutScope(e.target), e));
 
 /**
  * ⌘W may be the first half of W+Y, so then the window closes when W or ⌘ comes up without a Y. When the shortcut is
@@ -606,11 +634,16 @@ const RUN: Record<Exclude<ActionId, FollowUpId>, () => void | Promise<void>> = {
     app.sidebar.toggleTabPinned(app.serverId, app.activeTab.tab.id);
   },
   closeSession: () => {
+    if (app.graphOpen) return;
     if (workspaceViewer.activeFile) {
       workspaceViewer.closeFile(workspaceViewer.activeFile);
       return;
     }
-    if (app.graphOpen) return; // the chat behind the graph is not on screen
+    if (workspaceViewer.splitEdge && fileKeyTarget(document.activeElement) === "viewer") {
+      // Match the docked viewer's ×, which leaves the file tab (and any draft) intact.
+      if (!workspaceViewer.paneControl?.editing) workspaceViewer.deactivateFile();
+      return;
+    }
     void app.closeActive();
   },
   closeWindow: () => void closeAppWindow(),
@@ -716,7 +749,26 @@ export function runAction(id: ActionId, fromKey = false) {
     return;
   }
   remember(id);
+  const previous = app.activeId;
+  const focused = document.activeElement;
   void RUN[id]();
+  // Both composers stay mounted on a split switch. Selecting the new pane alone
+  // leaves typing, Enter and F2 in the previous one. Don't override a later focus.
+  const next = app.activeId;
+  const leavingSplit = focused?.closest('[data-part="pane"].grouped');
+  if (fromKey && next && previous !== next && !isTouch() && (PANE_NAV_ACTIONS.has(id) || leavingSplit)) {
+    void tick().then(() => {
+      if (next !== app.activeId || topLayer() || (document.activeElement !== focused && document.activeElement !== document.body)) return;
+      const pane = document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(next)}"]`);
+      if (pane) {
+        pressed = pane; // keyboard navigation supersedes the last click as F2's target
+        pane.querySelector<HTMLElement>("[data-composer], .xterm-helper-textarea")?.focus({ preventScroll: true });
+        if (!pane.contains(document.activeElement)) pane.querySelector<HTMLElement>(":scope > header.bar")?.focus({ preventScroll: true });
+      }
+      // No usable input or bar (locked, detached, zoomed): never type into the old pane.
+      if (focused instanceof HTMLElement && document.activeElement === focused && !pane?.contains(focused)) focused.blur();
+    });
+  }
 }
 
 /** Plain keys currently held, by physical code. Cleared on blur so a missed keyup cannot stick. */
@@ -784,7 +836,7 @@ function armPrefixAction(id: ActionId | null) {
     if (!chord.prefix) return;
     chord.prefix = null;
     clearHeldKeys();
-    if (!id || app.prefs.recordingKey || topLayer()) return;
+    if (!id || app.prefs.recordingKey || topLayer() || shortcutScope(document.activeElement) !== chord.scope) return;
     if (isFollowUp(id) && (target !== followUps.target || combo !== followUps.bindings[id])) return;
     runAction(id, true);
   }, PREFIX_WAIT_MS);
@@ -806,13 +858,20 @@ export function onShortcutCapture(e: KeyboardEvent) {
     e.stopPropagation();
     if (!e.repeat && !app.prefs.recordingKey && !e.isComposing && !topLayer() && !document.querySelector(OVERLAY_SELECTOR)) {
       cancelChord();
-      navChain.mark();
-      handleNavGesture(browserNav);
+      runAction(browserNav === "back" ? "navBack" : "navForward", true);
     }
     return;
   }
   const prefix = chord.prefix;
   if (!prefix) {
+    // A right-click menu can leave the caret in the composer. Claim Enter before
+    // the editor handles it, but keep native activation for plain menu Enter.
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !topLayer() && stickyMenuOpen() &&
+        (e.altKey || e.ctrlKey || e.metaKey || !(e.target as Element | null)?.closest?.('[role="menu"]'))) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // Any non-modifier key that is not a bound navigation shortcut ends nav-chaining before target handlers run,
     // so typing or native text editing in the newly focused composer/terminal works immediately.
     if (
@@ -820,7 +879,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
       !topLayer() &&
       !app.prefs.recordingKey &&
       !MODIFIER_CODE.test(e.code) &&
-      !isNavShortcutEvent(e, followUps.forEvent(e), { typing: typingTarget(e), terminal: inTerminal(e) })
+      !isNavShortcutEvent(e, shortcutBindings(shortcutScope(e.target), e), { typing: typingTarget(e), terminal: inTerminal(e) })
     ) {
       navChain.clear();
     }
@@ -834,11 +893,11 @@ export function onShortcutCapture(e: KeyboardEvent) {
   disarmPrefixAction();
   chord.prefix = null;
   clearHeldKeys();
-  if (e.key === "Escape") {
+  if (e.key === "Escape" || shortcutScope(e.target) !== chord.scope) {
     navChain.clear();
     return;
   }
-  const bindings = followUps.forEvent(e);
+  const bindings = shortcutBindings(chord.scope, e);
   if (e.key === "Enter") {
     const id = actionFor(buildCombo(prefix, prefix.keys), bindings);
     if (id && !(id === "closeWindow" && chord.noClose)) runAction(id, true);
@@ -859,11 +918,17 @@ export function onShortcutCapture(e: KeyboardEvent) {
 /** Window-level key handler: runs the action bound to the keys held right now. */
 export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
-  if (app.prefs.sendKey === "mod-enter" && e.code === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) return;
   const ctrlClose = macCloseWindowKey(e, app.prefs.bindings) === "leave";
   if (ctrlClose && !closeKeyShared(e)) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
+  const scope = shortcutScope(e.target);
+  // Don't let a send shortcut also activate the focused menu item or search button.
+  if ((scope === "control" || scope === "find") && e.key === "Enter" && (e.altKey || e.ctrlKey || e.metaKey) && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    return;
+  }
+  if (app.prefs.sendKey === "mod-enter" && e.code === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) return;
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
   // plus bound navigation shortcuts while chaining right after landing on a terminal.
   const fromTerminal = inTerminal(e);
@@ -887,7 +952,7 @@ export function onShortcut(e: KeyboardEvent) {
     // the zoomed pane or stop the agent behind it.
     const overlayOpen = !!document.querySelector(OVERLAY_SELECTOR);
     // An open drawer closes itself on this Esc, and the graph covers the chat: nothing behind them may react.
-    if (!overlayOpen && (app.graphOpen || (viewport.narrow && (app.sidebar.open || app.filesOpen)))) return;
+    if (scope !== "pane") return;
     // A dialog that could not open left a toast instead: this Esc was meant for the dialog, so it only puts the toast away.
     if (escapeShouldStop({ busy: true, overlayOpen, target: e.target as HTMLElement | null }) && app.feedback.dismissFailedPart()) {
       e.preventDefault();
@@ -917,6 +982,7 @@ export function onShortcut(e: KeyboardEvent) {
   // handled it already (preventDefault, returned above); this is the rest of the window: a click on a row leaves focus on
   // the body in a macOS webview (WebKit bug 22261), and a folded sidebar has no row to focus at all.
   if (e.key === RENAME_KEY) {
+    if (scope !== "pane") return;
     const now = renameNow(pressed);
     if (
       now &&
@@ -934,7 +1000,7 @@ export function onShortcut(e: KeyboardEvent) {
         overlayOpen: !!document.querySelector(OVERLAY_SELECTOR),
         recording: app.prefs.recordingKey,
         // an inline field that is already open keeps its own key (it has focus, so this is belt and braces)
-        renaming: !!document.querySelector("input.rename"),
+        renaming: !!document.querySelector("input.inline-rename"),
       })
     ) {
       e.preventDefault();
@@ -977,7 +1043,7 @@ export function onShortcut(e: KeyboardEvent) {
     (!fromTerminal && !(navChain.active && isNavAction(id)) && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })));
   // Keys held together are one shortcut (J+K+L). Fall back to this key alone so a shortcut still works while
   // another plain key happens to be down.
-  const bindings = followUps.forEvent(e);
+  const bindings = shortcutBindings(scope, e);
   for (const keys of [[...held], [key]]) {
     if (!keys.length || keys.length > MAX_KEYS) continue;
     const combo = buildCombo(mods, keys);
@@ -1003,6 +1069,7 @@ export function onShortcut(e: KeyboardEvent) {
     e.preventDefault();
     if (starts) {
       const prefix = { ...mods, keys };
+      chord.scope = scope;
       chord.prefix = prefix;
       chord.noClose = ctrlClose;
       if (id === "closeWindow") {
@@ -1028,8 +1095,7 @@ export function onShortcut(e: KeyboardEvent) {
   // history when unbound, without disturbing macOS Option+Arrow word navigation or terminal shells.
   if (!isMac && !fromTerminal && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
     e.preventDefault();
-    navChain.mark();
-    handleNavGesture(e.code === "ArrowLeft" ? "back" : "forward");
+    runAction(e.code === "ArrowLeft" ? "navBack" : "navForward", true);
   }
 }
 

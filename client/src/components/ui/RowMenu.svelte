@@ -391,6 +391,7 @@
 		in:surfaceIn={{ y: -4 }}
 		out:surfaceOut={{ y: -4 }}
 		role="menu"
+		data-sticky={shown.sticky || undefined}
 		tabindex="-1"
 		style:top="{position.top}px"
 		style:left="{position.left}px"

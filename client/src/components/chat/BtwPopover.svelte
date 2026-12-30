@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
 	import { btw } from "../../lib/btw.svelte";
+	import { fileKeyTarget } from "../../lib/focus-guard";
 	import { CopyFlag } from "../../lib/copy-flag.svelte";
 	import { hasBlockingOverlayFor, shouldBtwHandleEscape } from "../../lib/keys";
 	import { t } from "../../lib/i18n";
@@ -22,7 +23,7 @@
 	let answerScrolls = $state(false);
 
 	function handleEscape(e: KeyboardEvent, phase: "pane" | "window") {
-		if (!entry) return;
+		if (!entry || (phase === "window" && fileKeyTarget(e.target))) return;
 		const paneEl = layerEl?.closest("section.pane") ?? layerEl?.parentElement ?? null;
 		const target = e.target as HTMLElement | null;
 		const ok = shouldBtwHandleEscape({

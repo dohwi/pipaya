@@ -16,11 +16,12 @@ let win: Window;
 beforeEach(() => {
 	win = new Window({ url: "http://localhost/" });
 	saved = {};
-	for (const k of ["window", "document", "HTMLElement", "Element", "Event", "requestAnimationFrame", "cancelAnimationFrame", "navigator"]) saved[k] = g[k];
+	for (const k of ["window", "document", "HTMLElement", "Element", "Event", "requestAnimationFrame", "cancelAnimationFrame", "navigator", "getComputedStyle"]) saved[k] = g[k];
 	g.window = win;
 	g.document = win.document;
 	g.HTMLElement = win.HTMLElement;
 	g.Element = win.Element;
+	g.getComputedStyle = win.getComputedStyle.bind(win);
 	g.Event = win.Event;
 	g.requestAnimationFrame = () => 0;
 	g.cancelAnimationFrame = () => {};
@@ -69,6 +70,20 @@ describe("tab context menu", () => {
 			node.dispatchEvent(ptr(event));
 			expect(node.dispatchEvent(ptr("click"))).toBe(true);
 		}
+	});
+
+	test("only a live drag takes Escape before the window's stop shortcut", () => {
+		const { node, action } = tab({});
+		let stops = 0;
+		win.addEventListener("keydown", () => stops++);
+		const esc = () => node.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }) as unknown as Event);
+		node.dispatchEvent(ptr("pointerdown"));
+		win.dispatchEvent(ptr("pointermove", { x: 80 }));
+		expect(esc()).toBe(false);
+		expect(stops).toBe(0);
+		expect(esc()).toBe(true);
+		expect(stops).toBe(1);
+		action.destroy();
 	});
 
 	test("a right click still opens the menu", () => {

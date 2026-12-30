@@ -937,7 +937,7 @@
 	</div>
 
 	<div class="ftree-in" inert={!open}>
-	<header class="head" use:pressMenu={(pt) => menu(pt, "", true)}>
+	<header class="head" tabindex="-1" use:pressMenu={(pt) => menu(pt, "", true)}>
 		{#if !viewport.narrow}
 			<IconButton icon="sidebar" size="sm" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} aria-expanded={true} onclick={(e) => setFilesOpen(false, e)} />
 		{/if}
@@ -995,7 +995,7 @@
 			{/if}
 		</div>
 
-		<div class="tlist" use:listEvents>
+		<div class="tlist" tabindex="-1" use:listEvents>
 			{#if collecting === ""}{@render renameRow("", 28)}{/if}
 			{#if workspaceViewer.treeError}
 				<div class="pad-sm">

@@ -323,20 +323,22 @@ export function audioPlayer(src: string, opts?: AudioPlayerOptions): HTMLDivElem
 		if (!volBox.contains(e.target as Node | null)) closeVol();
 	};
 	const onEsc = (e: KeyboardEvent) => {
-		if (e.key !== "Escape" && e.code !== "Escape") return;
+		if (e.defaultPrevented || e.isComposing || (e.key !== "Escape" && e.code !== "Escape")) return;
+		e.preventDefault();
+		e.stopPropagation();
 		closeVol();
 		mute.focus();
 	};
 	function closeVol() {
 		volBox.classList.remove("open");
 		window.removeEventListener("pointerdown", outside, true);
-		window.removeEventListener("keydown", onEsc);
+		window.removeEventListener("keydown", onEsc, true);
 	}
 	function openVol() {
 		if (volBox.classList.contains("open")) return;
 		volBox.classList.add("open");
 		window.addEventListener("pointerdown", outside, true);
-		window.addEventListener("keydown", onEsc);
+		window.addEventListener("keydown", onEsc, true);
 	}
 
 	// long press on touch / pen: buzz, open the popup, and swallow the click that follows the lift

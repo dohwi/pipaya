@@ -117,7 +117,7 @@
 		registerRenamePlace({
 			order: 3,
 			zone: id ? `[data-pane="${id}"]` : undefined,
-			open: () => (id && titleNow() ? { id, title: titleNow() } : null),
+			open: () => (grouped && id && focused && (!zoomed || viewport.narrow) && titleNow() ? { id, title: titleNow() } : null),
 			start: (target, title) => rename.start(target, title),
 		})
 	);

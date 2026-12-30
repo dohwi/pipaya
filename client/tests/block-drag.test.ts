@@ -120,7 +120,9 @@ describe("blockDrag lifecycle", () => {
 			const h = setupDrag();
 			h.node.dispatchEvent(ptr("pointerdown", { x: 50, y: 100 }));
 			win.dispatchEvent(ptr("pointermove", { x: 50, y: 112 }));
-			win.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape" }) as unknown as Event);
+			const esc = () => h.node.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }) as unknown as Event);
+			expect(esc()).toBe(false); // the drag, not the window's stop shortcut
+			expect(esc()).toBe(true);
 			expect(h.moves).toEqual([]);
 			expect(h.ends).toEqual([null]);
 			expect(h.getState().dnd).toBe(false);
