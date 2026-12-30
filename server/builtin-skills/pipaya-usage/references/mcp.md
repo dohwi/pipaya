@@ -2,13 +2,15 @@
 
 MCP (Model Context Protocol) servers are configured on the pipaya server (`settings.mcp_servers` in SQLite) and shared across all sessions. Connected servers expose their tools as `mcp_<server>_<tool>` (up to 200 per server).
 
-With more than 15 active tools, native sessions use `mcp_search` to browse the entire catalog (`offset` continues a page) and load tools on demand. The 128-tool limit applies to each session’s remote schemas, including explicitly selected tools, not to discovery. If a batch would exceed the available slots, none of its new tools load. Retry with fewer exact names in `load` rather than `loadServer`, or use a fresh session when full.
+With more than 15 active tools, native sessions use `mcp_search`. Browse names with no arguments, filter by `server` or `query` for summaries, and follow `offset` for more. Load only what the next steps need: `mcp_search(server: "docs", load: ["find", "read"])` or `mcp_search(load: ["mcp_docs_find"])`. Tools are callable from the next step. `loadServer` loads the entire server and rereads guides.
+
+Use `reset: true` alone to release on-demand schemas, or with `load` to switch tasks in one call. Explicit selections, history, and guide receipts stay intact. A replacement with unknown tools or a batch exceeding the 128 remote schemas per session (including explicit selections) leaves the selection unchanged. Discovery is not capped by session slots.
 
 ## Preferred way: the built-in `mcp` tool
 
 Use the built-in `mcp` tool whenever it is enabled in the session — it works identically on Linux, macOS, Windows, Docker, and Tauri desktop without needing the server port or bearer token:
 
-- `mcp(action="list")` — see configured servers, connection status (`ready` / `connecting` / `error` / `off`), env/header key names (never values), and exposed `mcp_<server>_<tool>` names.
+- `mcp(action="list")` — see configured servers, connection status (`ready` / `connecting` / `error` / `off`), env/header key names (never values), and tool counts. Add `name` for one server and its exposed tool names.
 - `mcp(action="add", name=..., transport="stdio"|"http", ...)` — register one server (defaults to `enabled: true`) and wait briefly for it to connect.
 - `mcp(action="update", name=..., ...)` — patch one server without touching others. `env` and `headers` merge keys (`null` removes a key; omitted keys preserve stored secrets). `allowTools` / `denyTools` / `skills` accept `null` to clear.
 - `mcp(action="enable"|"disable", name=...)` — switch a server on or off.

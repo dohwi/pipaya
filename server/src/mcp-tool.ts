@@ -38,7 +38,7 @@ const need = <T>(v: T | undefined, what: string, action: Action): T => {
 	return v;
 };
 
-function formatServer(s: McpServerView): string {
+function formatServer(s: McpServerView, names = true): string {
 	const endpoint = s.transport === "stdio"
 		? `stdio: ${[s.command ?? "", ...(s.args ?? [])].filter(Boolean).join(" ")}`
 		: `http: ${s.url ?? ""}`;
@@ -55,7 +55,9 @@ function formatServer(s: McpServerView): string {
 
 	const lines = [`- ${s.name} [${s.status}] · ${endpoint}${flags.length ? ` (${flags.join("; ")})` : ""}`];
 	if (s.status === "ready") {
-		if (s.tools.length) {
+		if (!names) {
+			lines.push(`  tools: ${s.tools.length}`);
+		} else if (s.tools.length) {
 			const shown = s.tools.slice(0, MAX_LISTED_TOOLS).map((t) => t.name);
 			const extra = s.tools.length > MAX_LISTED_TOOLS ? ` (+${s.tools.length - MAX_LISTED_TOOLS} more)` : "";
 			lines.push(`  tools (${s.tools.length}): ${shown.join(", ")}${extra}`);
@@ -76,7 +78,7 @@ function formatServer(s: McpServerView): string {
 function formatSummary(info: McpInfoData): string {
 	if (!info.servers.length) return "No MCP servers configured.";
 	const head = `${info.servers.length} MCP server(s) (${info.ready} ready, ${info.tools} tool(s)):`;
-	return `${head}\n${info.servers.map(formatServer).join("\n")}`;
+	return `${head}\n${info.servers.map((s) => formatServer(s, false)).join("\n")}`;
 }
 
 function formatSingle(verb: string, info: McpInfoData, name: string): string {
@@ -88,7 +90,7 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 
 const DESCRIPTION = [
 	"Manage MCP servers only as requested. Keep secrets out of chat: use placeholders or let the user enter them in Settings → MCP servers.",
-	"list: status, env/header keys (not values), exposed mcp_<server>_<tool> names. reload: reconnect one or all.",
+	"list: status, key names, counts. Add name for tools. reload: one or all.",
 	"add: name + stdio (command/args/env/inheritEnv) or http (url/headers). Waits briefly for connection.",
 	"update: omitted fields and env/header keys retain values including secrets. Switching transport drops old transport fields. null deletes an env/header key, clears env/headers/allowTools/denyTools/skills or resets allowSkills to off.",
 	"skills: attach local guides by name (even manual-only) for load/use. allowSkills: only for trusted servers; their skills remain untrusted. Fetch <server>:<skill> via mcp_skill.",
@@ -134,6 +136,12 @@ export const mcpTool: ToolDef = {
 				switch (a) {
 					case "list": {
 						const info = ops.info();
+						if (p.name !== undefined) {
+							const name = need(p.name, "name", a).trim().toLowerCase();
+							const server = info.servers.find((s) => s.name.toLowerCase() === name);
+							if (!server) throw new Error(`MCP server "${name}" not found`);
+							return text(formatServer(server), { action: a, name: server.name, tools: server.tools.length });
+						}
 						return text(formatSummary(info), { action: a, count: info.servers.length, ready: info.ready, tools: info.tools });
 					}
 					case "add": {

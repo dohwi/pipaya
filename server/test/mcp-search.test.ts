@@ -215,7 +215,8 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			expect(browseText).toContain("[beta]");
 			expect(browseText).toContain("mcp_alpha_tool_01");
 			expect(browseText).toContain("mcp_beta_tool_08");
-			// Multi-line descriptions are compacted to first line only
+			// Browsing lists only names. Filtered searches include a one-line summary.
+			expect(browseText).not.toContain("operation number");
 			expect(browseText).not.toContain("Second line detail");
 
 			// Empty string query also returns full summary
@@ -226,7 +227,8 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			const kw = await searchTool.execute("s3", { query: "BETA WRITER" });
 			const kwText = textOf(kw);
 			expect(kw.details).toMatchObject({ matched: 4 }); // beta has 8 tools, even numbers (02,04,06,08) are writers
-			expect(kwText).toContain("mcp_beta_tool_02");
+			expect(kwText).toContain("mcp_beta_tool_02: beta writer operation number 02");
+			expect(kwText).not.toContain("Second line detail");
 			expect(kwText).not.toContain("mcp_beta_tool_01");
 			expect(kwText).not.toContain("mcp_alpha_");
 
@@ -261,8 +263,14 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 
 			// Search now marks mcp_alpha_tool_03 as [loaded]
 			const afterSearch = await searchTool.execute("s9", { query: "tool_03", server: "alpha" });
-			expect(textOf(afterSearch)).toContain("mcp_alpha_tool_03 [alpha]:");
+			expect(textOf(afterSearch)).toContain("mcp_alpha_tool_03:");
 			expect(textOf(afterSearch)).toContain("[loaded]");
+
+			// Scoped short names do not implicitly list every tool on the server.
+			const scoped = await searchTool.execute("short", { server: "ALPHA", load: ["tool_05", "tool_02"] });
+			expect(scoped.details).toMatchObject({ loaded: ["mcp_alpha_tool_05", "mcp_alpha_tool_02"] });
+			expect(textOf(scoped)).not.toContain("operation number");
+			expect((await searchTool.execute("wrong", { server: "missing", load: ["tool_04"] })).details).toMatchObject({ notFound: ["tool_04"] });
 
 			// loadServer loads all tools of a server in deterministic catalog order; unknown loadServer goes to notFound
 			const loadBeta = await searchTool.execute("s10", { loadServer: "BETA" });
@@ -327,6 +335,18 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			expect(names).toEqual([...chosen, all[129]]);
 			expect((await search.execute("repeat", { load: [all[129]] })).details).toMatchObject({ loaded: [], alreadyLoaded: [all[129]] });
 			expect(sessions.retargetTools(id)).toBeUndefined();
+			// A failed reset does not shed existing tools. Successful replacements preserve explicit tools.
+			for (const args of [{ loadServer: "big" }, { load: [all[128], "bogus"] }, { load: [] }]) {
+				const failed = await search.execute("invalid", { reset: true, ...args });
+				expect(failed.details.reset).toBeUndefined();
+				expect([...sessions.getLoadedMcpTools(id)]).toEqual([all[129]]);
+			}
+			const swapped = await search.execute("replace", { reset: true, load: [all[128], chosen[0]] });
+			expect(swapped.details).toMatchObject({ reset: true, loaded: [all[128]], alreadyLoaded: [chosen[0]] });
+			expect([...sessions.sessionMcpSelection(id, chosen)]).toEqual([...chosen, all[128]]);
+			const clear = await search.execute("clear", { reset: true });
+			expect(clear.details).toMatchObject({ reset: true, loaded: [] });
+			expect([...sessions.sessionMcpSelection(id, chosen)]).toEqual(chosen);
 			const nextId = (await api("POST", "/sessions", { cwd: root })).json().id;
 			expect(sessions.loadSessionMcpTools(nextId, [all[128]]).loaded).toEqual([all[128]]);
 
@@ -378,7 +398,7 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 		// Clear start log so we verify zero spawns happen on boot or during mcp_search!
 		rmSync(startLog, { force: true });
 
-		// Scripted 3-step single run:
+		// Scripted single run, then replace the selection on a fork:
 		//   Step 1: call mcp_search to search & load mcp_big_tool_129 (the 129th tool)
 		//   Step 2 (SAME RUN): call mcp_big_tool_129 directly
 		//   Step 3: wrap up
@@ -386,6 +406,8 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			{ text: "Searching and loading tool_129…", tool: { name: MCP_SEARCH_TOOL, args: { query: "tool_129", load: ["mcp_big_tool_129"] } } },
 			{ text: "Calling mcp_big_tool_129…", tool: { name: "mcp_big_tool_129", args: { text: "deferred-ok" } } },
 			{ text: "All done!" },
+			{ text: "Switch tools", tool: { name: MCP_SEARCH_TOOL, args: { reset: true, server: "big", load: ["tool_01"] } } },
+			{ text: "Switched" },
 		]);
 
 		const app = await buildApp(cfg, { strictResponses: true, home: root, builtinSkills: false, extensionDirs: [] });
@@ -393,6 +415,7 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			const res = await app.server.inject({ method, url, payload, headers: { authorization: `Bearer ${cfg.token}` } });
 			return { status: res.statusCode, json: res.body ? res.json() : undefined };
 		};
+		let switchedId: string | undefined;
 		const idle = async (id: string) => {
 			const deadline = Date.now() + 20_000;
 			while (Date.now() < deadline) {
@@ -445,6 +468,10 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			expect(forkSpecs).toContain(MCP_SEARCH_TOOL);
 			expect(forkSpecs).toContain("mcp_big_tool_129");
 			expect(forkSpecs.filter((n) => n.startsWith("mcp_big_"))).toEqual(["mcp_big_tool_129"]);
+			switchedId = forkedId;
+			await api("POST", `/sessions/${forkedId}/messages`, { text: "switch to tool 01" });
+			await idle(forkedId);
+			expect(upstream.requests[4]!.tools.map((t) => t.name).filter((n) => n.startsWith("mcp_big_"))).toEqual(["mcp_big_tool_01"]);
 		} finally {
 			await app.close();
 			upstream.stop();
@@ -468,8 +495,7 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 				});
 				const names = (ctxRes.json().toolSpecs as { name: string }[]).map((t) => t.name);
 				expect(names).toContain(MCP_SEARCH_TOOL);
-				expect(names).toContain("mcp_big_tool_129");
-				expect(names.filter((n) => n.startsWith("mcp_big_"))).toEqual(["mcp_big_tool_129"]);
+				expect(names.filter((n) => n.startsWith("mcp_big_"))).toEqual([s.id === switchedId ? "mcp_big_tool_01" : "mcp_big_tool_129"]);
 			}
 		} finally {
 			await app2.close();
