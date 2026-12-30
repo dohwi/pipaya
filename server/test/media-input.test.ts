@@ -12,6 +12,8 @@ import { ECHO_MODEL, echoProviderBody } from "./support/openai-upstream.ts";
 import { ffmpeg, fixture } from "./support/video.ts";
 
 const astra = "gpt-6.3-astra";
+const sampleCheck = "Sample check";
+const limitCheck = "Read until limit";
 const model = { provider: "cliproxy", api: "openai-completions", id: astra, baseUrl: "https://example.invalid/v1" };
 const wav: Upload = { name: "말소리.WAV", media: "audio", mediaTarget: mediaCapabilities(model).mediaTarget, data: Buffer.from(SILENCE_WAV).toString("base64") };
 let dir: string;
@@ -52,10 +54,18 @@ const upstream = Bun.serve({
 		paths.push(new URL(request.url).pathname);
 		calls.push(body);
 		if (body.messages) return new Response('data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+		const limit = parts(body).some((x: any) => x.text === limitCheck);
+		if (limit || parts(body).some((x: any) => x.text === sampleCheck)) {
+			if (body.input.some((i: any) => i.type === "function_call_output" && i.call_id === "ordinary")) return reply();
+			const reads = body.input.filter((i: any) => i.type === "video_read_call_output" || i.type === "function_call_output");
+			if (limit ? !body.tools.some((t: any) => t.type === "video_read" || t.name === "pipaya_read_video") : reads.length) {
+				return reply({ type: "function_call", name: "ls", id: "fc_ls", call_id: "ordinary", status: "completed", arguments: '{"path":"."}' });
+			}
+		}
 		const video = parts(body).find((x: any) => x.type === "input_video_reference");
 		if (body.tools?.some((t: any) => t.name === "pipaya_read_video")) {
 			const n = body.input.filter((x: any) => x.type === "function_call_output").length;
-			if (n >= 2) return reply();
+			if (!limit && n >= 2) return reply();
 			const id = parts(body).find((x: any) => x.text?.startsWith("Use pipaya_read_video"))?.text.match(/"video_id":"([^"]+)"/)?.[1];
 			return reply({ type: "function_call", name: "pipaya_read_video", id: `fc_${n}`, call_id: `call${n}`, status: "completed",
 				arguments: JSON.stringify({ video_id: n ? "../../not-an-upload" : id, start_seconds: 0, end_seconds: 1, fps: 2, modalities: ["frames", "audio"] }) });
@@ -63,7 +73,7 @@ const upstream = Bun.serve({
 		if (!video) return reply();
 		const answered = body.input.filter((i: any) => i.execution === "client" && i.output).length;
 		const base = { id: `v${answered}`, call_id: `call${answered}`, execution: "client", video_id: video.video_id };
-		if (!answered) return reply({ ...base, type: "video_metadata_call" });
+		if (!answered || (limit && answered > 1)) return reply({ ...base, type: "video_metadata_call" });
 		if (answered === 1) return reply({ ...base, type: "video_read_call", status: "completed", start_seconds: 0, end_seconds: 1, frames: { fps: 2 }, modalities: ["frames", "audio"] });
 		if (answered === 2) return reply({ ...base, type: "video_read_call", video_id: "../../not-an-upload", status: "completed", start_seconds: 0, end_seconds: 1, modalities: ["audio"] });
 		return reply();
@@ -87,12 +97,12 @@ beforeAll(async () => {
 });
 afterAll(async () => { upstream.stop(true); await app.close(); rmSync(dir, { recursive: true, force: true }); });
 
-async function send(provider: string, files: Upload[]) {
+async function send(provider: string, files: Upload[], text = "Tell me about #file1") {
 	const { id } = await api("POST", "/sessions", { provider, model: astra, cwd: dir }, 201);
 	calls.length = paths.length = 0;
 	const { models } = await api("GET", `/models?provider=${provider}`);
 	const mediaTarget = models.find((m: any) => m.id === astra).mediaTarget;
-	await api("POST", `/sessions/${id}/messages`, { text: "Tell me about #file1", files: files.map(f => f.media ? { ...f, mediaTarget } : f) }, 202);
+	await api("POST", `/sessions/${id}/messages`, { text, files: files.map(f => f.media ? { ...f, mediaTarget } : f) }, 202);
 	await app.sessions.idle();
 	const { messages } = await api("GET", `/sessions/${id}/messages`);
 	return { id, messages: messages.map((row: any) => row.message) };
@@ -203,6 +213,7 @@ integration("CLIProxy: private function reads only attached video, replays sampl
 		expect(body.tools).not.toContainEqual({ type: "video_read", execution: "client" });
 		expect(parts(body).some((p: any) => p.type === "input_video_reference")).toBe(false);
 		expect(body.parallel_tool_calls).toBe(false);
+		expect(body.tools.find((t: any) => t.name === "peer")).toMatchObject({ strict: false, parameters: { required: ["action"] } });
 		expect(JSON.stringify(body)).not.toContain(video);
 	}
 	expect(parts(calls[0]).filter((p: any) => p.type === "input_image")).toHaveLength(0);
@@ -242,6 +253,35 @@ integration("video_read: replay metadata, AV samples, unknown ID diagnostic, the
 	expect(messages.filter((m: any) => m.role === "assistant")).toHaveLength(1);
 	expect(messages.at(-1).usage.totalTokens).toBe(44);
 	expect(anchoredContextTokens(messages)).toBe(11);
+});
+
+for (const provider of ["cliproxy", "direct"]) integration(`${provider}: an ordinary tool turn keeps video samples only for the current exchange`, async () => {
+	const { id, messages } = await send(provider, [{ name: "clip.mp4", data: fixture(true).toString("base64"), media: "video" }], sampleCheck);
+	expect(messages.at(-1)?.stopReason).toBe("stop");
+	expect(messages.some((m: any) => m.role === "toolResult" && !m.isError)).toBe(true);
+	expect(calls).toHaveLength(provider === "cliproxy" ? 3 : 4);
+	const next = calls.at(-1);
+	expect(next.input.filter((i: any) => i.type?.startsWith("video_") || i.name === "pipaya_read_video")).toHaveLength(0);
+	expect(parts(next).filter((p: any) => p.type === "input_image")).toHaveLength(2);
+	expect(parts(next).filter((p: any) => p.type === "input_audio")).toHaveLength(1);
+	expect(parts(next)).toContainEqual({ type: "input_text", text: "0.5s:" });
+	expect(JSON.stringify(messages)).not.toContain("base64,");
+	await api("POST", `/sessions/${id}/messages`, { text: "next" }, 202);
+	await app.sessions.idle();
+	expect(JSON.stringify(calls.at(-1))).not.toContain("base64,");
+});
+
+for (const provider of ["cliproxy", "direct"]) integration(`${provider}: video limit leaves samples and ordinary tools available`, async () => {
+	const { messages } = await send(provider, [{ name: "clip.mp4", data: fixture(true).toString("base64"), media: "video" }], limitCheck);
+	expect(messages.at(-1)?.stopReason).toBe("stop");
+	expect(calls).toHaveLength(18);
+	for (const body of calls.slice(16)) {
+		expect(body.tools.some((t: any) => t.type === "video_read" || t.name === "pipaya_read_video")).toBe(false);
+		expect(parts(body).filter((p: any) => p.type === "input_image")).toHaveLength(2);
+		expect(parts(body).filter((p: any) => p.type === "input_audio")).toHaveLength(1);
+		expect(body.tools.some((t: any) => t.name === "ls")).toBe(true);
+		expect(parts(body).some((p: any) => p.type === "input_video_reference")).toBe(false);
+	}
 });
 
 test("video budget covers multiple segments and tool continuations", () => {
