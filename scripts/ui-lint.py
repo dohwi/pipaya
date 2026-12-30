@@ -223,9 +223,11 @@ def main():
                 if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
             if f.name in {"DirBlock.svelte", "ProjectBlock.svelte"}:
-                # Relative subheadings must not push a folder's conversations to another column.
+                # One inset for the child heading and its whole list, never one per path component.
+                if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock\.subhead\s*\{[^{}]*margin-left:\s*20px\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Inset the entire child folder by one 20px step"))
                 if re.search(r"(?:\.dirblock|\.projdirs|\.single-tabs|\.fold)\s*\{[^{}]*(?:margin|padding)-(?:left|inline-start)\s*:\s*(?!0\s*;)[^;]+;", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Align conversations independently of path depth"))
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Do not indent the tab list again inside a child folder"))
             if f.name == "Sidebar.svelte":
                 # Project headers expose the same creation action as folder rows, even with one child.
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):

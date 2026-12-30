@@ -3372,7 +3372,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 if row.locator(".dirfold").get_attribute("aria-expanded") != "true":
                     child.press("ArrowRight")
                 expect(row.locator(".item .lead").first).to_be_visible()
-                # The path is not indentation. A second level uses a relative heading, not another fold.
+                # One child step only. A deeper path uses a relative heading, not another indent.
                 deep = folder / "lib/icons"
                 deep.mkdir(parents=True, exist_ok=True)
                 api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA deep", "cwd": str(deep)})
@@ -3381,7 +3381,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 sub.locator(".dirtoggle").press("ArrowRight")
                 expect(sub.locator(".item .lead").first).to_be_visible()
                 xs = [block.locator(".item .lead").first.bounding_box()["x"] for block in (parent_row, row, sub)]
-                assert max(xs) - min(xs) < 0.5, xs
+                assert abs(xs[1] - xs[0] - 20) < 0.5 and abs(xs[2] - xs[1]) < 0.5, xs
+                expect(parent_row.locator(".trunk")).to_have_count(1)
+                expect(sub.locator(".guide")).to_have_count(1)
+                plus_x = [block.locator(".dirnew:not(.listbtn)").bounding_box()["x"] for block in (parent_row, row, sub)]
+                assert max(plus_x) - min(plus_x) < 0.5, plus_x
                 child.press("ArrowLeft")
                 expect(sub.locator(".item .lead").first).to_be_visible()
                 child.press("ArrowLeft")

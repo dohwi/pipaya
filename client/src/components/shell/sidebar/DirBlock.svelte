@@ -74,7 +74,12 @@
 
 <!-- A drop and drag target for folders; the folder toggle inside is a real button. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="dirblock" class:nested={!!section} class:subhead={!!section || !!inProject} class:inproj={!!inProject} data-block={`dir:${d.path}`} data-server={n.server.id} class:carried={mark.carried} class:before={mark.before} class:after={afterLine ? afterLine === d.path : mark.after}>
+<div class="dirblock" class:nested={!!section} class:subhead={!!section || !!inProject} class:inproj={!!inProject} data-block={`dir:${d.path}`} data-server={n.server.id} class:carried={mark.carried} class:before={mark.before} class:after={afterLine ? afterLine === d.path : mark.after} class:sectionAfter={!!section && afterLine === d.path && !mark.after}>
+	{#if section || inProject}
+		<span class="guide" aria-hidden="true"></span>
+	{:else if descendants && !folded}
+		<span class="trunk" aria-hidden="true"></span>
+	{/if}
 	<div
 		class="dir grabbable"
 		class:folded
@@ -93,7 +98,7 @@
 		{/if}
 		{#if sb.dirRename.is(key)}
 			<div class="dirtoggle">
-				<span class="dicon">{#if inProject === "git" || ((inProject || section) && !custom)}<Icon name={branch ? "fork" : "corner-down-right"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git" || ((inProject || section) && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -109,7 +114,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle wide" onclick={() => d.tabs.length ? app.openDir(n.server.id, d.path) : descendants ? toggle() : undefined} aria-disabled={empty && !descendants ? "true" : undefined} aria-current={cur ? "true" : undefined} data-tip={parent}>
-				<span class="dicon">{#if inProject === "git" || ((inProject || section) && !custom)}<Icon name={branch ? "fork" : "corner-down-right"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git" || ((inProject || section) && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->
@@ -189,6 +194,9 @@
 	}
 	.dirblock.after::after {
 		bottom: -5px; /* centres the 6px drop-line cap in the 4px gap below the block */
+	}
+	.dirblock.sectionAfter::after {
+		left: -20px; /* a whole-section drop belongs on the parent axis */
 	}
 	.dirblock.inproj.before::before {
 		top: -3px; /* centres the 6px drop-line cap on the 0px seam between project folders */
@@ -314,7 +322,47 @@
 		height: 40px;
 	}
 	}
-	/* A smaller heading, never another column. Sessions stay on the same axis. */
+	/* One step for the entire child block. A deeper path changes only its label. */
+	.dirblock.subhead {
+		margin-left: 20px;
+	}
+	/* The guide runs from the parent chevron (x 28) to each child chevron (x 48).
+	   Keep it independent of the folding body and the drag insertion lines. */
+	.guide,
+	.trunk {
+		--mid: 16px; /* half the header height */
+		--bridge: 0px;
+		position: absolute;
+		pointer-events: none;
+		border-left: 1px solid var(--tree-line);
+		bottom: 0;
+	}
+	.trunk {
+		left: 11px; /* parent chevron centre relative to the 17px content edge */
+		top: calc(var(--mid) + 12px);
+	}
+	.guide {
+		left: -9px; /* same axis after the single 20px step */
+		top: calc(-1 * var(--bridge));
+		height: calc(var(--mid) + var(--bridge) - 4px); /* last child: stop where the elbow begins */
+	}
+	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
+		height: auto;
+	}
+	.guide::after {
+		content: "";
+		position: absolute;
+		left: -1px; /* share the trunk stroke */
+		top: calc(var(--mid) + var(--bridge) - 8px);
+		height: 8px;
+		width: 10px;
+		border-left: 1px solid var(--tree-line);
+		border-bottom: 1px solid var(--tree-line);
+		border-bottom-left-radius: var(--radius-xs);
+	}
+	@media (pointer: coarse) {
+		.guide, .trunk { --mid: 20px; }
+	}
 	.dirblock.subhead > .dir {
 		margin-top: 0;
 	}
@@ -330,8 +378,8 @@
 	.dirblock.subhead .dicon {
 		color: var(--text-dim);
 	}
-	.dirblock.inproj:first-child > .dir {
-		margin-top: 1px; /* rows sit 1px apart, like .item */
+	.dirblock.inproj:first-child > .guide {
+		--bridge: calc(var(--mid) - 12px); /* start 12px below the project chevron */
 	}
 	@media (hover: hover) {
 	.dir.folded {

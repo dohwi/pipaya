@@ -44,8 +44,8 @@ CHECK = """rows => {
     const projectIcon = project.querySelector('.proj .dicon');
     const zoom = rect(rows[0].querySelector('.lead')).width / 16;
     for (const dir of project.querySelectorAll('.dirblock > .dir')) {
-        step(projectIcon, dir.querySelector('.chev'), 'folder chevron', -1);
-        step(projectIcon, dir.querySelector('.dicon'), 'folder icon', 0);
+        step(projectIcon, dir.querySelector('.chev'), 'folder chevron', 0);
+        step(projectIcon, dir.querySelector('.dicon'), 'folder icon', 1);
     }
     for (const row of rows) {
         const dir = row.closest('.dirblock').querySelector('.dir .dicon');
