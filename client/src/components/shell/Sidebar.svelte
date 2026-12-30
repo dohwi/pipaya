@@ -1385,7 +1385,7 @@
 		display: inline-flex;
 	}
 	:global(:where(.side) .grp .item.nested .open) {
-		padding-left: 4px; /* chevron (x 41-55, centre 48) + 4 + 6 gap: the book icon centres on x 68 like the tabs' icons */
+		padding-left: 5px; /* chevron ends at x 55; the 16px lead starts at 60, centred at 68 */
 	}
 	:global(:where(.side) .grp .item.member .open) {
 		padding-left: 59px; /* grid: the pane icon centres on x 88, 20px past the book */
@@ -1397,20 +1397,7 @@
 	:global(:where(.side) .grp .item.member.active .title) {
 		color: var(--text);
 	}
-	/* CSS-zoomed drawers can be narrower than the 220px desktop minimum. Give the name back
-	   one indentation step at a time. Move the elbow with its parent, never the action column. */
-	@container sidebar-list (width < 212px) {
-		.list :global(.dirblock.inproj) { --project-step: 0px; }
-	}
 	@container sidebar-list (width < 188px) {
-		.list :global(.grp.railed > .members > .panes .item.member .open),
-		.list :global(.item.nested:not(.grprow) .open) { padding-left: 19px; } /* one column in from the fold */
-		.list :global(.grp:not(.railed) .item.member .open),
-		.list :global(.grp.railed > .members > .item.member .open) { padding-left: 39px; } /* children only, not the panes */
-		.list :global(.gfold) { margin-left: 1px; } /* fold arrow centred on the first column */
-		.list :global(.grprail) { left: 4px; }
-		.list :global(.members .item .branch) { left: 26.25px; }
-		.list :global(.members .tree-path) { left: 30.25px; }
 		.list :global(.srvhead .sicon.online) { display: none; }
 	}
 	/* the row in the air: it keeps its place, faded (dropping it on itself does nothing) */

@@ -192,7 +192,7 @@
 	}
 	.dirblock.inproj.before::before,
 	.dirblock.inproj.after::after {
-		left: var(--project-step, 20px); /* align with the indented folder row */
+		left: 20px; /* align with the indented folder row */
 	}
 	.dirblock.before::before {
 		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the block */
@@ -327,7 +327,7 @@
 	/* a folder inside a project: one step in, under the project's icon (x 48 -> chevron, x 68 -> branch icon) */
 	.dirblock.inproj > .dir {
 		margin-top: 0;
-		margin-left: var(--project-step, 20px); /* the 20px column step; a margin, so the highlight starts at the folder's own column, not the project's */
+		margin-left: 20px; /* the 20px column step; a margin, so the highlight starts at the folder's own column, not the project's */
 	}
 	.dirblock.inproj:first-child > .dir {
 		margin-top: 1px; /* rows sit 1px apart, like .item */

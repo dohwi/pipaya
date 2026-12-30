@@ -148,6 +148,16 @@
 		box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--text) 8%, transparent); /* open: one hairline under the header instead of a darker strip (a shadow, so the row stays 32px) */
 		border-radius: max(0px, var(--radius) - 1px) max(0px, var(--radius) - 1px) 0 0; /* the card's corners (--radius), minus its 1px border */
 	}
+	/* On zoomed phones take space from both gutters, not from the 20px tree steps.
+	   Keep an 8px inset on the right for the button hit area and row highlight. */
+	@container sidebar-list (width < 212px) {
+		.srv.band { margin-inline: 4px; padding-inline: 4px 8px; }
+		.srvhead { margin-inline: -4px -8px; padding-inline: 4px 8px; } /* span the card while keeping the same columns as its rows */
+	}
+	@container sidebar-list (width < 168px) {
+		.srv.band { margin-inline: 0; padding-left: 0; }
+		.srvhead { margin-left: 0; padding-left: 0; }
+	}
 	.srvhead:last-child {
 		box-shadow: none;
 		border-radius: max(0px, var(--radius) - 1px); /* the card's corners, minus its 1px border */

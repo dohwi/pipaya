@@ -258,7 +258,7 @@
 	}
 	/* a folder's tabs inside a project hang one column further in, under the branch icon (x 68 -> 88) */
 	.projdirs :global(.dirblock > .fold) {
-		padding-left: var(--project-step, 20px); /* match the directory heading */
+		padding-left: 20px; /* match the directory heading */
 	}
 	@media (pointer: coarse) {
 		.projtoggle,

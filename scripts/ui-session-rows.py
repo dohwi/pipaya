@@ -35,7 +35,25 @@ SEED = """async () => {
 CHECK = """rows => {
     const rect = e => e.getBoundingClientRect();
     const errors = [];
+    const center = e => rect(e).x + rect(e).width/2;
+    const step = (a, b, label, columns=1) => {
+        const delta = (center(b) - center(a)) / zoom;
+        if (Math.abs(delta - columns*20) > .25) errors.push([label, delta]);
+    };
+    const project = rows[0].closest('.projblock');
+    const projectIcon = project.querySelector('.proj .dicon');
+    const zoom = rect(rows[0].querySelector('.lead')).width / 16;
+    for (const dir of project.querySelectorAll('.dirblock > .dir')) {
+        step(projectIcon, dir.querySelector('.chev'), 'folder chevron', 0);
+        step(projectIcon, dir.querySelector('.dicon'), 'folder icon');
+    }
     for (const row of rows) {
+        const dir = row.closest('.dirblock').querySelector('.dir .dicon');
+        const isChild = row.matches('.member') && !row.closest('.grp.railed .panes');
+        const lead = row.querySelector('.lead');
+        step(dir, lead, row.dataset.sidebarTab, isChild ? 2 : 1);
+        const fold = row.querySelector('.gfold');
+        if (fold) step(dir, fold, 'session chevron', 0);
         const edge = rect(row.closest('.srv')).right;
         const open = row.querySelector('.open');
         const who = open.querySelector('.who');
@@ -43,6 +61,13 @@ CHECK = """rows => {
         const end = rect(more).width ? rect(more).left : edge;
         if (who.offsetWidth < 16 || !open.dataset.tip.includes(who.textContent) || !open.dataset.tip.includes('조건부') ||
             (row.matches('.member') && !open.dataset.tip.includes('sidebar-very-long-branch'))) errors.push(open.dataset.tip);
+        const title = open.querySelector('.title');
+        if (title && rect(title).width && rect(title).left - rect(who).right < 3.5 * zoom)
+            errors.push(['handle touching title',who.textContent]);
+        for (const mark of open.querySelectorAll('.marks')) {
+            if (rect(mark).left < rect(who).right && rect(mark).right > rect(who).left)
+                errors.push(['mark over handle',who.textContent]);
+        }
         for (const e of open.querySelectorAll('.lead,.who,.title,.from,.marks,.fn')) {
             const {width,right} = rect(e);
             if (!width) continue;
@@ -67,7 +92,7 @@ with sync_playwright() as pw:
         page.evaluate('document.fonts.ready')
         handles = rows.locator('.who')
         for width in ([220, 240, 288, 560] if viewport == 1440 else [None]):
-            for scale in (100, 150, 200):
+            for scale in ((100, 150, 170, 190, 200) if viewport <= 390 else (100, 150, 200)):
                 page.evaluate('([w,s]) => {demo.sidebar.width=w; demo.prefs.setUiScale(s)}', [width, scale])
                 page.evaluate('() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(()=>{})))')
                 for hover in (False, True):
@@ -86,6 +111,11 @@ with sync_playwright() as pw:
                     assert not errors, (viewport, width, scale, hover, errors)
                     if width == 560:
                         assert page.locator('.item .from:visible').count() == 3
+        if viewport <= 390:
+            # Touch has no hover. A visible menu button must not displace the handle or status marks.
+            rows.evaluate_all("rows => rows.forEach(r=>r.classList.add('active'))")
+            assert not (errors := rows.evaluate_all(CHECK)), (viewport, 'active', errors)
+            rows.evaluate_all("rows => rows.forEach(r=>r.classList.remove('active'))")
         if viewport == 1440:
             page.evaluate('() => {demo.prefs.setUiScale(100); demo.sidebar.width=220}')
             row = page.locator('.item.member').filter(has_text='@stable-J1')

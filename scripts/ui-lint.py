@@ -26,7 +26,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
-  rowfit    session branch / parent label shrink together; work-status logos span both lines
+  rowfit    session branch / parent label shrink together; preserve sidebar depth; work-status logos span both lines
   draftfit  folded Send must keep its space so typing never reflows the composer toolbar
   footerfit empty metrics must not push a lone setup button to the edge
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
@@ -215,6 +215,11 @@ def main():
                 logo = re.search(r"\.task\s+\.hit\s*>\s*:global\(\.agent\)\s*\{([^}]*)\}", nc)
                 if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
+            if f.name == "Sidebar.svelte":
+                # Compact drawers can trim gutters, never an individual branch or descendant's indent.
+                for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
+                    if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):
+                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Preserve the 20px sidebar tree step at every zoom"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.workdir\s*\{([^{}]*)\}", nc):
                     if re.search(r"(?:^|;)\s*(?:min-)?width\s*:", m[1]):
