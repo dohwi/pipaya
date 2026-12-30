@@ -148,6 +148,39 @@ describe("local session settings", () => {
 		expect(app.sessions.get(id)).toMatchObject({ titlePinned: true, namePinned: true });
 	});
 
+	test("automated working-folder patches do not claim a user moved the session", async () => {
+		const { id } = await create("auto-workdir");
+		const reply = await app.server.inject({ method: "PATCH", url: `/sessions/${id}`, payload: { workDir: cwd },
+			headers: { authorization: "Bearer fixture", "x-pipaya-automated": "1" } });
+		expect(reply.statusCode).toBe(200);
+		expect(store().workdirChanges(id)).toMatchObject([{ actor: "system", from: old, to: cwd }]);
+		app.sessions.delete(id);
+	});
+
+	test("browsing a new home is an atomic owner move, not two working folder switches", async () => {
+		const { id } = await create("browse-home");
+		const url = `/sessions/${id}/home`, payload = { cwd: old, activeDir: null, destination: cwd };
+		expect((await api("GET", `/sessions/${id}/workdirs`)).json().canMoveHome).toBe(true);
+		expect((await api("POST", url, payload, true)).statusCode).toBe(403);
+		expect((await api("POST", url, { ...payload, destination: root })).statusCode).toBe(400);
+		expect((await api("POST", url, { ...payload, activeDir: ws })).statusCode).toBe(409);
+		expect(store().workdirChanges(id)).toEqual([]);
+		const events: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.sessionId === id && e.type === "workdir_changed") events.push(e.data); });
+		try {
+			const db = store().database;
+			db.exec("CREATE TEMP TRIGGER fail_marker BEFORE INSERT ON session_workdir_changes BEGIN SELECT RAISE(ABORT, 'fixture'); END;");
+			try { expect((await api("POST", url, payload)).statusCode).toBe(500); } finally { db.exec("DROP TRIGGER fail_marker"); }
+			expect(app.sessions.get(id).cwd).toBe(old);
+			expect(events).toEqual([]);
+			expect(store().workdirChanges(id)).toEqual([]);
+			expect((await api("POST", url, payload)).json()).toMatchObject({ id, cwd, activeDir: null });
+			expect((await api("POST", url, payload)).statusCode).toBe(409);
+			expect(events).toMatchObject([{ actor: "user", home: true, from: old, to: cwd, back: false }]);
+			expect((await api("GET", `/sessions/${id}`)).json().workdirChanges).toEqual(events);
+		} finally { off(); app.sessions.delete(id); }
+	});
+
 	test("only an owner can adopt the displayed working folder, without changing session identity", async () => {
 		const { id } = await create("adopt-workdir");
 		const url = `/sessions/${id}/home`, payload = { cwd: old, activeDir: cwd };
@@ -229,6 +262,7 @@ describe("local session settings", () => {
 		expect(automated.statusCode).toBe(400);
 		expect(app.sessions.get(id)).toEqual(before);
 		await answer(q); off();
+		expect(store().workdirChanges(id)).toMatchObject([{ actor: "peer", peerId: boss, peerName: "manager", home: true, from: old, to: cwd }]);
 		expect(JSON.parse(result(boss))).toMatchObject({ id, name, title: name, cwd, workDir: cwd, activeDir: null, titlePinned: true });
 		expect(events).toEqual([{ ...before, title: name, titlePinned: true, cwd, updatedAt: expect.any(Number) }]);
 		expect(store().messages(id)).toEqual(messages);

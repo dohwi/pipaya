@@ -301,7 +301,7 @@
 		const action = listingAction(tabOf(n.dirs, id)?.tab, x, app.sidebar.isTabPinned(n.server.id, id), (key) => app.session(key));
 		if (!action) return null;
 		const r = document.elementFromPoint(pt.x, pt.y)?.closest(".item")?.getBoundingClientRect();
-		return r ? { action, split: pt.x >= r.left + r.width * 0.65 } : null;
+		return r ? { action, split: pt.x >= r.left + r.width / 2 } : null;
 	}
 	const tabHover = (n: Node, d: DirBlock, x: Tab) => (pt: { x: number; y: number } | null) => {
 		const raw = pt ? reorderEdge(d, x.id, pt) : null;

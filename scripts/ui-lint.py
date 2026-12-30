@@ -5,7 +5,7 @@
   python3 scripts/ui-lint.py --all      # also list the exceptions that carry a comment
 
 Flags, unless the same line or the line above carries a /* comment */ that says why:
-  toast     centred message lines in ToastStrip instead of a centred group
+  toast     centred message lines in ToastStrip instead of a centred stack
   spacing   margin / padding / gap / inset values off the 4px scale (0, 1, 4, 8, 12, 16, 20, 24, … ; 1px hairlines allowed)
   em-space  margin / padding / gap in em (scales with the font: 0.85em of 15px = 12.75px)
   z-index   a raw number above 9 (use a --z-* token from app.css; 0-9 inside one component is fine)
@@ -168,7 +168,7 @@ def main():
         has_pin = "pinmark" in f.read_text(encoding="utf-8").lower()
         for offset, css in style_blocks(f):
             if f.name == "ToastStrip.svelte" and re.search(r"\.msg\b[^{}]*\{[^{}]*text-align\s*:\s*center\b", css):
-                hits.append((str(f.relative_to(ROOT)), "toast", "Centre the icon/message group, not wrapped lines"))
+                hits.append((str(f.relative_to(ROOT)), "toast", "Centre the stack, not message text"))
             lines = css.split("\n")
             for i, line in enumerate(lines):
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"

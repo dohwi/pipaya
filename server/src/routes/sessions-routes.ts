@@ -216,15 +216,18 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 				sessions.delete(req.params.id);
 				return reply.status(204).send();
 			}
-			if (workDir !== undefined) sessions.moveWorkdir(req.params.id, workDir === null || workDir === "" ? null : workDir, "user");
+			if (workDir !== undefined) sessions.moveWorkdir(req.params.id, workDir === null || workDir === "" ? null : workDir, req.headers["x-pipaya-automated"] === undefined ? "user" : "system");
 			return Object.keys(rest).length || workDir === undefined ? sessions.configureSession(req.params.id, rest) : sessions.get(req.params.id);
 		},
 	});
 	app.post("/sessions/:id/home", {
 		schema: {
-			description: "Make the current working folder the permanent chat home (idle session, owner only)",
+			description: "Make the current or selected folder the permanent chat home (idle session, owner only)",
 			params: S.IdParams,
-			body: Type.Object({ cwd: Type.String({ maxLength: 4096 }), activeDir: Type.String({ maxLength: 4096 }) }, { additionalProperties: false }),
+			body: Type.Object({
+				cwd: Type.String({ maxLength: 4096 }), activeDir: Type.Union([Type.String({ maxLength: 4096 }), Type.Null()]),
+				destination: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
+			}, { additionalProperties: false }),
 			response: { 200: S.Session, ...S.errors(400, 401, 403, 404, 409) },
 		},
 		handler: (req) => {
@@ -240,6 +243,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			params: S.IdParams,
 			response: {
 				200: Type.Object({
+					canMoveHome: Type.Boolean(),
 					workdirs: Type.Array(
 						Type.Object({
 							path: Type.String(),
@@ -252,7 +256,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 				...S.errors(401, 404),
 			},
 		},
-		handler: async (req) => ({ workdirs: sessions.workdirs(req.params.id) }),
+		handler: async (req) => ({ workdirs: sessions.workdirs(req.params.id), canMoveHome: deps.owner(req.raw) && req.headers["x-pipaya-automated"] === undefined }),
 	});
 	app.delete("/sessions/:id", {
 		schema: { params: S.IdParams, response: { 204: Type.Null(), ...S.errors(401, 404) } },

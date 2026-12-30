@@ -600,18 +600,42 @@ export class SessionStore {
 		return this.get(id);
 	}
 
-	/** Called inside the same commit as active_dir and the two replay events. */
-	recordWorkdirChange(sessionId: string, from: string, to: string, back: boolean): WorkdirChange {
+	/** Called inside the same commit as active_dir and the two replay events. `meta` is optional: a caller that has nothing
+	 * to say about the move stores no actor, which reads back the same way as a record written before that column existed. */
+	recordWorkdirChange(
+		sessionId: string,
+		from: string,
+		to: string,
+		back: boolean,
+		meta: Pick<WorkdirChange, "actor" | "peerId" | "peerName" | "home"> = {},
+	): WorkdirChange {
 		const seq = this.nextSeq(sessionId), at = Date.now();
-		const result = this.db.query(`INSERT INTO session_workdir_changes (session_id, seq, from_dir, to_dir, back, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`).run(sessionId, seq, from, to, Number(back), at);
-		return { id: Number(result.lastInsertRowid), seq, from, to, back, at };
+		const result = this.db.query(`INSERT INTO session_workdir_changes (session_id, seq, from_dir, to_dir, back, created_at, actor, peer_id, peer_name, home)
+			VALUES ($sid, $seq, $from, $to, $back, $at, $actor, $peerId, $peerName, $home)`).run({
+			sid: sessionId, seq, from, to, back: Number(back), at,
+			actor: meta.actor ?? null, peerId: meta.peerId ?? null, peerName: meta.peerName ?? null,
+			home: meta.home === undefined ? null : Number(meta.home),
+		});
+		return { id: Number(result.lastInsertRowid), seq, from, to, back, at, ...meta };
 	}
 
 	workdirChanges(sessionId: string): WorkdirChange[] {
-		const rows = this.db.query(`SELECT id, seq, from_dir AS "from", to_dir AS "to", back, created_at AS "at"
-			FROM session_workdir_changes WHERE session_id = ? ORDER BY id`).all(sessionId) as (Omit<WorkdirChange, "back"> & { back: number })[];
-		return rows.map(row => ({ ...row, back: !!row.back }));
+		const rows = this.db.query(`SELECT id, seq, from_dir AS "from", to_dir AS "to", back, created_at AS "at", actor, peer_id AS "peerId", peer_name AS "peerName", home
+			FROM session_workdir_changes WHERE session_id = ? ORDER BY id`).all(sessionId) as {
+			id: number; seq: number; from: string; to: string; back: number; at: number;
+			actor: string | null; peerId: string | null; peerName: string | null; home: number | null;
+		}[];
+		return rows.map(({ back, actor, peerId, peerName, home, ...row }) => ({ ...row, back: !!back, ...this.workdirMeta(actor, peerId, peerName, home) }));
+	}
+
+	/** Only the metadata a row actually has: a legacy row (NULL columns) and an actor this build does not know read as absent. */
+	private workdirMeta(actor: string | null, peerId: string | null, peerName: string | null, home: number | null): Pick<WorkdirChange, "actor" | "peerId" | "peerName" | "home"> {
+		return {
+			...(actor === "user" || actor === "agent" || actor === "system" || actor === "peer" ? { actor } : {}),
+			...(peerId ? { peerId } : {}),
+			...(peerName ? { peerName } : {}),
+			...(home === null ? {} : { home: home === 1 }),
+		};
 	}
 
 	touch(id: string): void {
@@ -1119,8 +1143,8 @@ export class SessionStore {
 				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo
 				${upToSeq === undefined ? "" : "AND upto_seq >= 0 AND id IN (SELECT MIN(id) FROM session_compactions WHERE session_id = $from GROUP BY upto_seq, created_at, summary)"} ORDER BY id`)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER });
-			this.db.query(`INSERT INTO session_workdir_changes (session_id, seq, from_dir, to_dir, back, created_at)
-				SELECT ?, seq, from_dir, to_dir, back, created_at FROM session_workdir_changes WHERE session_id = ? AND seq <= ? ORDER BY id`)
+			this.db.query(`INSERT INTO session_workdir_changes (session_id, seq, from_dir, to_dir, back, created_at, actor, peer_id, peer_name, home)
+				SELECT ?, seq, from_dir, to_dir, back, created_at, actor, peer_id, peer_name, home FROM session_workdir_changes WHERE session_id = ? AND seq <= ? ORDER BY id`)
 				.run(toId, fromId, upToSeq ?? Number.MAX_SAFE_INTEGER);
 			const count = this.db
 				.query(

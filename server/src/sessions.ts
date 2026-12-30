@@ -548,13 +548,14 @@ export class SessionManager {
 		return sessionSettings(updated, this.adminBusy(id));
 	}
 
-	/** Owner UI only. Both displayed paths are preconditions, not an arbitrary destination. */
-	adoptWorkdir(id: string, expected: { cwd: string; activeDir: string }): Promise<SessionRecord> {
+	/** Owner UI only. Both displayed paths are preconditions even when browsing a new destination. */
+	adoptWorkdir(id: string, expected: { cwd: string; activeDir: string | null; destination?: string }): Promise<SessionRecord> {
 		const target = this.get(id);
-		if (!target.activeDir || target.activeDir !== expected.activeDir || target.cwd !== expected.cwd) {
+		const cwd = expected.destination ?? target.activeDir;
+		if (!cwd || (target.activeDir ?? null) !== expected.activeDir || target.cwd !== expected.cwd) {
 			throw conflict("working folder changed; reopen the folder menu");
 		}
-		return this.editSessionHomeOrTitle(target, { cwd: target.activeDir });
+		return this.editSessionHomeOrTitle(target, { cwd });
 	}
 
 	private async editSessionHomeOrTitle(target: SessionRecord, edit: SessionEdit, peer?: { self: string; signal?: AbortSignal }): Promise<SessionRecord> {
@@ -579,7 +580,7 @@ export class SessionManager {
 		const moving = cwd !== undefined && (cwd !== target.cwd || !!target.activeDir);
 		const naming = title !== undefined && (title !== target.title || !target.titlePinned);
 		if (!moving && !naming) return target;
-		if (!peer && cwd !== target.activeDir) throw conflict("use the real working folder path before changing home");
+		if (!peer && cwd !== edit.cwd) throw conflict("use the real working folder path before changing home");
 		if (moving && peer) {
 			const question = [`@${target.name} 세션 설정을 변경할까요?`,
 				...(naming ? [`표시 제목: ${quoted(target.title)} → ${quoted(title)} (자동 제목 끔)`] : []),
@@ -593,7 +594,8 @@ export class SessionManager {
 		}
 		const frozen = moving && this.store.context(id);
 		const snapshot = frozen && cwd ? { ...previewContext({ ...target, cwd, activeDir: null, systemPrompt: frozen.systemPrompt, tools: frozen.tools }, this.skills?.active(cwd, id), this.home), capturedAt: Date.now() } : undefined;
-		const updated = this.store.database.transaction(() => {
+		let updated!: SessionRecord;
+		this.bus.commit(() => {
 			assertUnchanged(before, prepare());
 			if (moving) {
 				this.store.setHome(id, cwd, snapshot);
@@ -603,8 +605,17 @@ export class SessionManager {
 				this.store.update(id, { title });
 				this.store.pinTitle(id);
 			}
-			return this.get(id);
-		})();
+			updated = this.get(id);
+			this.bus.publish(id, "session_updated", updated);
+			if (moving) {
+				const home = target.cwd !== cwd;
+				const change = this.store.recordWorkdirChange(id, home ? target.cwd : workDirOf(target), cwd, !home, {
+					...(home ? { home: true } : {}),
+					...(peer ? { actor: "peer", peerId: peer.self, peerName: this.get(peer.self).name } : { actor: "user" }),
+				});
+				this.bus.publish(id, "workdir_changed", change);
+			}
+		});
 		if (moving) {
 			this.dispose(id);
 			this.describer.abort(id);
@@ -612,7 +623,6 @@ export class SessionManager {
 			this.workdirOps.noteHome(id, cwd);
 			this.suggester.clear(id, { notify: true });
 		}
-		this.bus.publish(id, "session_updated", updated);
 		return updated;
 	}
 
@@ -5512,7 +5522,7 @@ export class SessionManager {
 	 * Moves the session to another permitted folder (`target`), or home (null). Shared by the agent's
 	 * `workdir` tool and the user (PATCH workDir).
 	 */
-	moveWorkdir(id: string, target: string | null, by: "agent" | "user"): { record: SessionRecord; note: string } {
+	moveWorkdir(id: string, target: string | null, by: "agent" | "user" | "system"): { record: SessionRecord; note: string } {
 		if (this.rewinding.has(id)) throw conflict("cannot change working directory while the session is rewinding");
 		const live = this.live.get(id);
 		if (by === "agent" && live?.acp && live.running) {
@@ -5525,7 +5535,7 @@ export class SessionManager {
 			live.acpMove = dest;
 			return { record, note: `Requested ${dest ?? record.cwd} for after this run. The CLI is still in ${workDirOf(record)}. Use absolute paths in the destination until this run finishes.` };
 		}
-		if (by === "user" && isAcpProvider(this.get(id).provider) && (this.activeSends.has(id) || this.terminalImports.has(id))) throw conflict("the CLI is preparing a message; move it after it finishes");
+		if (by !== "agent" && isAcpProvider(this.get(id).provider) && (this.activeSends.has(id) || this.terminalImports.has(id))) throw conflict("the CLI is preparing a message; move it after it finishes");
 		const moved = this.workdirOps.move(id, target, by);
 		if (live?.acp && !live.running && live.toolsDir !== workDirOf(moved.record)) this.dispose(id);
 		return moved;

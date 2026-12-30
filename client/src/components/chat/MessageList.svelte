@@ -10,6 +10,7 @@
 	import { today } from "../../lib/today.svelte";
 	import { fadeIn, fadeOut, ms } from "../../lib/motion";
 	import { tick, untrack } from "svelte";
+	import TokenText from "./TokenText.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 	import Message from "./Message.svelte";
@@ -540,11 +541,21 @@
 						{#if u.kind === "workdir"}
 							{@const change = u.item}
 							{@const names = workdirNames(change.from, change.to)}
-							{@const label = change.back ? t("작업 폴더 복귀") : t("작업 폴더 전환")}
+							{@const peer = change.actor === "peer" && change.peerName ? `@${change.peerName}` : ""}
+							{@const subject = peer ? t("{peer} 세션이") : change.actor === "user" ? t("사용자가") : change.actor === "agent" ? t("에이전트가") : change.actor === "system" ? t("시스템이") : ""}
+							{@const sentence = subject
+								? change.home ? t("{subject} 대화 홈을 변경했습니다", { subject }) : change.back ? t("{subject} 작업 폴더를 원래대로 되돌렸습니다", { subject }) : t("{subject} 작업 폴더를 변경했습니다", { subject })
+								: change.home ? t("대화 홈 변경") : change.back ? t("작업 폴더 복귀") : t("작업 폴더 전환")}
+							{@const parts = sentence.split("{peer}")}
 							{@const full = `${change.from} → ${change.to}`}
-							<div class="cont workdir" role="separator" aria-label={`${label} · ${full}`} data-tip={`${full} · ${fullTime(change.at)}`}>
-								<span class="cl"><Icon name={change.back ? "reply" : "fork"} />{label}</span>
-								<span class="paths mono">{#if !change.back}<bdi>{names.from}</bdi><Icon name="arrow-right" />{/if}<bdi>{names.to}</bdi></span>
+							<div class="cont workdir" role="group" aria-label={`${parts.join(peer)} · ${full}`} data-tip={`${full} · ${fullTime(change.at)}`}>
+								<span class="change-summary">
+									<span class="cl">
+										<Icon name={change.home ? "folder" : change.back ? "reply" : "fork"} />
+										<span>{parts[0]}{#if peer}<span class="peer"><TokenText text={peer} mentionSessionId={change.peerId} sessionId={chat.id} /></span>{parts[1]}{/if}</span>
+									</span>
+									<span class="paths mono"><bdi>{names.from}</bdi><Icon name="arrow-right" /><bdi>{names.to}</bdi></span>
+								</span>
 							</div>
 						{:else if u.kind === "notice"}
 							<div class="notice-row">
@@ -766,7 +777,17 @@
 		align-items: center;
 		gap: 4px;
 	}
-	.workdir .cl { flex: none; }
+	.change-summary {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		flex-wrap: wrap;
+		gap: 4px 8px;
+		min-width: 0;
+	}
+	.workdir .cl { text-align: center; word-break: keep-all; }
+	.peer { display: inline-flex; max-width: 12em; vertical-align: middle; }
+	.peer :global(.tok) { top: 0; font-size: inherit; }
 	.paths {
 		display: flex;
 		align-items: center;

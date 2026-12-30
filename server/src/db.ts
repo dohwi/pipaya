@@ -503,6 +503,13 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		back INTEGER NOT NULL, created_at INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS workdir_changes_session ON session_workdir_changes(session_id, id);`,
+	// Older markers have no known actor. Peer handles are historical snapshots, not foreign keys.
+	(db) => {
+		addColumn(db, "session_workdir_changes", "actor", "TEXT");
+		addColumn(db, "session_workdir_changes", "peer_id", "TEXT");
+		addColumn(db, "session_workdir_changes", "peer_name", "TEXT");
+		addColumn(db, "session_workdir_changes", "home", "INTEGER");
+	},
 ];
 
 /** Cap WAL file size after checkpointing (8 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

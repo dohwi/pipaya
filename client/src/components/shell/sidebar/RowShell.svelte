@@ -95,9 +95,12 @@
 >
 	{@render children()}
 	{#if over && sb.marks.listing}
-		<div class="placement" aria-hidden="true">
-			<span class:chosen={!sb.marks.listing.split}>{sb.marks.listing.action === "detach" ? t("따로 두기") : t("하위로 묶기")}</span>
-			<span class:chosen={sb.marks.listing.split}>{t("화면 분할")}</span>
+		{@const detach = sb.marks.listing.action === "detach"}
+		<div class="placement" class:split={sb.marks.listing.split} aria-hidden="true">
+			<span class:chosen={!sb.marks.listing.split}>
+				<Icon name={detach ? "unlink" : "corner-down-right"} />{detach ? t("따로 두기") : t("하위로 묶기")}
+			</span>
+			<span class:chosen={sb.marks.listing.split}><Icon name="columns" />{t("화면 분할")}</span>
 		</div>
 	{/if}
 	{#if !(interactive && renaming)}
@@ -247,7 +250,7 @@
 		opacity: 0.45;
 	}
 	/* the row being pulled onto: pairs up with whatever is dropped */
-	.item.over {
+	.item.over:not(:has(.placement)) {
 		background: var(--accent-soft);
 		box-shadow: inset 0 0 0 1.5px var(--accent);
 	}
@@ -257,20 +260,45 @@
 		z-index: 1;
 		pointer-events: none;
 		display: grid;
-		grid-template-columns: 65% 35%;
-		align-items: stretch;
+		/* Match the midpoint used by listingAt, including the gap. */
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		grid-template-rows: 1fr;
+		--placement-gap: 4px;
+		gap: var(--placement-gap);
+		padding: 4px;
 		background: var(--bg-lift);
+		color: var(--text-dim);
 		border-radius: inherit;
-		font-size: 12px;
+		font-size: 13px;
+		line-height: 16px;
+	}
+	.placement::before {
+		content: "";
+		position: absolute;
+		grid-area: 1 / 1 / 2 / 2;
+		inset: 0;
+		z-index: -1;
+		border-radius: calc(var(--radius-control) - 4px);
+		background: color-mix(in srgb, var(--text) 15%, var(--bg-lift));
+		transition: transform var(--motion-normal) var(--ease);
+	}
+	.placement.split::before {
+		transform: translateX(calc(100% + var(--placement-gap)));
 	}
 	.placement span {
-		display: grid;
-		place-items: center;
-		border-radius: inherit;
+		transition: color var(--motion-feedback) var(--ease-std);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+	}
+	.placement :global(svg) {
+		width: 16px;
+		height: 16px;
 	}
 	.placement .chosen {
-		background: var(--bg-active);
-		border: 1px solid var(--border-strong);
+		color: var(--text);
+		font-weight: 600;
 	}
 	.item.grabbable {
 		cursor: grab;

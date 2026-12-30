@@ -177,6 +177,12 @@
 	function close() {
 		app.palette = null;
 	}
+	function runAction() {
+		const action = spec?.action;
+		if (!action) return;
+		close();
+		action.run();
+	}
 	function choose(i: number) {
 		const it = items[i];
 		const s = spec;
@@ -226,7 +232,7 @@
 			{/if}
 			<IconButton icon="x" size="sm" label={t("닫기")} onclick={close} />
 		</div>
-		<div class="controls" class:work={workStatus}>
+		<div class="controls" class:work={workStatus} class:has-action={!!spec.action}>
 			<div class="sw">
 				<Icon name="search" />
 				<!-- A combobox (WAI-ARIA): the field keeps focus and names the highlighted option, so a screen reader reads each one as the arrows move. -->
@@ -247,6 +253,11 @@
 					aria-activedescendant={items.length ? optionId(index) : undefined}
 				/>
 			</div>
+			{#if spec.action}
+				<Button size="sm" class="palette-action" onclick={runAction}>
+					<Icon name={spec.action.icon} />{spec.action.label}
+				</Button>
+			{/if}
 			{#if spec.closeShortcut === "findChat" || workStatus}
 				<div class="filter">
 					<Select centered options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
@@ -394,9 +405,21 @@
 		gap: 8px;
 		margin: 8px 16px;
 	}
+	.controls :global(.palette-action) {
+		flex: none;
+		background: var(--accent-soft);
+		border-color: var(--border);
+		color: var(--text);
+	}
+	@media (hover: hover) {
+		.controls :global(.palette-action:hover) {
+			background: var(--accent-soft);
+			border-color: var(--border-strong);
+		}
+	}
 	.filter { flex: 0 0 180px; }
 	@media (max-width: 560px) {
-		.controls { flex-direction: column; align-items: stretch; }
+		.controls:not(.has-action) { flex-direction: column; align-items: stretch; }
 		.filter { flex: none; }
 	}
 	.sw {

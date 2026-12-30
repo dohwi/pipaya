@@ -94,4 +94,11 @@ export interface WorkdirChange {
 	to: string;
 	back: boolean;
 	at: number;
+	/** Who moved the session. Absent on records written before this was recorded, which say nothing about it. */
+	actor?: "user" | "agent" | "system" | "peer";
+	/** The session behind a peer move (`actor: "peer"`), by id and by its then-current `@name`. */
+	peerId?: string;
+	peerName?: string;
+	/** Permanent chat home change, distinct from returning to the existing home. */
+	home?: boolean;
 }

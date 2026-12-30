@@ -406,7 +406,7 @@ with `tmp`-style scripts that measure each pane's own box, not the window (a spl
 
 ### Things that sit on the conversation column (or on the composer's text line)
 
-- **Top toasts** (including session panes) centre the icon and message together in the card, keeping wrapped lines left-aligned and the close target fixed. Actions, repeat counts and session notices keep their leading layout.
+- **Toast stacks** centre a shared 400px column within the pane or modal viewport, leaving at least 16px on either side. Left-align messages, keep repeat counts beside the text and trailing controls aligned. Use a neutral countdown ring and a tinted action without an underline.
 - **Split panes**: a neutral border marks the active pane; the accent marks the drop destination; a completed pane keeps its green title. Dividers have a 12px hit area centred on the gutter. The centred 4px grip on pane and side dividers scales with its own span (`--split-grip-length`), capped at half the segment. At a T junction, the continuous divider owns the intersection.
 - **Terminal**: the screen's text and the key bar's first key start at 16, like the tab label above.
   Its scrollbar is the app's 8px one in `--border-strong` (not xterm's 14px). What floats over the screen stays inside `.view`, above the key bar: the 36px jump-to-bottom button as in a conversation (bottom 12, every screen size) and the connection note (top 12, one wording for the whole outage; a first connection is named only after 400ms). While the connection is lost the helper keys are dimmed and send nothing. An ended shell normally closes its own tab; when that event is late or lost, a strip in the key bar's place says so and offers "터미널 닫기", never a box over the last output.

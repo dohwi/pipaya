@@ -1101,8 +1101,8 @@ export class Api {
 	closeSession = (id: string, deleteIfEmpty = true) =>
 		this.req<Session | undefined>("PATCH", `/sessions/${id}${deleteIfEmpty ? "?deleteIfEmpty=true" : ""}`, { closed: true });
 	/** Owner action: promote the displayed working folder, not an arbitrary path. */
-	adoptWorkdir = (id: string, expected: { cwd: string; activeDir: string }) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/home`, expected);
-	sessionWorkdirs = (id: string) => this.req<{ workdirs: { path: string; branch: string | null; home: boolean; current: boolean }[] }>("GET", `/sessions/${encodeURIComponent(id)}/workdirs`);
+	adoptWorkdir = (id: string, expected: { cwd: string; activeDir: string | null; destination?: string }) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/home`, expected);
+	sessionWorkdirs = (id: string) => this.req<{ canMoveHome?: boolean; workdirs: { path: string; branch: string | null; home: boolean; current: boolean }[] }>("GET", `/sessions/${encodeURIComponent(id)}/workdirs`);
 	deleteSession = (id: string) => this.req<void>("DELETE", `/sessions/${id}`);
 	/** Delete several at once. Ones running or waiting for the user are skipped and come back in `skipped`. */
 	deleteSessions = (ids: string[]) => this.req<{ deleted: string[]; skipped: string[] }>("POST", "/sessions/delete", { ids }, undefined, 60_000);

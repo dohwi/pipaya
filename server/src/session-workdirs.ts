@@ -29,13 +29,13 @@ export class SessionWorkdirs {
 	constructor(private deps: SessionWorkdirsDeps) {}
 
 	/** A queued request, failed move or copied initial folder is not a switch. */
-	private setActiveDir(rec: SessionRecord, dir: string | null): SessionRecord {
+	private setActiveDir(rec: SessionRecord, dir: string | null, actor: "agent" | "user" | "system"): SessionRecord {
 		const { id } = rec;
 		let updated!: SessionRecord;
 		this.deps.bus.commit(() => {
 			if (!this.deps.store.setActiveDir(id, dir)) throw notFound("session");
 			updated = this.deps.getSession(id);
-			const change = this.deps.store.recordWorkdirChange(id, workDirOf(rec), workDirOf(updated), dir === null);
+			const change = this.deps.store.recordWorkdirChange(id, workDirOf(rec), workDirOf(updated), dir === null, { actor });
 			this.deps.bus.publish(id, "session_updated", updated);
 			this.deps.bus.publish(id, "workdir_changed", change);
 		});
@@ -47,14 +47,14 @@ export class SessionWorkdirs {
 	 * `workdir` tool and the user (PATCH workDir). The tools follow from the next turn of a run, or the next run. A user
 	 * move leaves a note the agent sees with its next message; the agent's own move is reported in its tool result.
 	 */
-	move(id: string, target: string | null, by: "agent" | "user" | "queued"): { record: SessionRecord; note: string } {
+	move(id: string, target: string | null, by: "agent" | "user" | "system" | "queued"): { record: SessionRecord; note: string } {
 		const rec = this.deps.getSession(id);
-		if (by === "user" && this.deps.isRunning(id)) throw conflict("the session is working; move it after it finishes");
+		if ((by === "user" || by === "system") && this.deps.isRunning(id)) throw conflict("the session is working; move it after it finishes");
 		const from = workDirOf(rec);
 		const next = this.destination(rec, target);
-		const note = movedNote(rec.cwd, from, next, by === "queued" ? "agent" : by, this.deps.allowedMeta);
+		const note = movedNote(rec.cwd, from, next, by === "user" ? "user" : "agent", this.deps.allowedMeta);
 		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from, this.deps.allowedMeta)}.` };
-		const record = this.setActiveDir(rec, next);
+		const record = this.setActiveDir(rec, next, by === "queued" ? "agent" : by);
 		if (by !== "agent") this.pendingNotes.set(id, note);
 		return { record, note };
 	}
@@ -124,7 +124,7 @@ export class SessionWorkdirs {
 		const rec = this.deps.store.get(id);
 		if (!rec || !isGone(rec.activeDir)) return;
 		this.pendingNotes.set(id, movedNote(rec.cwd, rec.activeDir, null, "gone", this.deps.allowedMeta));
-		this.setActiveDir(rec, null);
+		this.setActiveDir(rec, null, "system");
 	}
 
 	/** Returns a stay hint when a tool operated in another working tree of the repo, or null. */

@@ -460,6 +460,8 @@ export const QuestionRequest = Type.Object({
 });
 export const QuestionList = Type.Object({ questions: Type.Array(QuestionRequest) });
 const WorkdirChange = Type.Object({
+	actor: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("agent"), Type.Literal("system"), Type.Literal("peer")])),
+	peerId: Type.Optional(Type.String()), peerName: Type.Optional(Type.String()), home: Type.Optional(Type.Boolean()),
 	id: Type.Integer(), seq: Type.Integer(), from: Type.String(), to: Type.String(), back: Type.Boolean(), at: Type.Integer(),
 });
 const detailFields = {
