@@ -25,7 +25,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
-  rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
+  rowfit    non-shrinking session branch / parent label, or a flattened sidebar tree
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
   draftfit  folded Send must keep its space so typing never reflows the composer toolbar
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
@@ -208,6 +208,11 @@ def main():
                     if re.search(r"\b(?:display|position|(?:min-|max-)?(?:width|inline-size)|flex(?:-basis)?|padding[\w-]*|margin[\w-]*)\s*:", m[1]):
                         line_no = offset + nc[:m.start()].count("\n") + 1
                         hits.append((f"{f.relative_to(ROOT)}:{line_no}", "draftfit", "Fade Send without resizing its slot"))
+            if f.name == "Sidebar.svelte":
+                # Compact drawers can trim gutters, never an individual branch or descendant's indent.
+                for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
+                    if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):
+                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Preserve the 20px sidebar tree step at every zoom"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):

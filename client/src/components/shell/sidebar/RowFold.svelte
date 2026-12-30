@@ -21,7 +21,7 @@
 		place-items: center;
 		width: 14px;
 		height: 24px;
-		margin-left: 21px; /* measured: puts the 14px chevron on the folder icon's column (x 48) */
+		margin-left: 20px; /* 21px row start + 20px + half a 14px chevron centres on the folder icon at x 48 */
 		border-radius: var(--radius-xs);
 	}
 	/* the toggle stays 14px wide (that width is what puts its chevron on the folder icon's column); on touch its hit area grows
