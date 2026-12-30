@@ -76,6 +76,25 @@ export const SEP = "\u0000";
 export const dirKey = (serverId: string, path: string) => `${serverId}${SEP}${path}`;
 /** Fold key of a project header (servers and split tabs have their own). */
 export const projectKey = (serverId: string, root: string) => `project${SEP}${serverId}${SEP}${root}`;
+/** A real folder with children starts expanded. Its fold is independent of projects and leaf tab lists. */
+export const branchKey = (server: string, path: string) => `branch${SEP}${dirKey(server, path)}`;
+export function hiddenByFolder(block: SidebarBlock, server: string, folded: readonly string[]): boolean {
+	return block.kind === "dir" && !!block.ancestors?.some(path => folded.includes(branchKey(server, path)));
+}
+/** Draw an after-line below the last visible descendant, at the target's depth. */
+export function folderDropLine(blocks: readonly SidebarBlock[], server: string, folded: readonly string[], path: string) {
+	const start = blocks.findIndex(b => b.kind === "dir" && b.dir.path === path);
+	const row = blocks[start];
+	if (row?.kind !== "dir") return;
+	const depth = row.ancestors?.length ?? 0;
+	let last = row;
+	for (let i = start + 1; i < blocks.length; i++) {
+		const b = blocks[i]!;
+		if (b.kind !== "dir" || (b.ancestors?.length ?? 0) <= depth) break;
+		if (!hiddenByFolder(b, server, folded)) last = b;
+	}
+	return { path: last.dir.path, depth };
+}
 export const groupKey = (id: string) => `group${SEP}${id}`;
 /** Fold key of the conversations listed under conversation `id`. */
 export const nestKey = (id: string) => `nest${SEP}${id}`;
@@ -313,6 +332,7 @@ export interface SidebarFoldServer {
 /** The fold keys that "collapse all / expand all" act on, by kind (they live in different lists of the sidebar state). */
 export interface SidebarFoldTargets {
 	servers: string[];
+	/** All expanded-by-default containers: project headers and real parent folders. */
 	projects: string[];
 	standaloneDirs: string[];
 	projectDirs: string[];
@@ -328,13 +348,16 @@ export function rowFolds(server: string, blocks: readonly SidebarBlock[], dirs: 
 	const at = tabOf(dirs, id);
 	if (!at) return null;
 	const { dir, tab } = at;
-	const project = blocks.find(b => b.kind === "project" && b.dirs.some(d => d.path === dir.path));
-	const root = project?.kind === "project" ? project.root : undefined;
+	const block = blocks.find(b => b.kind === "dir" ? b.dir.path === dir.path : b.dirs.some(d => d.path === dir.path));
+	const root = block?.kind === "project" ? block.root : undefined;
+	const parents = block?.kind === "dir" ? (block.ancestors ?? []).map(path => branchKey(server, path)) : [];
+	const branch = block?.kind === "dir" && block.descendants?.length;
+	if (branch) parents.push(branchKey(server, dir.path));
 	const key = dirKey(server, dir.path);
 	const host = tab.kind === "session" && tab.under ? dir.tabs.find(t => t.id === tab.under) : undefined;
 	return {
-		servers: [server], projects: root ? [projectKey(server, root)] : [],
-		standaloneDirs: root ? [] : [key], projectDirs: root ? [key] : [],
+		servers: [server], projects: root ? [projectKey(server, root)] : parents,
+		standaloneDirs: root || branch ? [] : [key], projectDirs: root ? [key] : [],
 		groups: host ? [host.kind === "group" ? groupKey(host.id) : nestKey(host.id)] : [],
 	};
 }
@@ -360,8 +383,8 @@ export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[])
 		out.servers.push(s.serverId);
 		for (const block of s.blocks) {
 			if (block.kind === "dir") {
-				if (block.dir.tabs.length === 0) continue;
-				out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
+				if (block.descendants?.length) out.projects.push(branchKey(s.serverId, block.dir.path));
+				else if (block.dir.tabs.length) out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
 				out.groups.push(...tabFoldKeys(block.dir.tabs));
 			} else {
 				if (!block.dirs.length) continue;
@@ -392,6 +415,12 @@ export function sidebarFoldSummary(
 		}
 		for (const block of s.blocks) {
 			if (block.kind === "dir") {
+				if (hiddenByFolder(block, s.serverId, state.folded)) continue;
+				if (block.descendants?.length) {
+					hasFoldable = true;
+					if (!state.folded.includes(branchKey(s.serverId, block.dir.path))) anyExpanded = true;
+					continue;
+				}
 				if (block.dir.tabs.length === 0) continue;
 				hasFoldable = true;
 				if (state.openDirs.includes(dirKey(s.serverId, block.dir.path))) anyExpanded = true;

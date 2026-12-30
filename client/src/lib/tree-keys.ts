@@ -67,11 +67,25 @@ export function treeKeys(node: HTMLElement) {
 		const fold = foldOf(row);
 		const open = fold?.getAttribute("aria-expanded") === "true";
 		const block = header ? blockOf(row) : null;
-		const firstChild = header && block ? rows.findIndex((r, i) => i > index && block.contains(r)) : -1;
+		let firstChild = header && block ? rows.findIndex((r, i) => i > index && block.contains(r)) : -1;
 		// the header of the closest block around this row (for a header: the block around its own block)
 		const BLOCK = ".dirblock, .projblock, .grp, .srv";
 		let around = (header ? blockOf(row)?.parentElement : row)?.closest(BLOCK);
 		let parentRow: HTMLElement | undefined;
+		// Plain folder rows are in preorder, not nested DOM. An empty pinned parent
+		// has no tab body, but Right must still enter its first listed child.
+		if (block?.matches(".dirblock[data-depth]")) {
+			const depth = Number(block.getAttribute("data-depth"));
+			const next = block.nextElementSibling;
+			if (firstChild < 0 && next?.matches(`.dirblock[data-depth="${depth + 1}"]`)) {
+				firstChild = rows.findIndex(r => r.parentElement === next && r.matches(HEAD));
+			}
+			if (depth > 0) {
+				let prev = block.previousElementSibling;
+				while (prev && !prev.matches(`.dirblock[data-depth="${depth - 1}"]`)) prev = prev.previousElementSibling;
+				if (prev) parentRow = rows.find(r => r.parentElement === prev && r.matches(HEAD));
+			}
+		}
 		// an open split tab has no header row: go on to the folder around it
 		for (; around && !parentRow; around = around.parentElement?.closest(BLOCK)) parentRow = rows.find((r) => r.matches(HEAD) && blockOf(r) === around);
 		const parent = parentRow && parentRow !== row ? rows.indexOf(parentRow) : -1;

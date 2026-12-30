@@ -224,8 +224,8 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
             if f.name == "Sidebar.svelte":
                 # Project headers expose the same creation action as folder rows, even with one child.
-                if not re.search(r"\.proj\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal the project creation button on header hover"))
+                if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))
                 # Compact drawers can trim gutters, never an individual branch or descendant's indent.
                 for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
                     if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):

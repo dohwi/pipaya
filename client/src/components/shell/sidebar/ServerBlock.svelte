@@ -4,7 +4,7 @@
 	import { app } from "../../../lib/store.svelte";
 	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { tabPanes } from "../../../lib/nav";
-	import { unreachable } from "../../../lib/sidebar-model";
+	import { folderDropLine, hiddenByFolder, unreachable } from "../../../lib/sidebar-model";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import Icon from "../../ui/Icon.svelte";
 	import DirBlockView from "./DirBlock.svelte";
@@ -22,6 +22,11 @@
 	let { n, single }: { n: SidebarNode; single: boolean } = $props();
 
 	const sb = getSidebarCtx();
+	const afterLine = $derived.by(() => {
+		const drop = sb.marks.block;
+		if (sb.marks.carriedServer !== n.server.id || drop?.place !== "after" || !drop.id.startsWith("dir:")) return;
+		return folderDropLine(n.blocks, n.server.id, app.sidebar.folded, drop.id.slice(4));
+	});
 	const statusText = { online: "", offline: msg("연결 안 됨"), unauthorized: msg("토큰 거부됨"), incompatible: msg("앱 업데이트 필요"), checking: msg("확인 중") };
 	/** Cannot be read: the header stays but is locked, folded and dimmed (the sidebar also lists it last) */
 	const off = $derived(unreachable(n.state));
@@ -76,9 +81,11 @@
 			{#if !sk.showing}
 				{#each n.blocks as b (b.kind === "dir" ? b.dir.path : `project:${b.root}`)}
 					{#if b.kind === "dir"}
-						<DirBlockView {n} d={b.dir} />
+						{#if !hiddenByFolder(b, n.server.id, app.sidebar.folded)}
+							<DirBlockView {n} d={b.dir} depth={b.ancestors?.length} descendants={b.descendants} {afterLine} />
+						{/if}
 					{:else}
-						<ProjectBlock {n} root={b.root} dirs={b.dirs} parent={b.parent} />
+						<ProjectBlock {n} root={b.root} dirs={b.dirs} />
 					{/if}
 				{/each}
 				{#if n.scheduled}

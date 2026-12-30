@@ -1,34 +1,26 @@
-/**
- * `sidebarTree`: the rows of `projectBlocks`, with two rules on top — a lone folder of a repository is still a project at
- * its repository root, and non-repository siblings share an unlisted parent header (`parent: true`) where their
- * first folder stands. Hand-made projects still win, and a folder taken out of its project keeps its own row.
- */
+/** The sidebar reflects listed folders; path ancestry is not project membership. */
 import { describe, expect, test } from "bun:test";
-import { applyDirDrop, moveProjectBlock, includeClosedMembers } from "../src/lib/dir-drop";
+import { applyDirDrop, leaveToStandalone, moveProjectBlock, includeClosedMembers, resolveGapDrop, type TopBlockGeometry } from "../src/lib/dir-drop";
 import { loadRunes } from "./compile-runes";
-import { indexProjectLabels } from "../src/lib/sidebar-labels";
+import { branchKey, collectSidebarFoldTargets, dirKey, folderDropLine, hiddenByFolder, rowFolds, sidebarFoldSummary } from "../src/lib/sidebar-model";
+import { stepRowTarget, stepWorkspaceTarget } from "../src/lib/step-session";
 import type { DirBlock } from "../src/lib/nav";
-import { projectHomeDir, sidebarTree, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
+import { flattenBlocks, sidebarTree, withEmptyProjects, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
 
 const tab = (id: string) => ({ kind: "session", id, session: { id } }) as never;
 const dir = (path: string, ...ids: string[]): DirBlock => ({ path, tabs: ids.map(tab) });
 const checkout = (root: string, top: string, branch: string | null, main: boolean) => ({ root, top, branch, main });
 
 type Block = ReturnType<typeof sidebarTree>[number];
-type ProjectBlock = Extract<Block, { kind: "project" }>;
-const isParentBlock = (b: Block): b is ProjectBlock & { parent: true } => b.kind === "project" && b.parent === true;
-
 const norm = (path: string) => path.replace(/\\/g, "/");
 
-/** Rows by shape: the bare path of a folder row, `G:` git project, `P:` parent group, `M:` hand-made one (root separators normalized, so a Windows group reads `C:/w`). */
+/** Rows by shape: the bare path of a folder row, `G:` git project, `M:` hand-made one (root separators normalized, so a Windows group reads `C:/w`). */
 const shape = (blocks: readonly Block[]) =>
 	blocks.map((b) => {
 		if (b.kind === "dir") return b.dir.path;
-		const tag = b.manual ? "M" : b.parent ? "P" : "G";
+		const tag = b.manual ? "M" : "G";
 		return `${tag}:${norm(b.root)}[${b.dirs.map((d) => d.path).join(",")}]`;
 	});
-
-const parentGroup = (blocks: readonly Block[]): ProjectBlock | null => blocks.find(isParentBlock) ?? null;
 
 /** A folder of a repository: `main` marks the repository's main checkout, not a linked worktree. */
 const repo: RepoMap = {
@@ -51,7 +43,7 @@ describe("sidebarTree precedence", () => {
 		expect(shape(sidebarTree(rows, repo, over))).toEqual(["/w/notes", "M:manual:p[/w/app,/w/app-x,/w/app/client,/m/docs]", "G:/w/api[/w/api,/w/api-x]"]);
 	});
 
-	test("a folder taken out of its project keeps a folder row; a hand-made project wins over a parent group", () => {
+	test("a folder taken out of its project keeps a folder row; a hand-made project wins over path nesting", () => {
 		const r: RepoMap = { "/w/app": checkout("/w/app", "/w/app", "main", true), "/w/app-x": checkout("/w/app", "/w/app-x", "feat/x", false) };
 		expect(shape(sidebarTree([dir("/w/app", "a"), dir("/w/app-x", "x")], r, { ungrouped: ["/w/app-x"] }))).toEqual(["G:/w/app[/w/app]", "/w/app-x"]);
 
@@ -80,123 +72,106 @@ describe("sidebarTree: a single folder of a repository is a project at its repos
 	});
 });
 
-describe("sidebarTree: folders outside any repository group under their real parent", () => {
-	const r: RepoMap = { "/s/a": null, "/s/b": null, "/w/app": checkout("/w/app", "/w/app", "main", true), "/w/notes": null };
-
-	test("siblings become one parent project where the first of them stood", () => {
-		const blocks = sidebarTree([dir("/s/a", "1"), dir("/w/app", "m"), dir("/s/b", "2")], r);
-		expect(shape(blocks)).toEqual(["P:/s[/s/a,/s/b]", "G:/w/app[/w/app]"]);
-		const group = parentGroup(blocks)!;
-		expect(group.root).toBe("/s");
-		expect(group.parent).toBe(true);
-		expect(group.manual).toBeFalsy();
-		expect(group.dirs.map((d) => d.path)).toEqual(["/s/a", "/s/b"]);
-	});
-
-	test("members keep their listed order; a nested parent is its own root; each group keeps its own slot", () => {
-		expect(shape(sidebarTree([dir("/s/b", "2"), dir("/s/a", "1")], r))).toEqual(["P:/s[/s/b,/s/a]"]);
-		expect(shape(sidebarTree([dir("/s/a/x", "x"), dir("/s/a/y", "y")], { "/s/a/x": null, "/s/a/y": null }))).toEqual(["P:/s/a[/s/a/x,/s/a/y]"]);
-		const two = { "/p/a": null, "/p/b": null, "/q/x": null, "/q/y": null };
-		expect(shape(sidebarTree([dir("/p/a", "1"), dir("/q/x", "2"), dir("/p/b", "3"), dir("/q/y", "4")], two))).toEqual(["P:/p[/p/a,/p/b]", "P:/q[/q/x,/q/y]"]);
-	});
-
-	test("a lone folder, and folders under different parents, stay standalone", () => {
-		expect(shape(sidebarTree([dir("/p/one", "o")], { "/p/one": null }))).toEqual(["/p/one"]);
-		expect(shape(sidebarTree([dir("/p/one", "o"), dir("/q/two", "t")], { "/p/one": null, "/q/two": null }))).toEqual(["/p/one", "/q/two"]);
-	});
-
-	test("a listed parent is never repeated as a header, even after more children appear", () => {
-		const paths = ["/home/u/workspace", "/home/u/workspace/app", "/home/u/workspace/lib"];
-		const r = Object.fromEntries(paths.map((p) => [p, null]));
-		for (const order of [paths.slice(0, 2), paths, [...paths].reverse()]) {
-			expect(shape(sidebarTree(order.map(p => dir(p)), r))).toEqual(order);
-		}
-	});
-
-	test("only confirmed non-repository siblings count toward the header", () => {
-		const dirs = [dir("/s/a"), dir("/s/b"), dir("/s/pending")];
-		expect(shape(sidebarTree(dirs, { "/s/a": null }))).toEqual(["/s/a", "/s/b", "/s/pending"]);
-		expect(shape(sidebarTree(dirs, r))).toEqual(["P:/s[/s/a,/s/b]", "/s/pending"]);
-	});
-
-	test("a repository folder and a plain sister under the same parent are no parent group", () => {
-		expect(shape(sidebarTree([dir("/w/notes", "n"), dir("/w/app", "a")], r))).toEqual(["/w/notes", "G:/w/app[/w/app]"]);
-	});
-
-	test("an explicitly ungrouped folder keeps its own row and leaves its sister alone", () => {
-		const plain: RepoMap = { "/s/a": null, "/s/b": null };
-		expect(shape(sidebarTree([dir("/s/a", "1"), dir("/s/b", "2")], plain, { ungrouped: ["/s/b"] }))).toEqual(["/s/a", "/s/b"]);
-		expect(shape(sidebarTree([dir("/s/a", "1"), dir("/s/b", "2")], plain, { ungrouped: ["/s/a", "/s/b"] }))).toEqual(["/s/a", "/s/b"]);
-	});
-
-	test("Windows siblings group under their parent path", () => {
-		const win: RepoMap = { "C:\\w\\app": null, "C:\\w\\docs": null };
-		expect(shape(sidebarTree([dir("C:\\w\\docs", "d"), dir("C:\\w\\app", "a")], win))).toEqual(["P:C:/w[C:\\w\\docs,C:\\w\\app]"]);
-		expect(shape(sidebarTree([dir("C:\\w\\docs", "d")], win))).toEqual(["C:\\w\\docs"]);
-	});
-});
-
-describe("projectHomeDir of a parent group", () => {
-	const r: RepoMap = { "/s/a": null, "/s/b": null };
-
-	test("starts in the group's first folder, not in the bare parent path", () => {
-		const group = parentGroup(sidebarTree([dir("/s/b", "2"), dir("/s/a", "1")], r))!;
-		expect(projectHomeDir({ root: group.root, dirs: group.dirs, repos: r, manualDirs: [], parent: true })).toBe("/s/b");
-		// Without the flag the bare parent path is all there is to start in
-		expect(projectHomeDir({ root: "/s", dirs: [dir("/s/b"), dir("/s/a")], repos: r, manualDirs: [] })).toBe("/s");
-	});
-});
-
-test("automatic headers use the parent leaf and never add it to membership or saved order", () => {
-	const paths = ["/work/home/lab", "/work/home/web", "/work/other/wiki", "/work/other/docs"];
-	const repos = Object.fromEntries(paths.map((p) => [p, null]));
-	const blocks = sidebarTree(paths.map((path) => dir(path)), repos);
-	expect(indexProjectLabels(blocks, [], undefined, () => undefined).get("/work/home")?.name).toBe("home");
-	expect(moveProjectBlock(blocks, paths, "/work/home", { id: "project:/work/other", place: "after" }, [])).toEqual([...paths.slice(2), ...paths.slice(0, 2)]);
-	const ctx = { blocks, repos, overrides: {}, dirOrder: paths, labelOf: String, projectNameOf: String, newId: () => "combined" };
-	const joined = applyDirDrop(ctx, paths[2]!, { id: "project:/work/home", place: "over" });
-	expect(joined?.overrides?.projects[0]?.dirs).toEqual(paths.slice(0, 3));
-});
-
 const { SidebarState } = await loadRunes<typeof import("../src/lib/sidebar.svelte")>("sidebar.svelte");
+const plainTree = (paths: string[], over: ProjectOverrides = {}) => sidebarTree(paths.map(p => dir(p, p)), Object.fromEntries(paths.map(p => [p, null])), over);
+const ancestry = (blocks: Block[]) => blocks.map(b => b.kind === "dir" ? [...(b.ancestors ?? []), b.dir.path] : [b.root]);
 
-for (const git of [false, true]) {
-	for (const place of ["before", "after"] as const) {
-		test(`reopening a closed ${git ? "checkout" : "sibling"} after moving ${place} another header retains the new order`, () => {
-			const visible = ["/s/a", "/s/b", "/w/x", "/w/y"];
-			const saved = ["/s/c", ...visible, "/s", "/s/separate", "/s/manual"];
-			const repos = Object.fromEntries(saved.map((p) => [p, git && p.startsWith("/s/") ? checkout("/s", p, "dev", false) : null]));
-			const over = { ungrouped: ["/s/separate"], projects: [{ id: "m", name: "M", dirs: ["/s/manual", "/other"] }] };
-			const tree = (paths: string[]) => sidebarTree(paths.map((path) => dir(path)), repos, over);
-			const source = place === "before" ? "/w" : "/s";
-			const target = place === "before" ? "/s" : "/w";
-			const order = moveProjectBlock(tree(visible), visible, source, { id: `project:${target}`, place }, [])!;
-			const placed = includeClosedMembers(order, `project:${source}`, `project:${target}`, saved, repos, over);
-			expect(placed).toEqual(["/w/x", "/w/y", "/s/a", "/s/c", "/s/b"]);
-			const state = new SidebarState();
-			state.dirOrder = { test: saved };
-			state.setDirOrder("test", placed);
-			expect(state.dirOrder.test).toEqual([...placed, "/s", "/s/separate", "/s/manual"]);
-			expect(shape(tree(state.dirOrder.test!.filter(p => p !== "/s")))[0]).toBe("P:/w[/w/x,/w/y]");
-		});
-	}
-}
+describe("listed folder ancestry", () => {
+	const home = "/home/u", work = `${home}/workspace`, app = `${work}/app`, other = `${work}/lib`;
+	test("no invented home or sibling header; a real parent appears once with its own tabs before its children", () => {
+		expect(ancestry(plainTree([app, other]))).toEqual([[app], [other]]);
+		expect(ancestry(plainTree([work, app]))).toEqual([[work], [work, app]]);
+		const blocks = plainTree([app, "/outside", other, work, home]);
+		expect(ancestry(blocks)).toEqual([["/outside"], [home], [home, work], [home, work, app], [home, work, other]]);
+		expect(flattenBlocks(blocks).flatMap(d => d.tabs.map(t => t.id))).toEqual(["/outside", home, work, app, other]);
+		expect(blocks[1]).toMatchObject({ descendants: [{ path: work }, { path: app }, { path: other }] });
+		expect(ancestry(plainTree([app, home]))).toEqual([[home], [home, app]]);
+	});
+	test("path boundaries, drives and UNC shares are respected", () => {
+		expect(ancestry(plainTree(["/a", "/ab", "/a/b", "/a/../z", "relative", "relative/c"]))).toEqual([["/a"], ["/a", "/a/b"], ["/ab"], ["/a/../z"], ["relative"], ["relative/c"]]);
+		const win = "C:\\Work\\", unc = "\\\\server\\share";
+		expect(ancestry(plainTree([win, "c:/work/x", "D:/work/x", unc, `${unc}\\x`]))).toEqual([[win], [win, "c:/work/x"], ["D:/work/x"], [unc], [unc, `${unc}\\x`]]);
+	});
+	test("unknown, Git, manual and explicitly separate rows never become filesystem children", () => {
+		const paths = [work, app, other];
+		expect(ancestry(sidebarTree(paths.map(p => dir(p)), { [work]: null, [app]: checkout(app, app, "main", true) }))).toEqual([[work], [app], [other]]);
+		expect(ancestry(plainTree(paths, { ungrouped: [app] }))).toEqual([[work], [work, other], [app]]);
+		const project = { id: "p", name: "P", dirs: [app, other] };
+		expect(shape(plainTree(paths, { projects: [project] }))).toEqual([work, `M:manual:p[${app},${other}]`]);
+		expect(shape(withEmptyProjects(plainTree([work, app]), [{...project, dirs: ["/a", "/b"]}], [work, "manual:p", app]))).toEqual([work, app, "M:manual:p[]"]);
+	});
+	test("a pinned empty parent can fold the entire branch, and reveal opens just the ancestors", () => {
+		const blocks = sidebarTree([dir(home), dir(work, "w"), dir(app, "a"), dir(other, "b")], { [home]: null, [work]: null, [app]: null, [other]: null });
+		const servers = [{ serverId: "s", reachable: true, blocks }];
+		const state = new SidebarState();
+		const targets = collectSidebarFoldTargets(servers);
+		expect(targets.projects).toEqual([branchKey("s", home), branchKey("s", work)]);
+		state.collapseAll(targets);
+		expect(sidebarFoldSummary(servers, state).anyExpanded).toBe(false);
+		expect(blocks.filter(b => !hiddenByFolder(b, "s", state.folded))).toHaveLength(1);
+		state.expandAll(rowFolds("s", blocks, flattenBlocks(blocks), "a")!);
+		expect(state.openDirs).toEqual([dirKey("s", app)]);
+		expect(state.folded).toEqual([]);
+		expect(sidebarFoldSummary(servers, state).anyExpanded).toBe(true);
+	});
+	test("row and workspace shortcuts skip the hidden subtree, not other servers", () => {
+		const blocks = plainTree([work, app, other, "/end"]);
+		const band = { id: "s", blocks, dirs: flattenBlocks(blocks) };
+		const folds = [branchKey("s", work)];
+		const current = { server: "s", id: work };
+		expect(stepRowTarget([band], folds, () => true, current, 1)?.id).toBe("/end");
+		expect(stepWorkspaceTarget([band], folds, current, 1)?.id).toBe("/end");
+		expect(stepWorkspaceTarget([band, {...band, id: "other"}], folds, {server: "other", id: work}, 1)?.id).toBe(app);
+	});
+	test("bottom escape follows the dragged level even when the last row is a grandchild", () => {
+		const paths = ["/x", "/a", "/b", work, other, app, `${app}/src`];
+		const over = { projects: [{ id: "p", name: "P", dirs: ["/a", "/b"] }] };
+		const blocks = plainTree(paths, over);
+		const topBlocks: TopBlockGeometry[] = blocks.map((b, i) => ({
+			hit: b.kind === "dir" ? { kind: "dir", path: b.dir.path } : { kind: "project", root: b.root, folded: false },
+			top: i * 32, bottom: i * 32 + 32, headerRect: { top: i * 32, bottom: i * 32 + 32, height: 32 },
+		}));
+		const drop = (dragPath: string) => resolveGapDrop({ blocks, repos: {}, dragPath, topBlocks, y: 300 });
+		for (const source of ["/x", "/a"]) expect(drop(source)).toEqual({ id: `dir:${work}`, place: "after" });
+		expect(drop(other)).toEqual({ id: `dir:${app}`, place: "after" });
+		expect(drop(app)).toBeNull();
+		expect(folderDropLine(blocks, "s", [], work)).toEqual({ path: `${app}/src`, depth: 0 });
+		expect(folderDropLine(blocks, "s", [branchKey("s", app)], work)).toEqual({ path: app, depth: 0 });
+		expect(folderDropLine(blocks, "s", [branchKey("s", work)], work)).toEqual({ path: work, depth: 0 });
+	});
+	test("leaving a project restores ordinary nesting unless pulled out to a root slot", () => {
+		const over = { projects: [{ id: "p", name: "P", dirs: [app, other] }] };
+		const blocks = plainTree([work, app, other], over);
+		const project = blocks[1]!;
+		if (project.kind !== "project") throw new Error("missing project");
+		const repos = { [work]: null, [app]: null, [other]: null };
+		expect(leaveToStandalone(over, app, project, blocks, repos).ungrouped).toEqual([]);
+		expect(leaveToStandalone(over, app, project, blocks, repos, true).ungrouped).toEqual([app]);
+	});
+	test("sibling drags preserve ancestry; a cross-level edge does not silently change membership", () => {
+		const paths = [work, app, "/end", other];
+		const ctx = { blocks: plainTree(paths), dirOrder: paths, repos: Object.fromEntries(paths.map(p => [p, null])), overrides: {}, labelOf: String, projectNameOf: String, newId: () => "p" };
+		const order = applyDirDrop(ctx, other, { id: `dir:${app}`, place: "before" })!.dirOrder!;
+		expect(shape(plainTree(order))).toEqual([work, other, app, "/end"]);
+		expect(applyDirDrop(ctx, app, { id: "dir:/end", place: "after" })).toBeNull();
+		expect(applyDirDrop(ctx, app, { id: "dir:/end", place: "over" })?.overrides?.projects[0]?.dirs).toEqual(["/end", app]);
+	});
+});
 
-for (const grouped of [false, true]) {
-	for (const place of ["before", "after"] as const) {
-		test(`closed siblings keep their slot when a lone folder moves ${place} a ${grouped ? "project" : "folder"} or vice versa`, () => {
-			const visible = grouped ? ["/s/a", "/s/b", "/w/x"] : ["/s/a", "/w/x"];
-			const saved = ["/s/c", "/w/y", ...visible];
-			const repos = Object.fromEntries(saved.map(p => [p, null]));
-			const tree = (paths: string[]) => sidebarTree(paths.map(p => dir(p)), repos);
-			const blocks = tree(visible);
-			const s = grouped ? "project:/s" : "dir:/s/a";
-			const source = place === "before" ? "dir:/w/x" : s;
-			const drop = { id: place === "before" ? s : "dir:/w/x", place };
-			const ctx = { blocks, dirOrder: visible, repos, overrides: {}, labelOf: String, projectNameOf: String };
-			const order = source === "project:/s" ? moveProjectBlock(blocks, visible, "/s", drop, []) : applyDirDrop(ctx, source.slice(4), drop)?.dirOrder;
-			const placed = includeClosedMembers(order!, source, drop.id, saved, repos, {});
-			expect(shape(tree(placed))).toEqual(["P:/w[/w/x,/w/y]", grouped ? "P:/s[/s/a,/s/c,/s/b]" : "P:/s[/s/a,/s/c]"]);
-		});
-	}
+for (const place of ["before", "after"] as const) {
+	test(`a moved Git header keeps its position ${place} a real parent when a checkout reopens`, () => {
+		const visible = ["/s/a", "/w", "/w/x"];
+		const saved = ["/s/c", ...visible, "/s/separate"];
+		const repos = Object.fromEntries(saved.map(p => [p, p.startsWith("/s/") ? checkout("/s", p, "dev", false) : null]));
+		const over = { ungrouped: ["/s/separate"] };
+		const tree = (paths: string[]) => sidebarTree(paths.map(path => dir(path)), repos, over);
+		const source = place === "before" ? "dir:/w" : "project:/s";
+		const drop = { id: place === "before" ? "project:/s" : "dir:/w", place };
+		const ctx = { blocks: tree(visible), dirOrder: visible, repos, overrides: over, labelOf: String, projectNameOf: String };
+		const order = place === "before" ? applyDirDrop(ctx, "/w", drop)?.dirOrder : moveProjectBlock(ctx.blocks, visible, "/s", drop, []);
+		const state = new SidebarState();
+		state.dirOrder = { test: saved };
+		state.setDirOrder("test", includeClosedMembers(order!, source, drop.id, saved, repos, over));
+		expect(shape(tree(state.dirOrder.test!))).toEqual(["/w", "/w/x", "G:/s[/s/a,/s/c]", "/s/separate"]);
+	});
 }

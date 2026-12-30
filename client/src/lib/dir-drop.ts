@@ -191,8 +191,23 @@ function projectOfPath(blocks: readonly SidebarBlock[], path: string): ProjectEn
 	return found?.kind === "project" ? found : null;
 }
 
+/** A reorder changes sibling order, never the filesystem hierarchy. A centre drop is
+ * still an explicit request to make or join a saved project. */
+function parentOf(blocks: readonly SidebarBlock[], path: string) {
+	const b = blocks.find(b => b.kind === "dir" && b.dir.path === path);
+	return b?.kind === "dir" ? b.ancestors?.at(-1) : undefined;
+}
+
 function topBlockIndex(blocks: readonly SidebarBlock[], target: { kind: "dir"; path: string } | { kind: "project"; root: string }): number {
 	return blocks.findIndex((b) => (target.kind === "dir" ? b.kind === "dir" && b.dir.path === target.path : b.kind === "project" && b.root === target.root));
+}
+
+/** Descendants do not separate siblings in the reorder lane. */
+function adjacentBlocks(blocks: readonly SidebarBlock[], from: number, to: number, edge: "before" | "after") {
+	if (from < 0 || to < 0) return false;
+	const first = blocks[Math.min(from, to)];
+	const span = first?.kind === "dir" ? first.descendants?.length ?? 0 : 0;
+	return (edge === "before" ? to - from : from - to) === span + 1;
 }
 
 function isAdjacentInPlace(fromIdx: number, toIdx: number, edge: "before" | "after"): boolean {
@@ -207,10 +222,8 @@ export function includeClosedMembers(order: string[], sourceId: string, targetId
 	const folders = [...new Set([...saved, ...order])].filter((path) => !isManualRoot(path)).map((path) => ({ path, tabs: [] }));
 	const after = new Map<string, string[]>();
 	const moved = new Set([sourceId, targetId]);
-	for (const b of sidebarTree(folders, repos, over, placed)) {
-		if (b.kind !== "project") continue;
-		// A lone folder has a dir: id until its closed siblings reappear.
-		if (!moved.has(`project:${b.root}`) && !(b.parent && b.dirs.some(d => moved.has(`dir:${d.path}`)))) continue;
+	for (const b of sidebarTree(folders, repos, over)) {
+		if (b.kind !== "project" || !moved.has(`project:${b.root}`)) continue;
 		const anchor = b.manual && placed.has(b.root) ? b.root : b.dirs.find((d) => placed.has(d.path))?.path;
 		if (!anchor) continue;
 		const hidden = b.dirs.filter((d) => !placed.has(d.path)).map((d) => d.path);
@@ -227,7 +240,7 @@ export function moveProjectBlock(blocks: readonly SidebarBlock[], dirOrder: read
 	if (source?.kind !== "project") return null;
 	const to = blocks.findIndex((b) => drop.id === (b.kind === "dir" ? `dir:${b.dir.path}` : `project:${b.root}`));
 	const target = blocks[to];
-	if (!target || from === to || isAdjacentInPlace(from, to, drop.place)) return null;
+	if (!target || (target.kind === "dir" && target.ancestors?.length) || from === to || adjacentBlocks(blocks, from, to, drop.place)) return null;
 
 	// Keep the raw order within the group, even when the displayed project sorts its members differently.
 	const order = orderWithEmptyProjects(dirOrder, blocks);
@@ -272,6 +285,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 			return sameProj ? null : { id: `dir:${hit.path}`, place: "over" };
 		}
 
+		if (!dstProj && parentOf(blocks, dragPath) !== parentOf(blocks, hit.path)) return null;
 		if (sameProj && dstProj) {
 			if (!dstProj.manual) {
 				// Git projects pin the main checkout first: moving it or placing anything before it would snap right back.
@@ -286,7 +300,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 		if (!srcProj && !dstProj) {
 			const fromIdx = topBlockIndex(blocks, { kind: "dir", path: dragPath });
 			const toIdx = topBlockIndex(blocks, { kind: "dir", path: hit.path });
-			if (isAdjacentInPlace(fromIdx, toIdx, place)) return null;
+			if (adjacentBlocks(blocks, fromIdx, toIdx, place)) return null;
 			return { id: `dir:${hit.path}`, place };
 		}
 
@@ -305,6 +319,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 	if (!dstProj) return null;
 	const sameProj = srcProj?.root === dstProj.root;
 
+	if (parentOf(blocks, dragPath) && (y > headerRect.bottom || edgeOf(y, headerRect, false))) return null;
 	if (y > headerRect.bottom) {
 		// Below an expanded project's child list (its bottom escape padding or a top-level gap below it):
 		// place the carried folder at top level right after the project (pulling a member out if needed).
@@ -312,7 +327,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 		if (!srcProj) {
 			const fromIdx = topBlockIndex(blocks, { kind: "dir", path: dragPath });
 			const toIdx = topBlockIndex(blocks, { kind: "project", root: hit.root });
-			if (isAdjacentInPlace(fromIdx, toIdx, "after")) return null;
+			if (adjacentBlocks(blocks, fromIdx, toIdx, "after")) return null;
 		}
 		return { id: `project:${hit.root}`, place: "after" };
 	}
@@ -334,7 +349,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 	if (!srcProj) {
 		const fromIdx = topBlockIndex(blocks, { kind: "dir", path: dragPath });
 		const toIdx = topBlockIndex(blocks, { kind: "project", root: hit.root });
-		if (isAdjacentInPlace(fromIdx, toIdx, edge)) return null;
+		if (adjacentBlocks(blocks, fromIdx, toIdx, edge)) return null;
 	}
 
 	return { id: `project:${hit.root}`, place: edge };
@@ -358,15 +373,29 @@ export function resolveGapDrop(opts: DirGapResolveOpts): BlockDrop | null {
 			y: entry.headerRect.top,
 			headerRect: entry.headerRect,
 		});
-	const afterTop = (entry: TopBlockGeometry) =>
-		resolveDirDrop({
+	const afterTop = (entry: TopBlockGeometry) => {
+		// The last visible row may be several levels below the actual insertion slot.
+		let hit = entry.hit;
+		if (hit.kind === "dir") {
+			const path = hit.path;
+			const row = blocks.find(b => b.kind === "dir" && b.dir.path === path);
+			const ancestors = row?.kind === "dir" ? row.ancestors : undefined;
+			const parent = parentOf(blocks, dragPath);
+			if (ancestors?.length && ancestors.at(-1) !== parent) {
+				const level = parent === undefined ? 0 : ancestors.indexOf(parent) + 1;
+				if (parent !== undefined && !level) return null;
+				hit = { kind: "dir", path: ancestors[level]! };
+			}
+		}
+		return resolveDirDrop({
 			blocks,
 			repos,
 			dragPath,
-			hit: entry.hit.kind === "project" ? { ...entry.hit, atBottom: true } : entry.hit,
+			hit: hit.kind === "project" ? { ...hit, atBottom: true } : hit,
 			y: entry.bottom + 1,
 			headerRect: entry.headerRect,
 		});
+	};
 
 	const first = topBlocks[0]!;
 	if (y <= first.top) return beforeTop(first);
@@ -385,7 +414,8 @@ export function resolveGapDrop(opts: DirGapResolveOpts): BlockDrop | null {
 }
 
 /**
- * Pull `dragPath` out of `srcProj` so it stands alone as a top-level folder.
+ * Leave `srcProj` without rejoining a project. Only a deliberate top-level drop
+ * also opts out of normal folder ancestry.
  * If it was in a hand-made project and would immediately snap back into any project (either an automatic git project
  * with sibling folders or a hand-made project via repository worktree inheritance), mark it `ungrouped` too so it
  * actually lands outside.
@@ -396,11 +426,12 @@ export function leaveToStandalone(
 	srcProj: ProjectEntry,
 	blocks: readonly SidebarBlock[],
 	repos: RepoMap,
+	topLevelDrop = false,
 ): Required<ProjectOverrides> {
 	const next = leaveProject(over, dragPath, !srcProj.manual);
 	if (srcProj.manual) {
 		const preview = sidebarTree(flattenBlocks(blocks), repos, next);
-		const stillInProject = preview.some((b) => b.kind === "project" && b.dirs.some((d) => d.path === dragPath));
+		const stillInProject = preview.some(b => b.kind === "project" ? b.dirs.some(d => d.path === dragPath) : topLevelDrop && b.dir.path === dragPath && b.ancestors?.length);
 		if (stillInProject && !next.ungrouped.includes(dragPath)) {
 			return { projects: next.projects, ungrouped: [...next.ungrouped, dragPath] };
 		}
@@ -454,7 +485,7 @@ function joinIntoProject(
 	const rootConfirmedNull = ctx.repos[dstProj.root] === null;
 	const rootVisibleOutside = !visibleMembers.includes(dstProj.root) && hasPath(ctx.blocks, dstProj.root);
 	const canIncludeRoot =
-		!dstProj.parent && !hasMain && !isBare && !rootIsUngrouped && !rootInOtherManual && !rootConfirmedNull && !rootVisibleOutside;
+		!hasMain && !isBare && !rootIsUngrouped && !rootInOtherManual && !rootConfirmedNull && !rootVisibleOutside;
 	const members = canIncludeRoot ? [dstProj.root, ...visibleMembers] : visibleMembers;
 	const overrides = joinProject(ctx.overrides, dragPath, {
 		root: dstProj.root,
@@ -507,8 +538,9 @@ export function applyDirDrop(given: DirDropContext, dragPath: string, drop: Bloc
 			return { overrides, dirOrder, revealRoot, promotedFrom };
 		}
 
+		if (parentOf(ctx.blocks, dragPath)) return null;
 		const after = drop.place === "after";
-		const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos) : undefined;
+		const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos, true) : undefined;
 		const allMembers = orderKeys(dstProj);
 		if (srcProj?.root === dstProj.root && dstProj.manual && allMembers.length === 1) {
 			// Its last visible folder leaves: the project stays as an empty row on the other side of it.
@@ -636,7 +668,8 @@ export function applyDirDrop(given: DirDropContext, dragPath: string, drop: Bloc
 		return { overrides, dirOrder, revealRoot, promotedFrom };
 	}
 
-	const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos) : undefined;
+	if (parentOf(ctx.blocks, dragPath) !== parentOf(ctx.blocks, targetPath)) return null;
+	const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos, true) : undefined;
 	const dirOrder = reorderList(ctx.dirOrder, dragPath, targetPath, after) ?? undefined;
 	if (!overrides && !dirOrder) return null;
 	return { overrides, dirOrder };

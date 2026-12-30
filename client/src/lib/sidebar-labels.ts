@@ -24,7 +24,7 @@ export function indexProjectLabels(blocks: readonly SidebarBlock[], projects: re
 	const groups = new Map<string, Parent[]>();
 	for (const block of blocks) {
 		if (block.kind !== "project" || block.manual) continue;
-		const name = rename(block.root) ?? (block.parent ? leafName : shortName)(block.root, home);
+		const name = rename(block.root) ?? shortName(block.root, home);
 		byRoot.set(block.root, { name, parents: addParent(groups, block.root, home, name) });
 	}
 	return byRoot;

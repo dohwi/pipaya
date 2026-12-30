@@ -3335,7 +3335,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(mark).to_have_text("Q")
 
         def parent_folder_rail():
-            # The same non-git folder must keep its icon when a parent header appears.
+            # Siblings stay separate. A real parent can fold them without taking their icons or tabs.
             parent = work / "data/workspace/rail-demo"
             folder = parent / "team-tools"
             folder.mkdir(parents=True, exist_ok=True)
@@ -3353,15 +3353,31 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 sibling = parent / "team-docs"
                 sibling.mkdir(exist_ok=True)
                 api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA sibling", "cwd": str(sibling)})
-                header = group.locator(".proj")
+                sibling_row = page.locator(f'[data-part="sidebar"] [data-block="dir:{sibling}"]')
+                expect(sibling_row).to_be_visible()
+                expect(group).to_have_count(0)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA parent", "cwd": str(parent)})
+                parent_row = page.locator(f'[data-part="sidebar"] [data-block="dir:{parent}"]')
+                expect(row).to_have_class(re.compile(r"\bnested\b"))
+                expect(sibling_row).to_have_class(re.compile(r"\bnested\b"))
+                expect(group).to_have_count(0)
+                header = parent_row.locator(".dir")
                 header.hover()
-                expect(header.locator(".dirnew")).to_have_css("opacity", "1")
+                expect(header.locator(".dirnew:not(.listbtn)")).to_have_css("opacity", "1")
+                header.locator(".dirfold").click()
+                expect(row).to_have_count(0)
+                expect(sibling_row).to_have_count(0)
+                header.locator(".dirfold").click()
                 expect(child.locator(".tile")).to_have_text("Z")
+                if row.locator(".dirfold").get_attribute("aria-expanded") == "true":
+                    child.press("ArrowLeft")
+                child.press("ArrowLeft")
+                expect(header.locator(".dirtoggle")).to_be_focused()
                 child.click()
-                rail = page.locator('[data-part="rail"] .agent.member[aria-label^="team-tools"]')
+                rail = page.locator('[data-part="rail"] .agent.dir[aria-label^="team-tools"]')
                 expect(rail.locator(".tile")).to_have_text("Z")
                 api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": None})
-                expect(rail.locator(".ini")).to_have_text("TT")
+                expect(rail.locator(".tile")).to_have_text("T")
             finally:
                 page.unroute(api_base + "/fs/repos", no_repo)
 
@@ -3615,7 +3631,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
-            step("e6p. parent-group folder icon matches the rail", parent_folder_rail)
+            step("e6p. listed folders nest once and keep their rail icons", parent_folder_rail)
             step("e7. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None

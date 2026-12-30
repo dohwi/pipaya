@@ -5,8 +5,9 @@ import { barProjectRoot } from "../src/lib/bar-dirs";
 
 const dir = (path: string): DirBlock => ({ path, tabs: [] });
 const proj = (root: string, ...paths: string[]): SidebarBlock => ({ kind: "project", root, dirs: paths.map(dir) });
-const parent = (root: string, ...paths: string[]): SidebarBlock => ({ kind: "project", root, parent: true, dirs: paths.map(dir) });
 const lone = (path: string): SidebarBlock => ({ kind: "dir", dir: dir(path) });
+/** A plain folder row carrying the folders above it: block metadata, never a project of its own. */
+const nested = (path: string, ...ancestors: string[]): SidebarBlock => ({ kind: "dir", dir: dir(path), ancestors });
 
 const APP = proj("/r/app", "/r/app", "/r/app-web");
 const OTHER = proj("/r/other", "/r/other");
@@ -40,19 +41,20 @@ describe("barProjectRoot", () => {
 	});
 });
 
-describe("barProjectRoot: an automatic parent group", () => {
-	const SIBLINGS = parent("/r/plain", "/r/plain/one", "/r/plain/two");
-	const tree: SidebarBlock[] = [SIBLINGS, APP, lone("/r/solo")];
+describe("barProjectRoot: plain nested folders", () => {
+	const ONE = nested("/r/plain/one", "/r/plain");
+	const TWO = nested("/r/plain/two", "/r/plain");
+	const tree: SidebarBlock[] = [lone("/r/plain"), ONE, TWO, APP, lone("/r/solo")];
 
-	test("opening one folder does not add its siblings to the phone bar", () => {
+	test("one folder's ancestors never pull its siblings into the bar, on a phone either", () => {
 		expect(barProjectRoot(tree, "/r/plain/two", null, true)).toBeNull();
 		expect(barProjectRoot(tree, "/r/plain/two", null, false)).toBeNull();
 	});
-	test("joins once the user picks it", () => {
-		expect(barProjectRoot(tree, "/r/plain/two", "/r/plain", true)).toBe("/r/plain");
-		expect(barProjectRoot(tree, "/r/plain/one", "/r/plain", false)).toBe("/r/plain");
+	test("a stale pick of the shared ancestor joins nothing, desktop or phone", () => {
+		expect(barProjectRoot(tree, "/r/plain/two", "/r/plain", true)).toBeNull();
+		expect(barProjectRoot(tree, "/r/plain/one", "/r/plain", false)).toBeNull();
 	});
-	test("a pick that no longer holds the open folder falls back to the git project around it", () => {
+	test("a stale pick leaves the project around the open folder in charge", () => {
 		expect(barProjectRoot(tree, "/r/app-web", "/r/plain", true)).toBe("/r/app");
 		expect(barProjectRoot(tree, "/r/plain/gone", "/r/plain", true)).toBeNull();
 	});

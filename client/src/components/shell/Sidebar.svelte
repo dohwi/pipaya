@@ -364,9 +364,9 @@
 		);
 		if (!res) return;
 		if (res.dirOrder) {
-			// A standalone row may have closed siblings. Leave joins and internal reorders alone.
-			const topLevel = !res.overrides && n.blocks.some(b => b.kind === "dir" && b.dir.path === dragPath);
-			app.sidebar.setDirOrder(sid, topLevel ? withClosed(res.dirOrder) : res.dirOrder);
+			// Only a project can bring back closed members at an earlier slot.
+			const besideProject = drop.place !== "over" && drop.id.startsWith("project:") && !res.overrides;
+			app.sidebar.setDirOrder(sid, besideProject ? withClosed(res.dirOrder) : res.dirOrder);
 		}
 		if (res.overrides) app.sidebar.setOverrides(sid, res.overrides);
 		if (res.revealRoot) app.sidebar.reveal(projectKey(sid, res.revealRoot));
@@ -514,7 +514,7 @@
 					// Treat expanded projects (including all their children) as one drop target.
 					let previous: string | undefined;
 					for (const child of fold.children) {
-						if (!(child instanceof HTMLElement) || child.dataset.server !== o.serverId) continue;
+						if (!(child instanceof HTMLElement) || child.dataset.server !== o.serverId || child.classList.contains("nested")) continue;
 						const id = child.dataset.block;
 						if (!id || (!id.startsWith("dir:") && !id.startsWith("project:"))) continue;
 						if (id.startsWith("dir:") && isScheduledDir(id.slice(4))) continue;
@@ -697,7 +697,7 @@
 			pinned: app.sidebar.isPinned(n.server.id, path),
 			rename: () => dirRename.start(key, shortLabel(n, path)),
 			// a git project's folders show their branch, not an icon
-			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || proj.parent || manualProj)
+			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
 				? () => (iconEdit = { server: n.server.id, key: folderIconKey(path, n.repos[path]), title: shortLabel(n, path), face: markOf(path, n.repos[path]?.root, n.home, givenName(n)) })
 				: undefined,
 			copyPath: () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
@@ -1124,8 +1124,7 @@
 		color: var(--text-faint);
 		opacity: 0;
 	}
-	:global(:where(.side) .proj:is([data-hovered], :has(:focus-visible)) .dirnew),
-	:global(:where(.side) .dir[data-hovered] .dirnew),
+	:global(:where(.side) .dir:is([data-hovered], :has(:focus-visible)) .dirnew),
 	:global(:where(.side) .srvhead[data-hovered] .dirnew),
 	:global(:where(.side) .dirnew:focus-visible) {
 		opacity: 1;

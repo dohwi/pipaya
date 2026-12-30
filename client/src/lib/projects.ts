@@ -1,7 +1,7 @@
 /**
  * Projects in the sidebar: the folders of one git repository (its main checkout, its worktrees and folders inside them)
- * listed together under one header. sidebarTree also keeps single checkouts and groups non-repository siblings
- * by parent after the server resolves their repository status (POST /fs/repos).
+ * listed together under one header. Once POST /fs/repos resolves, sidebarTree keeps single checkouts under Git
+ * and nests ordinary folders under their nearest listed ancestor.
  */
 import { tabPanes, type DirBlock } from "./nav";
 import { tilde } from "./format";
@@ -28,7 +28,8 @@ export interface RepoInfo {
 export type RepoMap = Readonly<Record<string, RepoInfo | null | undefined>>;
 
 /** One entry of a server's list: a plain folder, or a project holding folders together. */
-export type SidebarBlock = { kind: "dir"; dir: DirBlock } | { kind: "project"; root: string; dirs: DirBlock[]; manual?: boolean; parent?: boolean };
+export type FolderBlock = { kind: "dir"; dir: DirBlock; ancestors?: string[]; descendants?: DirBlock[] };
+export type SidebarBlock = FolderBlock | { kind: "project"; root: string; dirs: DirBlock[]; manual?: boolean };
 
 /** True when `path` is the repository's main checkout (matches `projectBlocks` leading-folder pinning, including symlinked checkouts). */
 export function isMainCheckout(path: string, root: string, repos: RepoMap): boolean {
@@ -73,12 +74,10 @@ export function projectHomeDir(o: {
 	dirs: readonly DirBlock[];
 	repos: RepoMap;
 	manualDirs: readonly string[];
-	parent?: boolean;
 	manualWorkdir?: string;
 	serverRoot?: string;
 }): string {
 	const { root, dirs, repos } = o;
-	if (o.parent && dirs[0]) return dirs[0].path;
 	if (isManualRoot(root)) {
 		const explicit = o.manualWorkdir?.trim();
 		if (explicit) return explicit;
@@ -185,42 +184,63 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 	return blocks;
 }
 
-/** Keep automatic headers out of saved manual membership. A pending repo lookup, an explicit
- * opt-out or a path without a real parent stays standalone. Git owns its root on collisions.
- * When sorting closed members too, only a listed folder can displace its own parent header. */
-export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}, listed: ReadonlySet<string> = new Set(dirs.map(d => d.path))): SidebarBlock[] {
-	const blocks = projectBlocks(dirs, repos, over);
+/** A folder can contain other listed folders without becoming a project. Match complete
+ * segments on the server's paths, never display aliases or the client's filesystem. */
+function pathKey(path: string): string | undefined {
+	const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(path);
+	if (!windows && !path.startsWith("/")) return;
+	const key = (windows ? path.replace(/\\/g, "/").toLowerCase() : path).replace(/\/+$/, "");
+	if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(key)) return;
+	return key;
+}
+
+/** Keep projects intact. Plain folders follow their nearest listed ancestor in preorder;
+ * the parent's own slot, not a child's arrival time, anchors the subtree. */
+export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}): SidebarBlock[] {
 	const separate = new Set(over.ungrouped);
-	const roots = new Set(blocks.flatMap((b) => b.kind === "project" ? [b.root] : repos[b.dir.path]?.root ?? []));
-	const parents = new Map<string, DirBlock[]>();
+	const plain = new Map<string, FolderBlock>();
+	const blocks = projectBlocks(dirs, repos, over).map((b): SidebarBlock => {
+		if (b.kind === "project" || separate.has(b.dir.path)) return b;
+		const repo = repos[b.dir.path];
+		if (repo) return { kind: "project", root: repo.root, dirs: [b.dir] };
+		const key = pathKey(b.dir.path);
+		if (repo === null && key !== undefined) plain.set(key, b);
+		return b;
+	});
+	const children = new Map<FolderBlock, FolderBlock[]>();
+	const roots = blocks.filter(b => {
+		if (b.kind !== "dir") return true;
+		const key = pathKey(b.dir.path);
+		if (key === undefined || plain.get(key) !== b) return true;
+		let end = key.length;
+		while (end > 0) {
+			end = key.lastIndexOf("/", end - 1);
+			if (end < 0) break;
+			const parent = plain.get(key.slice(0, end));
+			if (parent) {
+				const group = children.get(parent) ?? [];
+				group.push(b);
+				children.set(parent, group);
+				return false;
+			}
+		}
+		return true;
+	});
+	if (!children.size) return blocks;
 	const tree: SidebarBlock[] = [];
-	for (const b of blocks) {
-		if (b.kind === "project" || separate.has(b.dir.path)) {
-			tree.push(b);
-			continue;
-		}
-		const { path } = b.dir;
-		const repo = repos[path];
-		if (repo) {
-			tree.push({ kind: "project", root: repo.root, dirs: [b.dir] });
-			continue;
-		}
-		const parent = repo === null && /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)
-			? path.replace(/[\\/]+$/, "").replace(/[\\/]+[^\\/]+$/, "") : "";
-		if (!parent || /^[A-Za-z]:$/.test(parent) || roots.has(parent) || listed.has(parent)) {
-			tree.push(b);
-			continue;
-		}
-		const members = parents.get(parent);
-		if (members) members.push(b.dir);
-		else {
-			const siblings = [b.dir];
-			parents.set(parent, siblings);
-			tree.push({ kind: "project", root: parent, parent: true, dirs: siblings });
-		}
+	function visit(b: SidebarBlock, ancestors: string[]) {
+		if (b.kind === "project") { tree.push(b); return; }
+		const row: FolderBlock = ancestors.length ? { ...b, ancestors } : b;
+		tree.push(row);
+		const nested = children.get(b);
+		if (!nested) return;
+		const start = tree.length;
+		const next = [...ancestors, b.dir.path];
+		for (const child of nested) visit(child, next);
+		row.descendants = flattenBlocks(tree.slice(start));
 	}
-	// A parent header earns its slot only when it actually groups siblings.
-	return tree.map((b) => b.kind === "project" && b.parent && b.dirs.length === 1 ? { kind: "dir", dir: b.dirs[0]! } : b);
+	for (const root of roots) visit(root, []);
+	return tree;
 }
 
 /** Where a block stands in the saved order: the earliest place of its folders. */
@@ -245,7 +265,7 @@ export function withEmptyProjects(blocks: readonly SidebarBlock[], projects: rea
 	const missing = cleanManualProjects(projects).filter((p) => !shown.has(manualRoot(p.id)));
 	if (!missing.length) return out;
 	const rank = ranksOf(order);
-	const slots = out.map((b) => slotOf(b.kind === "dir" ? [b.dir] : b.dirs, rank));
+	const slots = out.map(b => b.kind === "project" ? slotOf(b.dirs, rank) : rank.get(b.ancestors?.[0] ?? b.dir.path) ?? Infinity);
 	for (const p of missing) {
 		const root = manualRoot(p.id);
 		const slot = rank.get(root) ?? Math.min(...p.dirs.map((d) => rank.get(d) ?? Number.POSITIVE_INFINITY));

@@ -16,13 +16,13 @@
 	import { markOf } from "../../../lib/project-icons.svelte";
 
 	/**
-	 * A project: a parent directory, a git repository (its main checkout and worktrees under one header, each
+	 * A project: a git repository (its main checkout and worktrees under one header, each
 	 * named by its branch), or folders the user put together by hand (`manual`, each under its own name). The header folds
 	 * the whole project; "+" starts something in the main checkout, or in a hand-made project's first folder. Right click
 	 * or a long press opens its menu (rename, undo a hand-made one). A hand-made project stays listed until it is undone:
 	 * with no folder to show it is a lone header, like an empty pinned folder.
 	 */
-	let { n, root, dirs, parent = false }: { n: SidebarNode; root: string; dirs: Dir[]; parent?: boolean } = $props();
+	let { n, root, dirs }: { n: SidebarNode; root: string; dirs: Dir[] } = $props();
 
 	const sb = getSidebarCtx();
 	const key = $derived(projectKey(n.server.id, root));
@@ -43,7 +43,6 @@
 	const home = $derived(
 		projectHomeDir({
 			root,
-			parent,
 			dirs,
 			repos: n.repos,
 			manualDirs,
@@ -80,7 +79,7 @@
 		{/if}
 		{#if sb.projectRename.is(key)}
 			<div class="dirtoggle projtoggle">
-				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual || parent ? [] : dirs} fallback="repo" /></span>
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -96,7 +95,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : empty ? undefined : app.sidebar.toggleFolded(key))} aria-disabled={empty ? "true" : undefined} aria-current={shown ? "true" : undefined} data-tip={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
-				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual || parent ? [] : dirs} fallback="repo" /></span>
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
 					{#if twin && above}
@@ -111,7 +110,7 @@
 	{#if !folded}
 		<div class="fold projdirs" in:collapseIn out:collapseOut>
 			{#each dirs as d (d.path)}
-				<DirBlockView {n} {d} inProject={manual || parent ? "manual" : "git"} />
+				<DirBlockView {n} {d} inProject={manual ? "manual" : "git"} />
 			{/each}
 		</div>
 	{/if}
