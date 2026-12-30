@@ -3,7 +3,7 @@
  * (`lib/video-view.ts` draws the video's own buttons) uses the same shapes instead of copying them.
  */
 export type IconName =
-	| "menu" | "sliders" | "plus" | "minus" | "cursor" | "square" | "pop-out" | "arrow-up-right" | "line" | "type" | "lock" | "unlock" | "send" | "stop" | "mic" | "mic-rec" | "waveform" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
+	| "menu" | "sliders" | "plus" | "minus" | "cursor" | "square" | "pop-out" | "arrow-up-right" | "line" | "type" | "lock" | "unlock" | "send" | "stop" | "mic" | "mic-rec" | "waveform" | "chat" | "trash" | "edit" | "copy" | "paste" | "check" | "x" | "chevron-down"
 	| "chevron-right" | "chevron-left" | "settings" | "sun" | "moon" | "monitor" | "camera" | "image" | "terminal" | "file" | "attach" | "search"
 	| "folder" | "pencil" | "brain" | "fork" | "reply" | "corner-down-right" | "retry" | "shield" | "alert" | "wifi-off" | "key" | "arrow-down" | "arrow-up"
 	| "undo" | "play" | "download" | "bolt" | "list" | "inbox" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "scissors" | "link" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
@@ -40,6 +40,7 @@ export const ICON_PATHS: Record<IconName, string> = {
 	edit: "M4.5 19.5h4L19.5 8.5l-4-4L4.5 15.5v4zM14.5 5.5l4 4",
 	pencil: "M4.5 19.5h4L19.5 8.5l-4-4L4.5 15.5v4zM14.5 5.5l4 4",
 	// two sheets with the same soft corners as the other line icons; the back one shows only its two visible sides
+	paste: "M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 3h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 12h8m-8 4h5",
 	copy: "M10 8.5h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM5 14.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v1",
 	check: "M5 12.5l4.5 4.5L19 7.5",
 	x: "M6 6l12 12M18 6L6 18",

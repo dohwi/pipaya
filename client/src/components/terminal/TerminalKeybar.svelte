@@ -13,12 +13,14 @@
 		appCursor,
 		onsend,
 		onkeyboard,
+		onpaste,
 		off = false,
 	}: {
 		mods: Mods;
 		appCursor: () => boolean;
 		onsend: (data: string) => void;
 		onkeyboard: () => void;
+		onpaste: () => void;
 		/** No connection: the keys reach no shell, so they are dimmed and do nothing */
 		off?: boolean;
 	} = $props();
@@ -118,6 +120,7 @@
 		</div>
 	</div>
 	<span class="sep solid" aria-hidden="true"></span>
+	<button class="k icon" aria-label={t("붙여넣기")} data-tip={t("붙여넣기")} aria-disabled={off || undefined} onpointerdown={noFocus} onclick={() => off || onpaste()}><Icon name="paste" /></button>
 	{#each ARROW_KEYS as k (k.id)}
 		{@render key(k)}
 	{/each}
@@ -193,8 +196,7 @@
 	.sep.solid {
 		margin: 0;
 	}
-	/* a phone: the 4 pinned arrows and the keyboard button took 220px, leaving the scrolling keys 128px on a 390px screen
-	   (Esc, Tab and 7px of Ctrl). 36px arrow keys give that strip 20 more: Ctrl shows enough to read as "more this way". */
+	/* Six fixed keys: keep Esc and Tab visible together on a 390px phone. */
 	@media (max-width: 420px) {
 		.bar > .k.icon {
 			min-width: 36px;
