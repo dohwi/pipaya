@@ -663,6 +663,7 @@ export class ChatState {
 	private runRev = 0;
 	get runRevision(): number { return this.runRev; }
 	private streamRev = 0;
+	private delegateRev = 0;
 	/** Server timestamp of the current stream, absent for a role-only replay or a late first delta. */
 	private streamStartedAt?: number;
 	/** Estimated output speed (tokens/s) of the reply being written; null until there is enough of it. */
@@ -715,6 +716,15 @@ export class ChatState {
 			if (it.kind === "assistant") return it;
 		}
 		return null;
+	}
+
+	private restoreDelegates(tools: Record<string, ToolRun>, st: SessionDetail["status"]) {
+		if (!st.running || !st.pendingDelegates) return;
+		for (const [id, choice] of Object.entries(st.pendingDelegates)) {
+			const run = tools[id];
+			if (run?.state !== "running" && run?.state !== "pending") continue;
+			run.details = { ...run.details, ...choice };
+		}
 	}
 
 	async load(options?: { firstPrompt?: boolean; readingDepth?: number; bootstrap?: SessionDetail }): Promise<void> {
@@ -772,6 +782,7 @@ export class ChatState {
 					tools[id] = detail.runtime === "acp" ? { ...was, args: undefined, toolName: undefined } : was;
 				} else tools[id] = { state: "running", output: "" };
 			}
+			this.restoreDelegates(tools, st);
 			for (const q of questions) {
 				if (q.sessionId === this.id) tools[q.toolCallId] = { state: "awaiting_input", output: "", question: q };
 			}
@@ -889,6 +900,7 @@ export class ChatState {
 		const token = this.token;
 		const startQueue = this.queued;
 		const startRunRev = this.runRev;
+		const startDelegateRev = this.delegateRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
 		const changes = this.workdirChanges;
@@ -911,6 +923,7 @@ export class ChatState {
 		const wasRunning = this.running;
 		// If a live run_started/run_finished arrived while getSession() was in flight, trust the newer live stream.
 		if (this.runRev === startRunRev) {
+			if (this.delegateRev === startDelegateRev) this.restoreDelegates(this.tools, st);
 			this.runId = st.running ? st.runId : undefined;
 			this.settled = !st.running;
 			if (st.running !== this.running) {
@@ -1685,6 +1698,7 @@ export class ChatState {
 			}
 
 			case "tool_execution_update": {
+				if (d.toolName === "delegate") this.delegateRev++;
 				const prev = this.tools[d.toolCallId] ?? (this.tools[d.toolCallId] = { state: "running", output: "" });
 				if (d.partialResult) {
 					prev.output = textOf(d.partialResult.content);

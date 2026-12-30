@@ -95,6 +95,7 @@ export const SessionStatus = Type.Object({
 	running: Type.Boolean(),
 	runId: Type.Optional(Type.String({ description: "Identity of the active run, also supplied by run_started" })),
 	pendingToolCalls: Type.Array(Type.String()),
+	pendingDelegates: Type.Optional(Type.Record(Type.String(), Type.Object({ model: Type.String(), thinking: Thinking }))),
 	pendingQuestions: Type.Integer(),
 	streamingMessage: Type.Unknown({ description: "Partial assistant message while a run is streaming, else null. Lets late joiners catch up." }),
 	queued: Type.Boolean(),
