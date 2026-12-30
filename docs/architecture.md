@@ -133,7 +133,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 
 ## Client (`client/src/`)
 
-`lib/nav.ts` groups tabs by the chat home (`cwd`), respecting explicit nesting, split tabs and scheduled chats. `workDir` is for execution (`activeDir` or `cwd`), never project membership. A working-folder switch leaves home and instructions alone. `SessionWorkdirs` commits the override, its transcript marker and both replay events together. Session detail restores markers after reconnect; the client deduplicates by ID, not path, and never adds them to model context. The server owner can adopt the displayed working folder of an idle chat: the server checks both paths, then uses the same transactional context refresh and CLI safeguards as an approved peer home change.
+`lib/nav.ts` groups tabs by the chat home (`cwd`), respecting explicit nesting, split tabs and scheduled chats. `workDir` is for execution (`activeDir` or `cwd`), never project membership. A working-folder switch leaves home and instructions alone. `SessionWorkdirs` commits the override, its transcript marker and both replay events together. Session detail restores markers after reconnect; the client deduplicates by ID, not path, and never adds them to model context. The server owner can adopt the displayed working folder or confirm a browsed destination for an idle chat. Worktree shortcuts remain temporary. The server checks the expected home and override, records the actor and permanent move in the same commit as both events, and uses the same transactional context refresh and CLI safeguards as an approved peer home change.
 
 | To change | Start at |
 |---|---|

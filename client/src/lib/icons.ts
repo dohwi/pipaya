@@ -5,7 +5,7 @@
 export type IconName =
 	| "menu" | "sliders" | "plus" | "minus" | "cursor" | "square" | "pop-out" | "arrow-up-right" | "line" | "type" | "lock" | "unlock" | "send" | "stop" | "mic" | "mic-rec" | "waveform" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
 	| "chevron-right" | "chevron-left" | "settings" | "sun" | "moon" | "monitor" | "camera" | "image" | "terminal" | "file" | "attach" | "search"
-	| "folder" | "pencil" | "brain" | "fork" | "reply" | "retry" | "shield" | "alert" | "wifi-off" | "key" | "arrow-down" | "arrow-up"
+	| "folder" | "pencil" | "brain" | "fork" | "reply" | "corner-down-right" | "retry" | "shield" | "alert" | "wifi-off" | "key" | "arrow-down" | "arrow-up"
 	| "undo" | "play" | "download" | "bolt" | "list" | "inbox" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "scissors" | "link" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
 
 export const ICON_PATHS: Record<IconName, string> = {
@@ -84,6 +84,7 @@ export const ICON_PATHS: Record<IconName, string> = {
 	"wifi-off": "M2 8.8a15 15 0 0 1 4-2.4M22 8.8a15 15 0 0 0-8.4-3.7M5 12.9a10 10 0 0 1 3.2-1.9M19 12.9a10 10 0 0 0-3-2M8.5 16.4a5 5 0 0 1 7 0M12 20h.01M2 2l20 20",
 	// horizontally centred: shifted 0.5 left onto cx 12
 	key: "M10.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0zM10.5 12h10M17.5 12v3.5M14 12v2.5",
+	"corner-down-right": "M4 4v7a4 4 0 0 0 4 4h12m-5-5 5 5-5 5",
 	"arrow-down": "M12 5v14M5 12l7 7 7-7",
 	"arrow-up": "M12 19V5M5 12l7-7 7 7",
 	"arrow-left": "M19 12H5M12 5l-7 7 7 7",

@@ -4466,16 +4466,16 @@ class AppStore {
     }
   }
 
-  async adoptWorkdir(serverId: string, id: string, cwd: string, activeDir: string): Promise<void> {
+  async adoptWorkdir(serverId: string, id: string, cwd: string, activeDir: string | null, destination?: string): Promise<void> {
     const link = this.links[serverId];
     if (!link) return;
     try {
-      const updated = await link.api.adoptWorkdir(id, { cwd, activeDir });
+      const updated = await link.api.adoptWorkdir(id, { cwd, activeDir, destination });
       if (this.links[serverId] !== link) return;
       const i = link.data.sessions.findIndex((x) => x.id === id);
       if (i < 0) return;
       const current = link.data.sessions[i]!;
-      if (current.cwd === cwd && current.activeDir === activeDir) {
+      if (current.cwd === cwd && (current.activeDir ?? null) === activeDir) {
         link.data.sessions[i] = updated;
         void link.refreshWorkspace();
       }

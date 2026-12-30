@@ -25,7 +25,7 @@
 	/**
 	 * Floating rounded toast deck, shared by the global tray (Toasts) and a pane's own (SessionToasts).
 	 * Renders both standard toasts and agent completion/failure notices in one unified stack.
-	 * Each card follows the width of the chat composer (`--content-w`, clamped to the pane/device width).
+	 * All cards share one compact width, clamped to the available pane.
 	 * Multiple items stack into a compact deck with 8px peeks; hovering (desktop), tapping the cards behind (touch),
 	 * or focusing expands the deck, reveals clamped text and pauses auto-dismiss while reading.
 	 */
@@ -33,9 +33,8 @@
 		toasts,
 		notices = [],
 		compact = false,
-		fit = false,
 		from = "top",
-	}: { toasts: Toast[]; notices?: Notice[]; compact?: boolean; fit?: boolean; from?: "top" | "bottom" } = $props();
+	}: { toasts: Toast[]; notices?: Notice[]; compact?: boolean; from?: "top" | "bottom" } = $props();
 
 	const ordered = $derived<DeckEntry[]>(
 		[...toasts.map((item): DeckEntry => ({ kind: "toast", item })), ...notices.map((item): DeckEntry => ({ kind: "notice", item }))].sort(
@@ -64,15 +63,7 @@
 	const slotById = $derived(new Map(layout.items.map((item) => [item.id, item])));
 
 	const frontId = $derived(ordered[0]?.item.id);
-	const frontW = $derived(frontId !== undefined ? widths[frontId] : undefined);
 	const frontH = $derived(frontId !== undefined ? heights[frontId] : undefined);
-	const stackW = $derived.by(() => {
-		if (!ordered.length) return 0;
-		if (!expanded) return frontW ?? 0;
-		let max = 0;
-		for (const entry of ordered) max = Math.max(max, widths[entry.item.id] ?? 0);
-		return max;
-	});
 
 	// Clear interaction states once all items are dismissed (removing a hovered card can skip pointerleave).
 	$effect(() => {
@@ -310,7 +301,7 @@
 		{#if expanded || ordered.length > 1}
 			<!-- the edges of the cards behind: a tap there unfolds the deck -->
 			<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-			<div class="hit" onclick={() => { if (!expanded) pinned = true; }} style:width={stackW ? `${stackW}px` : null} aria-hidden="true"></div>
+			<div class="hit" onclick={() => { if (!expanded) pinned = true; }} aria-hidden="true"></div>
 		{/if}
 		{#each ordered as entry (entry.item.id)}
 			{@const slot = slotById.get(entry.item.id)}
@@ -330,15 +321,12 @@
 					<div
 						class="card {tone}"
 						class:compact
-						class:fit
 						class:behind={slot.behind}
 						class:clickable={entry.kind === "notice" && !slot.behind}
 						class:expandable={ordered.length > 1 && !expanded && !slot.behind}
 						class:dragging={dragX !== null}
 						role={tone === "error" ? "alert" : "status"}
 						data-own-swipe
-						style:width={slot.behind && frontW ? `${frontW}px` : null}
-						style:min-width={slot.behind && frontW ? "0" : null}
 						style:height={slot.behind && frontH ? `${frontH}px` : null}
 						style:transform={dragX !== null ? `translateX(${dragX}px)` : null}
 						style:opacity={dragX !== null ? swipeOpacity(dragX, widths[entry.item.id] ?? 0) : null}
@@ -354,7 +342,7 @@
 						{#if entry.kind === "toast"}
 							{@const item = entry.item}
 							{@const act = toastAction(item)}
-							<div class="inner" class:plain={from === "top" && !act && (item.count ?? 1) === 1} use:measureCard={item.id}>
+							<div class="inner" use:measureCard={item.id}>
 								<span class="tone-ic" aria-hidden="true">
 									<Icon name={item.icon ?? TONE_ICON[item.tone]} />
 								</span>
@@ -427,7 +415,7 @@
 	.toast-stack {
 		flex: none;
 		position: relative;
-		width: 100%;
+		width: min(400px, 100%);
 		margin-inline: auto;
 		pointer-events: none;
 		transition: height var(--motion-normal) var(--ease);
@@ -468,9 +456,7 @@
 	.card {
 		--tone: var(--text-faint);
 		pointer-events: auto;
-		/* Keep lines readable and all close targets aligned with the composer. */
-		width: min(var(--content-w), 100%);
-		max-width: 100%;
+		width: 100%;
 		border-radius: var(--radius-panel);
 		/* elevated rounded card tinted subtly with its tone */
 		background: color-mix(in srgb, var(--tone) 12%, var(--bg-lift));
@@ -481,7 +467,6 @@
 		/* pan-y: a vertical scroll still scrolls the page; sideways moves come to the swipe handlers */
 		touch-action: pan-y;
 		transition:
-			width var(--motion-normal) var(--ease),
 			height var(--motion-normal) var(--ease),
 			border-color var(--motion-fast) var(--ease),
 			transform var(--motion-normal) var(--ease),
@@ -496,13 +481,6 @@
 	.count {
 		flex: none;
 		display: inline-flex;
-	}
-	/* Over a modal there is no composer to align to: stay compact for short notices (still full-width inside phone gutters)
-	   and cap at --content-w so long errors never stretch edge-to-edge across wide viewports. */
-	.card.fit {
-		width: fit-content;
-		min-width: min(var(--modal-w-xs), 100%);
-		max-width: min(var(--content-w), 100%);
 	}
 	.card.expandable {
 		cursor: pointer;
@@ -533,17 +511,6 @@
 		transition: opacity var(--motion-fast) var(--ease);
 	}
 	.inner:not(.notice-inner) { align-items: flex-start; }
-	/* Balance the 4px inset + 36px close target + 8px gap. Centre the group, not individual lines. */
-	.inner.plain {
-		padding-left: 48px;
-	}
-	.plain .tone-ic {
-		margin-left: auto;
-	}
-	.plain .body {
-		flex: 0 1 auto;
-		margin-right: auto;
-	}
 	.inner :global(.close:focus-visible) {
 		border-radius: var(--radius-control);
 		outline-offset: -2px;
@@ -624,7 +591,7 @@
 		padding: 8px 0;
 	}
 	.msg {
-		flex: 1;
+		flex: 0 1 auto;
 		min-width: 0;
 		overflow-wrap: anywhere;
 		word-break: keep-all;
@@ -652,8 +619,8 @@
 		color: var(--text);
 		font-weight: 600;
 		line-height: 20px;
-		text-decoration: underline;
-		text-underline-offset: 2px;
+		margin-left: auto;
+		background: color-mix(in srgb, var(--tone) 10%, transparent);
 	}
 	@media (hover: hover) {
 		.act:hover {
@@ -673,15 +640,14 @@
 		.reading .badge-ic { align-self: start; }
 		.reading .verdict { grid-column: 2; white-space: normal; overflow-wrap: anywhere; }
 		.reading .notice-inner { align-items: flex-start; }
+	}
+	@container (max-width: 376px) {
 		.body {
 			flex-wrap: wrap;
 			gap: 8px;
 		}
 		.act {
-			flex-basis: 100%;
 			max-width: 100%;
-			text-align: left;
-			padding-inline: 0;
 			min-height: 32px;
 		}
 	}

@@ -491,6 +491,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(composer()).to_have_attribute("data-value", "hello smoke")
             page.get_by_role("button", name="보내기", exact=True).click()
             expect(page.locator('[data-part="message.user"]').get_by_text("hello smoke")).to_be_visible()
+            assert page.locator('[data-part="message.user"]').get_by_text("hello smoke").text_content() == "hello smoke", "unexpected whitespace around user text"
             expect(page.get_by_text("Echo: hello smoke")).to_be_visible()
             expect(page.locator('.pane.centered')).to_have_count(0)
             expect(page.get_by_role("heading", name="무엇을 해볼까요?")).to_have_count(0)

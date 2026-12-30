@@ -23,7 +23,6 @@
 		width: 36px;
 		height: 36px;
 		color: var(--text-dim);
-		/* the strip sets --tone (ok / error / ...); the ring takes it */
 	}
 	.close :global(svg:not(.ring)) {
 		width: 14px;
@@ -49,7 +48,7 @@
 		stroke: var(--border-strong);
 	}
 	.left {
-		stroke: var(--tone, var(--text-faint));
+		stroke: var(--text-dim);
 		stroke-linecap: round;
 		stroke-dasharray: 100;
 		stroke-dashoffset: 0;

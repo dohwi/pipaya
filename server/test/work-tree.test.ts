@@ -139,11 +139,11 @@ describe("SessionStore.setActiveDir", () => {
 	test("markers respect the copied prefix, rewind boundary and deletion", () => {
 		const store = new SessionStore(openDb(":memory:"));
 		for (const id of ["src", "dst"]) store.create({ id, title: id, name: id, purpose: "", cwd: main, provider: "p", model: "m", thinkingLevel: "off", systemPrompt: "", tools: [], parentId: null, closed: false, createdAt: 1, updatedAt: 1 });
-		const first = store.recordWorkdirChange("src", main, wt, false);
+		const first = store.recordWorkdirChange("src", main, wt, false, { actor: "peer", peerName: "planner", peerId: "p", home: true });
 		store.appendMessage("src", 0, { role: "user", content: "hello", timestamp: 100 });
 		store.recordWorkdirChange("src", wt, main, true);
 		store.copyMessages("src", "dst", 0);
-		expect(store.workdirChanges("dst")).toMatchObject([{ seq: 0, to: wt }]);
+		expect(store.workdirChanges("dst")).toMatchObject([{ seq: 0, to: wt, actor: "peer", peerName: "planner", peerId: "p", home: true }]);
 		store.deleteLastMessage("src");
 		expect(store.workdirChanges("src").map(c => c.seq)).toEqual([0, 0]);
 		store.appendMessage("src", 0, { role: "user", content: "retry", timestamp: 110 });
@@ -276,8 +276,8 @@ describe("moving a session between working trees", () => {
 			expect((await api("PATCH", path, { workDir: "~/missing" })).status).toBe(400);
 			for (const workDir of [wt, wt, null, null]) expect((await api("PATCH", path, { workDir })).status).toBe(200);
 			expect(events).toMatchObject([
-				{ seq: before.length, from: main, to: wt, back: false },
-				{ seq: before.length, from: wt, to: main, back: true },
+				{ actor: "user", seq: before.length, from: main, to: wt, back: false },
+				{ actor: "user", seq: before.length, from: wt, to: main, back: true },
 			]);
 			expect(await messages(s.id)).toEqual(before);
 			for (const suffix of ["", "?view=chat"]) expect((await api("GET", path + suffix)).json.workdirChanges).toEqual(events);
@@ -315,7 +315,7 @@ describe("moving a session between working trees", () => {
 		expect(await activeDir(s.id)).toBeNull();
 		expect(await lastToolText(s.id)).toContain(`${gone} no longer exists`);
 		expect((await api("GET", `/sessions/${s.id}`)).json.workdirChanges).toMatchObject([
-			{ from: main, to: gone, back: false }, { from: gone, to: main, back: true },
+			{ actor: "agent", from: main, to: gone, back: false }, { actor: "system", from: gone, to: main, back: true },
 		]);
 		await run(s.id, "!bash pwd");
 		expect(await lastToolText(s.id)).toStartWith(main);
