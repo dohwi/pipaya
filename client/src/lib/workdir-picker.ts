@@ -71,6 +71,7 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 	const move = (path: string) => void app.moveWorkdir(x.id, path, link.id);
 	let spec: PaletteSpec | null = null;
 	const browse = () => {
+		if (app.links[link.id] !== link) return;
 		app.customDirPicker = {
 			serverId: link.id, title, initialPath: list.find(w => w.current)?.path,
 			confirmLabel: t("작업 폴더 옮기기"), onpick: move,
@@ -87,8 +88,8 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 	spec = {
 		title,
 		empty: msg("선택할 폴더가 없습니다"),
+		action: { label: t("다른 폴더 선택"), icon: "folder", run: browse },
 		items: [
-			{ id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") },
 			...(moved ? [
 				{ id: current.path, title: t("현재 작업 폴더"), sub: here, current: true },
 				{ id: original.path, title: t("홈으로 복귀"), sub: tilde(original.path, home) },
@@ -104,7 +105,6 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 		],
 		onpick: (it) => {
 			if (app.links[link.id] !== link || it.current) return;
-			if (it.id === "__browse__") return browse();
 			if (it.id !== "__home__") return move(it.id);
 			if (!moved) return;
 			const cwd = original.path, activeDir = current.path;

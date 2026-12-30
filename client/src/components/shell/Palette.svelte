@@ -177,6 +177,12 @@
 	function close() {
 		app.palette = null;
 	}
+	function runAction() {
+		const action = spec?.action;
+		if (!action) return;
+		close();
+		action.run();
+	}
 	function choose(i: number) {
 		const it = items[i];
 		const s = spec;
@@ -247,6 +253,11 @@
 					aria-activedescendant={items.length ? optionId(index) : undefined}
 				/>
 			</div>
+			{#if spec.action}
+				<Button size="sm" onclick={runAction}>
+					<Icon name={spec.action.icon} />{spec.action.label}
+				</Button>
+			{/if}
 			{#if spec.closeShortcut === "findChat" || workStatus}
 				<div class="filter">
 					<Select centered options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />

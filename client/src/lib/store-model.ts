@@ -32,6 +32,7 @@ export interface PaletteSpec {
   cancel?: () => void;
   closeShortcut?: "commandPalette" | "searchMessages" | "switchServer" | "findChat" | "workStatus" | "recentChats" | "workdir" | "arrangePanes";
   title: string;
+  action?: { label: string; icon: import("./icons").IconName; run: () => void };
   items: PaletteItem[];
   empty: string;
   onpick: (item: PaletteItem) => void | Promise<void>;
