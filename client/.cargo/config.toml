@@ -1,5 +1,5 @@
-# Wry generates RustWebView.kt on every Android build. Extend the real WebView
-# (not its parent) so Samsung Keyboard sees the image types on its connection.
+# Keep this above src-tauri: Tauri builds there first, then Gradle runs the
+# Bun script from client/ and Wry can regenerate RustWebView.kt a second time.
 [env]
 WRY_RUSTWEBVIEW_CLASS_EXTENSION = '''
     private val keyboardImages = pipaya.push.KeyboardImages(this)
