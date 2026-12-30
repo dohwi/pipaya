@@ -5,7 +5,7 @@
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
 	import Notice from "../ui/Notice.svelte";
-	import { localeTag, t } from "../../lib/i18n";
+	import { localeTag, t, tc } from "../../lib/i18n";
 	import { dayLabel, dayStart, fullTime, timeOfDay } from "../../lib/format";
 	import { today } from "../../lib/today.svelte";
 	import { fadeIn, fadeOut, ms } from "../../lib/motion";
@@ -552,7 +552,14 @@
 								<span class="change-summary">
 									<span class="cl" class:returning={change.back && !change.home}>
 										<Icon name={change.home ? "folder" : change.back ? "reply" : "fork"} />
-										<span>{parts[0]}{#if peer}<span class="peer"><TokenText text={peer} mentionSessionId={change.peerId} sessionId={chat.id} /></span>{parts[1]}{/if}</span>
+										{#if peer}
+											{#if parts[0]}<span class="sentence">{parts[0]}</span>{/if}
+											<span class="peer"><TokenText text={peer} mentionSessionId={change.peerId} sessionId={chat.id} /></span>
+											{#if parts[1]}<span class="sentence">{parts[1]}</span>{/if}
+											<span class="compact">{change.home ? tc("activity", "대화 홈 변경") : change.back ? t("작업 폴더 복귀") : tc("activity", "작업 폴더 변경")}</span>
+										{:else}
+											<span>{sentence}</span>
+										{/if}
 									</span>
 									<span class="paths mono"><bdi>{names.from}</bdi><Icon name="arrow-right" /><bdi>{names.to}</bdi></span>
 								</span>
@@ -778,6 +785,9 @@
 		gap: 4px;
 	}
 	/* The marker still needs to stand apart from tool activity when the paths wrap. */
+	.workdir {
+		container: folder-change / inline-size;
+	}
 	.workdir::before,
 	.workdir::after {
 		min-width: 12px;
@@ -800,11 +810,13 @@
 	.workdir .cl {
 		min-width: 0;
 		font-weight: 600;
-		text-align: center;
 		word-break: keep-all;
 		overflow-wrap: anywhere;
 	}
 	.workdir .cl > :global(svg) {
+		flex: none;
+		align-self: flex-start;
+		margin-top: 2px; /* centre the 16px icon on the first 20px line */
 		width: 16px;
 		height: 16px;
 		color: var(--info);
@@ -812,7 +824,24 @@
 	.returning > :global(svg) {
 		translate: 0 -1px; /* the reply hook's ink sits 1px below the label at 16px */
 	}
-	.peer { display: inline-flex; max-width: min(12em, 100%); vertical-align: middle; }
+	.peer {
+		display: flex;
+		min-width: 0;
+		max-width: 12em;
+		align-self: flex-start;
+	}
+	/* Shorten the handle first, but leave it 72px alongside the icon and two gaps. */
+	.sentence, .compact { flex: none; max-width: calc(100% - 96px); }
+	.compact { display: none; }
+	@container folder-change (max-width: 480px) {
+		.change-summary {
+			flex-direction: column;
+			padding-inline: 8px;
+		}
+		.workdir .cl, .paths { max-width: 100%; }
+		.sentence { display: none; }
+		.compact { display: block; }
+	}
 	.peer :global(.tok) { top: 0; font-size: inherit; }
 	.paths {
 		display: flex;
