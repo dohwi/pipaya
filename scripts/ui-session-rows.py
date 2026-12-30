@@ -2,7 +2,10 @@
 """Run with memcap -- python3 scripts/ui-session-rows.py after .agents/bin/dev-up.sh.
 Exercise the real sidebar with in-memory sessions only; no server credentials or data required.
 """
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +80,38 @@ CHECK = """rows => {
     }
     return errors;
 }"""
+
+def check_guide(page):
+    # A bounding box can be correct even when a row wash covers the line. Check the
+    # painted trunk through the hovered row and the return into the final chat.
+    page.evaluate("""() => {
+        const link = demo.links.demo;
+        const paths = ['/work', '/work/a', '/work/b'];
+        demo.sidebar.pinned = {demo: []};
+        demo.sidebar.openDirs = paths.map(p => 'demo' + String.fromCharCode(0) + p);
+        link.repos = Object.fromEntries(paths.map(p => [p, null]));
+        link.data.groups = [];
+        link.data.sessions = paths.map((cwd, i) => ({...link.data.sessions[0], cwd, id:'line'+i, name:'line'+i}));
+    }""")
+    root = page.locator('[data-block="dir:/work"]')
+    last = page.locator('[data-block="dir:/work/b"]')
+    expect(last.locator('.item')).to_be_visible()
+    root.locator('.item').hover()
+    page.evaluate('() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(()=>{})))')
+    guide = last.locator('.guide').bounding_box()
+    trunk = root.locator('.trunk').bounding_box()
+    row = last.locator('.item').bounding_box()
+    x, y = round(guide['x']), round(row['y'] + row['height']/2) - 1
+    start = round(trunk['y']) + 2
+    image = Image.open(BytesIO(page.screenshot())).convert('RGB')
+    color = image.getpixel((x, start))
+    assert color != image.getpixel((x-2, start))
+    def ink(i, j):
+        return max(abs(a-b) for a, b in zip(image.getpixel((i, j)), color)) < 20
+    assert all(ink(x, j) for j in range(start, y-5)), 'interrupted folder guide'
+    assert all(ink(i, y) for i in range(x+6, x+29)), 'missing final elbow'
+    assert not ink(x, y+3), 'guide overhang'
+
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
@@ -154,6 +189,8 @@ with sync_playwright() as pw:
             assert target.bounding_box()['y'] > 900
             page.evaluate("id => demo.revealMovedRow('demo', id)", target.get_attribute('data-sidebar-tab'))
             expect(target).to_be_in_viewport(ratio=0.95)
+            page.mouse.move(700, 50)
+            check_guide(page)
         page.close()
     browser.close()
 print('Session rows: PASS')

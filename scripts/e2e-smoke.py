@@ -3389,9 +3389,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 # Let the folder finish opening. Its heading elbow stays in place, but
                 # the section guide must reach the centre of the final conversation.
                 page.wait_for_function("""el => {
-                    const guide = el.querySelector('.guide').getBoundingClientRect();
+                    const guide = el.querySelector('.guide');
+                    const rect = guide.getBoundingClientRect();
                     const last = [...el.querySelectorAll('.item')].at(-1).getBoundingClientRect();
-                    return Math.abs(guide.bottom - (last.top + last.bottom) / 2) < 1;
+                    return Math.abs(rect.bottom - (last.top + last.bottom) / 2) < 1 &&
+                        rect.width > 20 && getComputedStyle(guide).borderBottomStyle === 'solid';
                 }""", arg=sub.element_handle())
                 plus_x = [block.locator(".dirnew:not(.listbtn)").bounding_box()["x"] for block in (parent_row, row, sub)]
                 assert max(plus_x) - min(plus_x) < 0.5, plus_x

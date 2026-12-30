@@ -350,6 +350,7 @@
 		--mid: 16px; /* half the header height */
 		--bridge: 0px;
 		position: absolute;
+		z-index: 1; /* above opaque row hover washes, below drag indicators */
 		pointer-events: none;
 		border-left: 1px solid var(--tree-line);
 		bottom: 0;
@@ -366,11 +367,14 @@
 	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
 		height: auto;
 	}
-	/* Follow the fold height to the last visible conversation's centre, excluding
-	   its 1px row margin and the optional gap before the next section. */
-	.dirblock:not(:has(+ :global(.dirblock.subhead))):has(> .fold) > .guide {
+	/* Turn into the final conversation, one column beyond the heading elbow.
+	   Its 1px row margin and any section gap are outside the connector. */
+	:global(.srv:not(.dirdrag)) .dirblock:not(:has(+ :global(.dirblock.subhead))):has(> .fold) > .guide {
 		height: auto;
+		width: 30px; /* heading elbow (10px) + one child step (20px) */
 		bottom: calc(var(--mid) + 1px + var(--section-gap, 0px));
+		border-bottom: 1px solid var(--tree-line);
+		border-bottom-left-radius: var(--radius-xs);
 	}
 	.guide::after {
 		content: "";
