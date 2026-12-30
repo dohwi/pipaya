@@ -1805,6 +1805,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             # Removing an attachment drops its #imageN / #fileN token too.
             expect(composer()).to_have_attribute("data-value", re.compile(r"^\s*look!$"))
             composer().fill("")
+            # Stand in for AndroidX on this reload only. The keyboard is not a DOM paste event.
+            page.evaluate("sessionStorage.testKeyboard = '1'")
+            page.add_init_script("""if (window === top && sessionStorage.testKeyboard) {
+                delete sessionStorage.testKeyboard;
+                window.pipayaKeyboard = Object.assign(new EventTarget(), { postMessage(id) { this.id = id; } });
+            }""")
             page.reload()
             expect(page.get_by_role("button", name="dot.png 크게 보기")).to_have_count(0)
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
@@ -1941,8 +1947,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
 
             small, large = png(1, 1), png(2000, 600)
             assert len(large) > 600_000
-            upload([("one.png", small), ("two.png", large), ("three.png", small)])
-            first, middle, last = (src(name) for name in ("one.png", "two.png", "three.png"))
+            # Deliver a keyboard image first. It must survive editing and be present exactly once on send below.
+            composer().focus()
+            page.wait_for_function("() => !!window.pipayaKeyboard?.id")
+            page.evaluate(r"""png => {
+                const k = window.pipayaKeyboard, prefix = new TextEncoder().encode(k.id + '\n');
+                const frame = new Uint8Array([...prefix, ...Uint8Array.from(atob(png), c => c.charCodeAt(0))]);
+                k.dispatchEvent(new MessageEvent('message', {data:frame.buffer}));
+            }""", base64.b64encode(small).decode())
+            expect(thumb("pasted.png")).to_be_visible()
+            expect(composer()).to_have_attribute("data-value", re.compile(r"^#image1\s*$"))
+            upload([("two.png", large), ("three.png", small)])
+            first, middle, last = (src(name) for name in ("pasted.png", "two.png", "three.png"))
             assert middle.startswith("data:image/png;")
             draft = page.locator("[data-composer]")
             original = draft.get_attribute("data-value")
@@ -1991,7 +2007,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             done.click()
             expect(view.locator("img")).not_to_have_attribute("src", middle)
             edited = view.locator("img").get_attribute("src")
-            assert src("two.png") == edited and src("one.png") == first and src("three.png") == last
+            assert src("two.png") == edited and src("pasted.png") == first and src("three.png") == last
 
             edit()
             assert pixel(.4, .2) == [235, 38, 60, 255] and pixel(0, 0)[3] == 0
@@ -2073,7 +2089,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(view.locator("img")).to_have_attribute("src", cumulative)
             page.keyboard.press("Escape")
 
-            edit("one.png")
+            edit("pasted.png")
             expect(canvas).to_have_js_property("width", 1)
             editor.get_by_role("button", name="펜").click()
             # Use real touch input on the 1px attachment (scaled up on screen).
@@ -2086,7 +2102,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             done.click()
             expect(view.locator("img")).not_to_have_attribute("src", first)
             page.keyboard.press("Escape")
-            edit("one.png")
+            edit("pasted.png")
             page.mouse.click(*pos(.5, .5))
             editor.get_by_role("button", name="선택한 표시 삭제").click()
             done.click()

@@ -1,0 +1,11 @@
+# Wry generates RustWebView.kt on every Android build. Extend the real WebView
+# (not its parent) so Samsung Keyboard sees the image types on its connection.
+[env]
+WRY_RUSTWEBVIEW_CLASS_EXTENSION = '''
+    private val keyboardImages = pipaya.push.KeyboardImages(this)
+
+    override fun onCreateInputConnection(info: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? {
+        val base = super.onCreateInputConnection(info) ?: return null
+        return keyboardImages.wrap(base, info)
+    }
+'''
