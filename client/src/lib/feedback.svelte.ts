@@ -10,6 +10,8 @@ export interface Toast {
   id: number;
   text: string;
   tone: "info" | "warn" | "error" | "ok";
+  /** A requested readout opens without the usual two-line preview. */
+  readout?: boolean;
   /** Optional icon override; defaults to a tone icon in ToastStrip. */
   icon?: IconName;
   /** The session it is about: shown inside that session's pane while it is on screen, else as a normal strip. */
@@ -99,11 +101,20 @@ export class Feedback {
 
   /** `sid`: the session the message is about, so it appears inside that session's pane (see SessionToasts). */
   toast(text: string, tone: Toast["tone"] = "info", sid?: string | null, action?: Toast["action"], icon?: IconName) {
+    this.enqueue({ text, tone, sid: sid ?? undefined, action, icon });
+  }
+
+  readout(text: string) {
+    this.enqueue({ text, tone: "info", readout: true });
+  }
+
+  private enqueue({ text, tone, sid, action, icon, readout }: Pick<Toast, "text" | "tone" | "sid" | "action" | "icon" | "readout">) {
     const ms = tone === "error" || tone === "warn" ? 6000 : 4000; // a warning is a whole sentence: as long to read as an error
     // The same message again (a retry loop, a double click): one toast that counts and restarts its time, not a growing pile.
     // A toast with an action is kept apart, since each one's action may close over different state.
     const same = action ? undefined : this.toasts.find((x) => x.text === text && x.tone === tone && (x.sid ?? null) === (sid ?? null) && !x.action);
     if (same) {
+      if (readout) same.readout = true;
       same.count = (same.count ?? 1) + 1;
       same.rank = seq++;
       const entry = this.toastTimers.get(same.id);
@@ -114,7 +125,7 @@ export class Feedback {
       return;
     }
     const id = seq++;
-    this.toasts.push({ id, text, tone, ms, ...(icon ? { icon } : {}), ...(sid ? { sid } : {}), ...(action ? { action } : {}) });
+    this.toasts.push({ id, text, tone, ms, icon, sid, action, readout });
     this.startTimer(this.toastTimers, id, ms, () => this.dismissToast(id));
   }
 
