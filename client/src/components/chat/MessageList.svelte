@@ -545,7 +545,7 @@
 							{@const subject = peer ? t("{peer} 세션이") : change.actor === "user" ? t("사용자가") : change.actor === "agent" ? t("에이전트가") : change.actor === "system" ? t("시스템이") : ""}
 							{@const sentence = subject
 								? change.home ? t("{subject} 대화 홈을 변경했습니다", { subject }) : change.back ? t("{subject} 작업 폴더를 원래대로 되돌렸습니다", { subject }) : t("{subject} 작업 폴더를 변경했습니다", { subject })
-								: change.home ? t("대화 홈 변경") : change.back ? t("작업 폴더 복귀") : t("작업 폴더 전환")}
+								: change.home ? t("대화 홈이 변경되었습니다") : change.back ? t("작업 폴더가 원래대로 돌아왔습니다") : t("작업 폴더가 변경되었습니다")}
 							{@const parts = sentence.split("{peer}")}
 							{@const full = `${change.from} → ${change.to}`}
 							<div class="cont workdir" role="group" aria-label={`${parts.join(peer)} · ${full}`} data-tip={`${full} · ${fullTime(change.at)}`}>

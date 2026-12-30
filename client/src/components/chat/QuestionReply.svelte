@@ -459,7 +459,10 @@
 
 	/* Multiple picks keep their leading checkbox; a single choice stays centered. */
 	.opts :global(.btn.opt.choice-inset) {
-		border-color: transparent;
+		border-color: var(--ok);
+		background-color: var(--ok-soft);
+		box-shadow: none;
+		color: var(--ok);
 		font-weight: 600;
 	}
 	.opts :global(.btn.opt.picked) {

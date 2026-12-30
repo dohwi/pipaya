@@ -67,6 +67,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
     picker (`PickerOption`). In single-select lists, dropdowns, extension radio dialogs and single-answer choices,
     use `.choice-inset` (a persistent active fill and an inset hairline) instead of a trailing check or spacer.
+    Single answers use the progress green (`--ok` border and ink on `--ok-soft`); model pickers keep their neutral fill.
     Keep the current value distinct from the keyboard cursor, including in the command palette. Keep checkboxes
     for multiple selections, and preserve marks on colour swatches and completion indicators.
   - **Ordered choices use `Segmented scale size="sm"`** in the picker, model settings and short scale questions.
