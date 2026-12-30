@@ -232,7 +232,7 @@
 			{/if}
 			<IconButton icon="x" size="sm" label={t("닫기")} onclick={close} />
 		</div>
-		<div class="controls" class:work={workStatus}>
+		<div class="controls" class:work={workStatus} class:has-action={!!spec.action}>
 			<div class="sw">
 				<Icon name="search" />
 				<!-- A combobox (WAI-ARIA): the field keeps focus and names the highlighted option, so a screen reader reads each one as the arrows move. -->
@@ -254,7 +254,7 @@
 				/>
 			</div>
 			{#if spec.action}
-				<Button size="sm" onclick={runAction}>
+				<Button variant="ghost" size="sm" class="palette-action" onclick={runAction}>
 					<Icon name={spec.action.icon} />{spec.action.label}
 				</Button>
 			{/if}
@@ -406,9 +406,15 @@
 		gap: 8px;
 		margin: 8px 16px;
 	}
+	.controls :global(.palette-action) {
+		flex: none;
+		color: var(--text-dim);
+		padding-inline: 8px;
+		margin-inline-end: -9px; /* align the label, not the transparent border, with the close glyph */
+	}
 	.filter { flex: 0 0 180px; }
 	@media (max-width: 560px) {
-		.controls { flex-direction: column; align-items: stretch; }
+		.controls:not(.has-action) { flex-direction: column; align-items: stretch; }
 		.filter { flex: none; }
 	}
 	.sw {
