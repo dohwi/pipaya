@@ -143,7 +143,7 @@
 					</dl>
 				{/if}
 			{/if}
-			<FormField label={t("무엇을 끝낼까요")} hint={objectiveHint}>
+			<FormField label={t("작업 목표")} hint={objectiveHint}>
 				<!-- svelte-ignore a11y_autofocus -->
 				<textarea class="field area" rows="5" maxlength={MAX} bind:value={objective} use:showStart disabled={busy} placeholder={t("예: 실패하는 테스트를 모두 고치고 bun run test가 통과할 때까지")} required autofocus={!initial?.progress && !initial?.stopReason}></textarea>
 			</FormField>

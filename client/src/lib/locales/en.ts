@@ -3242,7 +3242,7 @@ export const en: Record<string, string> = {
 	"최근 진행": "Latest progress",
 	"목표를 바꾸면 이전 진행 기록이 초기화됩니다.": "Changing the objective clears the previous checkpoint.",
 	"확인한 결과와 다음 단계를 기록하고, 목표를 달성하거나 진행할 수 없을 때까지 이어서 작업합니다.": "The agent records verified results and next steps and keeps working until it succeeds or cannot make progress.",
-	"무엇을 끝낼까요": "What should be finished",
+	"작업 목표": "Objective",
 	"{used} / {budget} 토큰": "{used} / {budget} tokens",
 	"자리를 비울 때 끝없이 돌지 않게 하려면 정해 두세요. 다 쓰면 지금 턴을 정리하고 멈춥니다.": "Set one to keep an unattended goal from running on forever. When it runs out, the current turn wraps up and stops.",
 	"다 쓰면 지금 턴을 정리하고 멈춥니다. 늘리면 이어서 진행합니다.": "When it runs out, the current turn wraps up and stops. Raise it to carry on.",
