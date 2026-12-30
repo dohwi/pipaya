@@ -42,6 +42,24 @@ describe("migrations", () => {
 		expect(db.query("SELECT id, parent_id, listed_under FROM sessions").all()).toEqual([{ id: "k", parent_id: "gone", listed_under: null }]);
 	});
 
+	test("v71 -> v72 preserves paused goals and their usage without inventing a checkpoint", () => {
+		const db = openDb(":memory:");
+		db.exec(`ALTER TABLE session_goals DROP COLUMN progress;
+			ALTER TABLE session_goals DROP COLUMN next_step;
+			ALTER TABLE session_goals DROP COLUMN stop_reason;
+			INSERT INTO sessions (id, title, name, cwd, provider, model, thinking_level, system_prompt, tools, created_at, updated_at)
+			VALUES ('s', 'Title', 'A1', '/', 'p', 'm', 'off', '', '[]', 1, 1);
+			INSERT INTO session_goals (session_id, goal_id, objective, status, tokens_used, created_at, updated_at)
+			VALUES ('s', 'g', 'Finish', 'paused', 123, 1, 1)`);
+		const step = MIGRATIONS[71];
+		if (typeof step !== "function") throw new Error("Missing goal checkpoint migration");
+		step(db);
+		expect(db.query("SELECT * FROM session_goals").get()).toMatchObject({
+			goal_id: "g", objective: "Finish", status: "paused", tokens_used: 123, progress: null, next_step: null, stop_reason: null,
+		});
+		db.close();
+	});
+
 	test("a database is stepped to the latest version exactly once", () => {
 		const db = openDb(":memory:");
 		expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: MIGRATIONS.length });

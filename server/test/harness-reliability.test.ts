@@ -547,7 +547,7 @@ describe("5. Goals: origin preservation and consecutive limit abort guard", () =
 			}
 			// A normal turn resets the counter
 			goals.onRunStarted("s1");
-			goals.onMessageEnd("s1", { role: "assistant", textLength: 10 });
+			goals.onMessageEnd("s1", { role: "assistant", text: "normal run" });
 			goals.onRunFinished("s1", { status: "ok", origin: "goal" });
 			expect(goals.get("s1")!.status).toBe("active");
 

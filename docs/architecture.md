@@ -41,6 +41,10 @@ A server that died during a run finalizes it at the next start (`recoverInterrup
 
 Account limits are memory-only. Ordinary reads join any refresh already running; extension polls may use a cached snapshot while it runs. A pi subscription reading received from a chat takes precedence over an outstanding endpoint request. Both usage routes assemble the response from current cache entries after all accounts finish, so a slow sibling cannot restore a discarded reading.
 
+### Goal continuation
+
+`goals.ts` keeps the latest agent checkpoint outside the transcript. The next API run or CLI prompt gets the verified progress and next step as escaped notes, not instructions or consent. A checkpoint never starts a turn or rewrites an in-flight prompt. Three consecutive empty automatic runs or three identical replies without other work stop the loop. Reading the goal or repeating the same checkpoint does not count as work. The server records a reason code rather than copying errors into the goal; the client explains it after refetching on `goals_updated` or reconnect.
+
 ### Model instructions
 
 `context.ts` discovers common and [model-specific instructions](model-instructions.md) together. It reserves the common budget before interleaving matches, using the same bounded reader and canonical paths. `model-instructions.ts` validates YAML nodes and compares literal ID segments. `SessionManager` binds the resolved API target at run boundaries and retries on another model; live context diagnostics reuse that set. CLI sessions bind the live ACP model at prompt time and CLI delegates use their launch model; both add only model-specific files. The prompt fingerprint covers only rendered paths and bodies, never selectors or diagnostics. The stored snapshot still supplies the base prompt, tools and home cwd, not model choices or a rule database.
