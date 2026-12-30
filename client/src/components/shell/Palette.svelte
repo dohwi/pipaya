@@ -408,7 +408,9 @@
 	}
 	.controls :global(.palette-action) {
 		flex: none;
-		color: var(--text-dim);
+		color: var(--text);
+		font-size: var(--fs-md);
+		font-weight: 600;
 		padding-inline: 8px;
 		margin-inline-end: -9px; /* align the label, not the transparent border, with the close glyph */
 	}
