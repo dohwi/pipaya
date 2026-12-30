@@ -80,6 +80,7 @@
 	import { AVAILABILITY_TEXT, FAILURE_TEXT, micFailure } from "../../lib/voice";
 	import { AudioCapture, recordingFormat } from "../../lib/composer/audio-capture";
 	import { mediaAttachments } from "../../lib/composer/media-attachments";
+	import { keyboardImages } from "../../lib/composer/keyboard-images";
 	import { K } from "../../lib/persist";
 	import { claimLegacyDraft, consumeDraft, draftStorageKey, freshDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
 	import { verifyDraftWrite, registerDraftWriter } from "../../lib/composer/draft-flush";
@@ -1380,6 +1381,18 @@
 			caret = Math.min(caret, text.length);
 		}
 	}
+
+	// Android keyboards deliver images via commitContent, not necessarily a DOM paste event.
+	$effect(() => {
+		const field = editor?.getElement();
+		if (!field || !pane.focused || composerReadonly || app.viewer) return;
+		const id = pane.id, server = pane.server, dir = id ? null : app.workdir;
+		return keyboardImages(field, file => {
+			if (id !== pane.id || server !== pane.server || (!id && dir !== app.workdir) || !pane.focused || composerReadonly || app.viewer) return;
+			if (file) addPicked([file]);
+			else app.toast(t("{name}을(를) 읽지 못했습니다", { name: t("이미지") }), "error", id);
+		});
+	});
 
 	function onPaste(e: ClipboardEvent) {
 		const html = e.clipboardData?.getData("text/html") ?? "";

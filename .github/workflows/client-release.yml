@@ -354,6 +354,10 @@ jobs:
           python - <<'PY'
           import os, shutil, subprocess
           from pathlib import Path
+          # A missing Cargo config silently produces a stock WebView without keyboard image support.
+          views = list(Path("src-tauri/gen/android/app/src/main").rglob("RustWebView.kt"))
+          if len(views) != 1 or "pipaya.push.KeyboardImages(this)" not in views[0].read_text():
+              raise SystemExit("Missing Android keyboard image hook in generated RustWebView")
           files = list(Path("src-tauri/gen/android/app/build/outputs/apk").rglob("*.apk"))
           files = [p for p in files if "release" in p.parts and "unsigned" not in p.name]
           if len(files) != 1:

@@ -13,4 +13,5 @@ dependencies {
     implementation(project(":tauri-android"))
     implementation("com.google.firebase:firebase-messaging:25.0.1")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.webkit:webkit:1.14.0") // same as the Tauri app
 }
