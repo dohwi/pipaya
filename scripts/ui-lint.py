@@ -212,6 +212,9 @@ def main():
                 marker = re.search(r"\.change-summary\s*\{([^{}]+)\}", nc)
                 if not marker or not all(rule in marker[1] for rule in ("background: var(--info-soft)", "flex-wrap: wrap")):
                     hits.append((str(f.relative_to(ROOT)), "workdir", "Keep folder changes on a distinct surface with room to wrap"))
+                narrow = re.search(r"@container\s+folder-change\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc)
+                if not narrow or not re.search(r"\.change-summary\s*\{[^{}]*flex-direction:\s*column", narrow[1]):
+                    hits.append((str(f.relative_to(ROOT)), "workdir", "Stack paths below the action at narrow chat widths"))
             if f.name == "StatusItem.svelte":
                 base = re.search(r"\.b\s*\{([^{}]+)\}", nc)
                 if not base or not all(rule in base[1] for rule in ("padding: 4px 8px", "background: var(--bg-group)", "border-radius:")):
