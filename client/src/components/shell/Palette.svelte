@@ -254,7 +254,7 @@
 				/>
 			</div>
 			{#if spec.action}
-				<Button variant="ghost" size="sm" class="palette-action" onclick={runAction}>
+				<Button size="sm" class="palette-action" onclick={runAction}>
 					<Icon name={spec.action.icon} />{spec.action.label}
 				</Button>
 			{/if}
@@ -408,11 +408,15 @@
 	}
 	.controls :global(.palette-action) {
 		flex: none;
+		background: var(--accent-soft);
+		border-color: var(--border);
 		color: var(--text);
-		font-size: var(--fs-md);
-		font-weight: 600;
-		padding-inline: 8px;
-		margin-inline-end: -9px; /* align the label, not the transparent border, with the close glyph */
+	}
+	@media (hover: hover) {
+		.controls :global(.palette-action:hover) {
+			background: var(--accent-soft);
+			border-color: var(--border-strong);
+		}
 	}
 	.filter { flex: 0 0 180px; }
 	@media (max-width: 560px) {
