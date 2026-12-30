@@ -822,6 +822,9 @@
 		color: var(--text-dim);
 	}
 	.paths bdi {
+		/* Share tight space equally, returning unused width when one name is short. */
+		flex: 1 1 0;
+		max-width: max-content;
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
