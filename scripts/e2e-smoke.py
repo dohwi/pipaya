@@ -330,6 +330,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 const r = e.getBoundingClientRect(); return { cx: r.x + r.width / 2, top: r.top, bottom: r.bottom, width: r.width };
             })""")
             area, title, box, wrap, folder = boxes
+            setup = pane.locator('[data-part="statusline"]').get_by_role('button', name='기타', exact=True)
+            expect(setup).to_be_visible()
+            assert setup.evaluate("""b => {
+                const center = el => { const r = el.getBoundingClientRect(); return r.x + r.width / 2; };
+                const box = b.closest('[data-part="composer"]').querySelector('[data-part="composer.box"]');
+                return !b.parentElement.querySelector('.metrics').childElementCount && Math.abs(center(b) - center(box)) < 1;
+            }"""), "the setup button should be centered under the empty composer"
             assert abs(box['cx'] - area['cx']) < 1 and box['width'] <= 641, boxes
             assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
             welcome = pane.locator('[data-part="welcome"]')
@@ -1206,7 +1213,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const bounds = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
                     // Check the content edge, not the scroller's extra focus-ring gutter.
                     const first = metrics.firstElementChild?.getBoundingClientRect();
-                    return Math.abs(menu.right - bounds.right) < 1 && (!first || Math.abs(first.left - bounds.left) < 1)
+                    if (!first) return Math.abs(menu.left + menu.right - bounds.left - bounds.right) < 2;
+                    return Math.abs(menu.right - bounds.right) < 1 && Math.abs(first.left - bounds.left) < 1
                         && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
                 }"""), "only metrics may scroll, and the More button must stay clear of them"
                 assert setup.evaluate("""b => {
