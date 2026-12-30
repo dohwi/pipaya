@@ -2098,10 +2098,13 @@
 	}
 	/* Only the built-in folded Send lends its place to the mic. Both keep their layout width. */
 	.bar > :global(.voice) {
+		/* Give the filled end action at least 8px, without widening the running stack or the model gap. */
+		--composer-mic-gap: max(8px, var(--composer-action-gap));
+		margin-inline-end: calc(var(--composer-mic-gap) - var(--composer-action-gap));
 		transition: translate var(--motion-fast) var(--ease-std);
 	}
 	.bar:has(> .send-slot :global(.slot.folded)) > :global(.voice) {
-		translate: calc(100% + var(--composer-action-gap));
+		translate: calc(100% + var(--composer-mic-gap));
 		z-index: 1; /* keep the mic clickable above the inert send slot */
 	}
 	@media (prefers-reduced-motion: reduce) {

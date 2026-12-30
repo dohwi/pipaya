@@ -489,6 +489,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
         def b_send():
             composer().fill("hello smoke")
             expect(composer()).to_have_attribute("data-value", "hello smoke")
+            assert page.locator('[data-part="composer.bar"]').evaluate("""bar => {
+                const mic = bar.querySelector('.mic'), send = bar.querySelector('.send');
+                return Math.abs(send.getBoundingClientRect().left - mic.getBoundingClientRect().right - 8) < 0.5;
+            }"""), "expected 8px between the desktop microphone and Send"
             page.get_by_role("button", name="보내기", exact=True).click()
             expect(page.locator('[data-part="message.user"]').get_by_text("hello smoke")).to_be_visible()
             assert page.locator('[data-part="message.user"]').get_by_text("hello smoke").text_content() == "hello smoke", "unexpected whitespace around user text"
@@ -3436,6 +3440,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const clip = b.querySelector('.tools > button svg').getBoundingClientRect();
                     if (Math.abs(clip.left + clip.width / 2 - box.left - (box.right - x)) > 0.5)
                         throw new Error('unequal toolbar insets');
+                    const mid = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+                    // Only a wide toolbar with both buttons and a shown logo has the room to compare the two pitches.
+                    const [attach, lock] = b.querySelectorAll('.tools > button');
+                    const slot = b.querySelector('.model-slot'), logo = slot.querySelector('.mlogo');
+                    if (lock && logo?.offsetWidth && slot.clientWidth >= 200) {
+                        const [a, l, g] = [attach, lock, logo].map(mid);
+                        if (Math.abs(l - a - (g - l)) > 0.5) throw new Error(`unequal toolbar pitch: ${l - a} vs ${g - l}`);
+                    }
+                    // The folded mic must land exactly on the centre of the Send it replaces.
+                    if (b.querySelector('.slot.folded') && Math.abs(mid(mic) - mid(send)) > 0.5)
+                        throw new Error('folded mic is off the send centre');
                     return {left, end: [box.right - x, box.bottom - y]};
                 }""")
 
