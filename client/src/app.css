@@ -2460,18 +2460,16 @@ html.dnd {
 	}
 }
 .wd-audio-play {
-	background: var(--primary);
-	color: var(--primary-fg);
+	background: var(--text);
+	color: var(--bg);
 	border-radius: 50%;
 }
 @media (hover: hover) {
 	.wd-audio-play:hover {
-		background: var(--primary-hover);
-		color: var(--primary-fg);
+		background: var(--text);
+		color: var(--bg);
+		opacity: 0.88;
 	}
-}
-.wd-audio-play:is(:active, [data-touch-press]) {
-	background: var(--primary-press);
 }
 .wd-audio-play svg path {
 	fill: currentColor;
