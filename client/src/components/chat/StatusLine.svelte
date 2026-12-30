@@ -17,7 +17,7 @@
 
 	const pane = getPane();
 	const chat = $derived(app.chatOf(pane.id));
-	const emptyChat = $derived(!pane.id || (chat?.ready && !chat.items.length && !chat.hasEarlier && !chat.loadError));
+	const emptyChat = $derived(!pane.id || (chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.items.length && !chat.hasEarlier && !chat.loadError));
 
 	// Live call statistics come from the transcript; server context and billing totals also include compaction.
 	const calls = $derived(
