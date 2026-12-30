@@ -749,6 +749,7 @@ export class SessionManager {
 		return {
 			get: () => g.get(selfId),
 			create: (objective, tokenBudget) => g.agentCreate(selfId, objective, tokenBudget),
+			checkpoint: (progress, nextStep) => g.checkpoint(selfId, progress, nextStep),
 			update: (status) => g.agentUpdate(selfId, status),
 		};
 	}
@@ -5473,11 +5474,12 @@ export class SessionManager {
 					const m = event.message;
 					if (m.role === "assistant") {
 						const blocks = Array.isArray(m.content) ? m.content : [];
-						const hasToolCalls = blocks.some((b) => b?.type === "toolCall");
-						const textLength = blocks.reduce((sum, b) => sum + (b?.type === "text" ? String(b.text ?? "").trim().length : 0), 0);
-						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, textLength,
+						// Reading the goal or re-saving an unchanged checkpoint is not progress.
+						const hasToolCalls = blocks.some((b) => b?.type === "toolCall" && b.name !== GOAL_TOOL);
+						const text = hasToolCalls ? "" : blocks.map((b) => b?.type === "text" ? b.text : "").join("").trim();
+						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, text,
 							unmetered: m.api === "acp" && m.stopReason !== "toolUse" && !m.usage?.totalTokens });
-					} else if (m.role === "toolResult") {
+					} else if (m.role === "toolResult" && m.toolName !== GOAL_TOOL) {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}
 				}

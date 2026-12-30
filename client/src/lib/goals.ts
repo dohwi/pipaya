@@ -26,6 +26,18 @@ export const goalActivity = (s: GoalStatus): Activity | null =>
 export const goalTone = (s: GoalStatus): "info" | "ok" | "neutral" | "warn" =>
 	s === "active" ? "info" : s === "complete" ? "ok" : s === "paused" ? "neutral" : "warn";
 
+const STOP_HINT: Record<NonNullable<Goal["stopReason"]>, string> = {
+	empty: msg("세 번 연속 응답이 없어 멈췄습니다. 모델 연결을 확인한 뒤 재개하세요."),
+	repeated: msg("작업 없이 같은 답을 세 번 반복했습니다. 목표나 접근 방법을 구체화한 뒤 재개하세요."),
+	tool_loop: msg("도구 호출이나 오류가 반복됐습니다. 마지막 도구 결과를 확인한 뒤 재개하세요."),
+	turn_limit: msg("세 번 연속 실행 한도에 도달했습니다. 목표를 더 작게 나눠 보세요."),
+	unmetered: msg("CLI에서 토큰 사용량을 확인할 수 없어 멈췄습니다. 사용량을 보고하는 모델로 바꾼 뒤 재개하세요."),
+	restart: msg("서버가 다시 시작되어 멈췄습니다. 재개하면 이 목표를 이어서 진행합니다."),
+	run_error: msg("실행 중 오류가 발생했습니다. 대화에서 오류를 확인한 뒤 재개하세요."),
+	session_budget: msg("대화 토큰 예산을 다 썼습니다. /budget으로 대화 예산을 늘린 뒤 재개하세요."),
+};
+export const goalStopHint = (g: Goal) => g.stopReason && Object.hasOwn(STOP_HINT, g.stopReason) ? t(STOP_HINT[g.stopReason]) : "";
+
 /** Can be resumed (Codex: paused, stalled, usage limited). */
 export const resumable = (s: GoalStatus) => s === "paused" || s === "blocked" || s === "usage_limited";
 

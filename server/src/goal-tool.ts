@@ -1,6 +1,6 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type TSchema } from "typebox";
-import { MAX_GOAL_OBJECTIVE } from "./shared/goals.ts";
+import { MAX_GOAL_CHECKPOINT, MAX_GOAL_OBJECTIVE } from "./shared/goals.ts";
 import { GOAL_UPDATE_RULES, type GoalRecord } from "./goals.ts";
 import { stringEnum } from "./string-enum.ts";
 import type { ToolDef } from "./tools.ts";
@@ -14,6 +14,7 @@ export const GOAL_TOOL = "goal";
 export interface GoalOps {
 	get(): GoalRecord | null;
 	create(objective: string, tokenBudget?: number | null): GoalRecord;
+	checkpoint(progress: string, nextStep: string): GoalRecord;
 	update(status: "complete" | "blocked" | "paused"): GoalRecord;
 }
 
@@ -25,6 +26,9 @@ function formatGoal(g: GoalRecord): string {
 	const lines = [
 		`Status: ${g.status}`,
 		`Objective: ${g.objective}`,
+		...(g.stopReason ? [`Stopped: ${g.stopReason}`] : []),
+		...(g.progress ? [`Last checkpoint: ${g.progress}`] : []),
+		...(g.nextStep && g.status !== "complete" ? [`Next step: ${g.nextStep}`] : []),
 		`Tokens used: ${g.tokensUsed.toLocaleString("en-US")}`,
 		...(g.tokenBudget !== null ? [`Token budget: ${g.tokenBudget.toLocaleString("en-US")} (remaining: ${rem!.toLocaleString("en-US")})`] : ["Token budget: none (unbounded)"]),
 		`Time used: ${g.timeUsedSeconds}s`,
@@ -33,9 +37,9 @@ function formatGoal(g: GoalRecord): string {
 }
 
 const DESCRIPTION = [
-	"Session goal auto-continues across turns. get: objective, status, usage, budget and time.",
-	"create only on explicit user request and with no unfinished goal.",
-	`update: ${GOAL_UPDATE_RULES} Only user/server can resume or set usage_limited/budget_limited.`,
+	"Auto-continue. create(objective): explicit request only, no unfinished goal; tokenBudget only if requested.",
+	"checkpoint(progress,nextStep): verified work, no secrets. update(status): active only; budget-limited may finish.",
+	GOAL_UPDATE_RULES,
 ].join("\n");
 
 export const goalTool: ToolDef = {
@@ -47,10 +51,12 @@ export const goalTool: ToolDef = {
 			label: "goal",
 			description: DESCRIPTION,
 			parameters: Type.Object({
-				action: stringEnum(["get", "create", "update"]),
-				objective: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_GOAL_OBJECTIVE, description: "create: what must be finished" })),
-				tokenBudget: Type.Optional(Type.Integer({ minimum: 1, description: "create: only when the user explicitly requests a token limit" })),
-				status: Type.Optional(stringEnum(["complete", "blocked", "paused"], { description: "update: new status" })),
+				action: stringEnum(["get", "create", "checkpoint", "update"]),
+				progress: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_GOAL_CHECKPOINT })),
+				nextStep: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_GOAL_CHECKPOINT })),
+				objective: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_GOAL_OBJECTIVE })),
+				tokenBudget: Type.Optional(Type.Integer({ minimum: 1 })),
+				status: Type.Optional(stringEnum(["complete", "blocked", "paused"])),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p) {
@@ -64,6 +70,11 @@ export const goalTool: ToolDef = {
 					if (!p.objective?.trim()) throw new Error("goal create requires `objective`");
 					const g = ops.create(p.objective, p.tokenBudget ?? null);
 					return text(`Goal started.\n${formatGoal(g)}`, { goal: g });
+				}
+				if (p.action === "checkpoint") {
+					if (!p.progress || !p.nextStep) throw new Error("goal checkpoint requires progress and nextStep");
+					const g = ops.checkpoint(p.progress, p.nextStep);
+					return text("Checkpoint saved. Continue working on the goal.", { goal: g });
 				}
 				if (!p.status) throw new Error("goal update requires `status` (complete | blocked | paused)");
 				const g = ops.update(p.status);

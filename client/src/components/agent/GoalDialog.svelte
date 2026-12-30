@@ -11,7 +11,7 @@
 	import { errorText } from "../../lib/api";
 	import { compact } from "../../lib/format";
 	import { localeTag, t, tc } from "../../lib/i18n";
-	import { goalLabel, goalLevel, goalTone, goalTotalTime, readGoal, resumable, sameGoal } from "../../lib/goals";
+	import { goalLabel, goalLevel, goalStopHint, goalTone, goalTotalTime, readGoal, resumable, sameGoal } from "../../lib/goals";
 	import { app } from "../../lib/store.svelte";
 
 	/**
@@ -39,6 +39,15 @@
 	}))]);
 	let budget = $state(own === null ? "none" : String(own));
 	const budgetValue = $derived(budget === "none" ? null : Number(budget));
+	const stopHint = $derived(g ? goalStopHint(g) : "");
+	const edited = $derived(objective.trim() !== initial?.objective || budgetValue !== own);
+	const canResume = $derived(g && resumable(g.status) && (budgetValue === null || budgetValue > g.tokensUsed));
+	const objectiveHint = $derived.by(() => {
+		if (g?.status === "complete") return t("시작하면 새 목표로 바뀌고 토큰 사용량과 누적 시간이 초기화됩니다.");
+		if (!g?.progress) return t("확인한 결과와 다음 단계를 기록하고, 목표를 달성하거나 진행할 수 없을 때까지 이어서 작업합니다.");
+		if (objective.trim() !== g.objective) return t("목표를 바꾸면 이전 진행 기록이 초기화됩니다.");
+		return undefined;
+	});
 	const fresh = $derived(!g || g.status === "complete");
 	let busy = $state(false);
 	const close = () => { if (!busy) app.goalDialog = null; };
@@ -81,8 +90,10 @@
 	function setStatus(status: "paused" | "active") {
 		if (!id || !serverId || !api) return;
 		void run(async () => {
-			const saved = await api.patchGoal(id, { status });
+			const changes = status === "active" && edited ? { objective: objective.trim(), tokenBudget: budgetValue } : {};
+			const saved = await api.patchGoal(id, { status, ...changes });
 			app.goals.patch(serverId, id, saved);
+			if (saved.status !== status) return app.toast(t("목표가 {state} 상태입니다", { state: goalLabel(saved.status) }), "error", id);
 			app.toast(status === "paused" ? t("목표를 일시정지했습니다") : t("목표를 다시 이어 갑니다"), "ok", id);
 		});
 	}
@@ -108,6 +119,7 @@
 	const saveLabel = $derived(g?.status === "complete" ? t("새 목표 시작") : fresh ? t("시작") : revives ? t("저장 후 재개") : t("저장"));
 	const budgetHint = $derived.by(() => {
 		if (revives) return t("저장하면 이 예산으로 작업을 재개합니다.");
+		if (g && resumable(g.status) && !canResume) return t("재개하려면 사용량보다 큰 예산이나 ‘제한 없음’을 선택하세요.");
 		if (g?.status === "budget_limited") return t("사용량보다 큰 예산이나 ‘제한 없음’을 선택하고 저장하면 재개합니다.");
 		if (g?.status === "active" && budgetValue !== null && budgetValue <= g.tokensUsed) return t("이미 사용한 토큰이 이 예산 이상입니다. 저장하면 작업이 멈춥니다.");
 		return budget === "none" ? t("자리를 비울 때 끝없이 돌지 않게 하려면 정해 두세요. 다 쓰면 지금 턴을 정리하고 멈춥니다.") : t("다 쓰면 지금 턴을 정리하고 멈춥니다. 늘리면 이어서 진행합니다.");
@@ -123,13 +135,20 @@
 					<span class={g.status === "complete" ? "" : goalLevel(g)}>{tokens}</span>
 					<span class="elapsed">{goalTotalTime(g)}</span>
 				</p>
+				{#if stopHint}<p class="reason">{stopHint}</p>{/if}
+				{#if g.progress && g.status !== "complete"}
+					<dl class="checkpoint">
+						<dt>{t("최근 진행")}</dt><dd>{g.progress}</dd>
+						{#if g.nextStep}<dt>{t("다음 단계")}</dt><dd>{g.nextStep}</dd>{/if}
+					</dl>
+				{/if}
 			{/if}
-			<FormField label={t("무엇을 끝낼까요")} hint={g?.status === "complete" ? t("시작하면 새 목표로 바뀌고 토큰 사용량과 누적 시간이 초기화됩니다.") : t("끝났다고 판단하거나, 같은 문제로 세 번 막히거나, 멈출 때까지 이어서 작업합니다. 컨텍스트가 차면 압축하고 계속합니다.")}>
+			<FormField label={t("무엇을 끝낼까요")} hint={objectiveHint}>
 				<!-- svelte-ignore a11y_autofocus -->
-				<textarea class="field area" rows="5" maxlength={MAX} bind:value={objective} use:showStart disabled={busy} placeholder={t("예: 실패하는 테스트를 모두 고치고 bun run test가 통과할 때까지")} required autofocus></textarea>
+				<textarea class="field area" rows="5" maxlength={MAX} bind:value={objective} use:showStart disabled={busy} placeholder={t("예: 실패하는 테스트를 모두 고치고 bun run test가 통과할 때까지")} required autofocus={!initial?.progress && !initial?.stopReason}></textarea>
 			</FormField>
 			<FormField label={t("토큰 예산")} hint={budgetHint} group>
-				<Segmented scale label={t("토큰 예산")} value={budget} options={budgets} onchange={(b) => (budget = b)} />
+				<Segmented scale disabled={busy} label={t("토큰 예산")} value={budget} options={budgets} onchange={(b) => (budget = b)} />
 			</FormField>
 		</DialogBody>
 	</form>
@@ -140,9 +159,12 @@
 		{#if g && g.status === "active"}
 			<Button disabled={busy} onclick={() => setStatus("paused")}>{t("일시정지")}</Button>
 		{:else if g && resumable(g.status)}
-			<Button disabled={busy} onclick={() => setStatus("active")}>{t("재개")}</Button>
+			{#if edited}<Button type="submit" form="goal-form" disabled={busy || !objective.trim()}>{t("저장")}</Button>{/if}
+			<Button variant="primary" disabled={busy || !canResume || !objective.trim()} onclick={() => setStatus("active")}>{edited ? t("저장 후 재개") : t("재개")}</Button>
 		{/if}
-		<Button variant="primary" type="submit" form="goal-form" disabled={busy || !objective.trim()} title={`${objective.length.toLocaleString(localeTag())} / ${MAX.toLocaleString(localeTag())}`}>{saveLabel}</Button>
+		{#if !g || !resumable(g.status)}
+			<Button variant="primary" type="submit" form="goal-form" disabled={busy || !objective.trim()} title={`${objective.length.toLocaleString(localeTag())} / ${MAX.toLocaleString(localeTag())}`}>{saveLabel}</Button>
+		{/if}
 	</DialogFooter>
 </Modal>
 
@@ -170,6 +192,19 @@
 	.now .danger {
 		color: var(--danger);
 	}
+	.reason, .checkpoint {
+		margin: 0;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		overflow-wrap: anywhere;
+	}
+	.checkpoint {
+		display: grid;
+		grid-template-columns: max-content minmax(0, 1fr);
+		gap: 8px 12px;
+	}
+	.checkpoint dt { color: var(--text-dim); }
+	.checkpoint dd { margin: 0; white-space: pre-line; }
 	.area {
 		height: auto;
 		padding: 8px 12px;

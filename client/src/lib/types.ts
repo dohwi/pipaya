@@ -1,5 +1,5 @@
 import type { EventType as SharedEventType, WorkdirChange } from "@shared/events";
-import type { GoalStatus } from "@shared/goals";
+import type { GoalStatus, GoalStopReason } from "@shared/goals";
 import { THINKING_LEVELS, type ThinkingLevel } from "@shared/thinking";
 
 /* ---------- REST API shapes ---------- */
@@ -384,6 +384,9 @@ export interface Goal {
 	goalId: string;
 	objective: string;
 	status: GoalStatus;
+	progress?: string;
+	nextStep?: string;
+	stopReason?: GoalStopReason;
 	tokenBudget: number | null;
 	tokensUsed: number;
 	timeUsedSeconds: number;

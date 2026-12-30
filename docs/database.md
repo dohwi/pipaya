@@ -21,6 +21,10 @@ The server keeps its state in one SQLite file. The schema and its migrations liv
 
 If two branches each append a step, both get the same version number. Whoever merges second must rebase and move their step to the end. If builds with both layouts were already used, add one more step that reconciles them (see the `extension_execution` / `previews` step).
 
+## Goal checkpoints
+
+`session_goals` holds one optional progress and next-step pair, plus an optional automatic stop reason. Older rows start with none. Pause, restart and budget changes preserve the checkpoint; changing the objective or starting a fresh goal clears it. Resuming clears the stop reason. No transcript or raw provider error is copied into these columns.
+
 ## Working folder history
 
 `session_workdir_changes` anchors each effective switch immediately before the next message sequence. The increasing ID orders multiple changes at one boundary. These are display records, not model messages. A home change records the old and new homes, not a temporary override. Nullable actor metadata keeps legacy rows unattributed. Peer changes keep the original handle for display and session ID for navigation, even if the handle is reassigned. A fork copies its prefix; a transcript rewind removes markers after the boundary without moving the working folder. Session deletion cascades. Existing chats start with no markers; an initial folder is not a move.

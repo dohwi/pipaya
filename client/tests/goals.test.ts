@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { activityOf, activitySummary, setGoalActivity, type ActivityView } from "../src/lib/activity";
 import { lastPromptOf, sentPrompts } from "../src/lib/composer/input-keys";
-import { goalActivity, goalLevel, goalTime, goalTone, goalUsage, resumable } from "../src/lib/goals";
+import { goalActivity, goalLevel, goalStopHint, goalTime, goalTone, goalUsage, resumable } from "../src/lib/goals";
 import { setLang } from "../src/lib/i18n";
 import type { Goal } from "../src/lib/types";
 
@@ -26,6 +26,14 @@ afterEach(() => {
 });
 
 describe("goals helpers", () => {
+	test("explains automatic stops in both languages but leaves legacy goals alone", () => {
+		expect(goalStopHint(baseGoal({ status: "blocked" }))).toBe("");
+		const g = baseGoal({ status: "blocked", stopReason: "repeated" });
+		expect(goalStopHint(g)).toContain("세 번");
+		setLang("en");
+		expect(goalStopHint(g)).toContain("three times");
+	});
+
 	test("maps goal statuses to activity, tone, and resumability", () => {
 		expect(goalActivity("active")).toBe("working");
 		expect(goalActivity("blocked")).toBe("asking");

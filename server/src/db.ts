@@ -510,6 +510,12 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		addColumn(db, "session_workdir_changes", "peer_name", "TEXT");
 		addColumn(db, "session_workdir_changes", "home", "INTEGER");
 	},
+	// Keep the latest handoff independent of transcript compaction. Existing goals have no checkpoint.
+	(db) => {
+		addColumn(db, "session_goals", "progress", "TEXT");
+		addColumn(db, "session_goals", "next_step", "TEXT");
+		addColumn(db, "session_goals", "stop_reason", "TEXT");
+	},
 ];
 
 /** Cap WAL file size after checkpointing (8 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
