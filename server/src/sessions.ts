@@ -848,17 +848,9 @@ export class SessionManager {
 		let set = this.loadedMcpTools.get(sessionId);
 		if (set) return set;
 		set = new Set<string>();
-		for (const row of this.store.toolResults(sessionId, MCP_SEARCH_TOOL)) {
-			const details = (row.message as { details?: { loaded?: unknown; reset?: unknown } }).details;
-			if (details?.reset === true) set.clear();
-			if (Array.isArray(details?.loaded)) {
-				for (const name of details.loaded) {
-					if (typeof name === "string" && name) {
-						set.delete(name); // A later reload supersedes a load before removal.
-						set.add(name);
-					}
-				}
-			}
+		for (const name of this.store.loadedToolNames(sessionId, MCP_SEARCH_TOOL)) {
+			set.delete(name); // A later reload supersedes a load before removal.
+			set.add(name);
 		}
 		if (this.mcp && set.size) this.mcp.pruneStaleLoadedTools(set);
 		// Historical loads can span several different catalogs. Prefer recent loads after filtering stale names.
@@ -951,7 +943,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * The `<mcp_guides>` block when the session is in non-deferred mode (<= 15 MCP tools). Uses enabled server config
+	 * The `<mcp_guides>` block when the session is in non-deferred mode (small catalogs). Uses enabled server config
 	 * (not transient connection state) so reconnects don't churn the system prompt cache. Empty in deferred mode (where
 	 * guides are delivered on demand inside `mcp_search` results to keep prompts small).
 	 */

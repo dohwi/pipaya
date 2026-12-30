@@ -104,3 +104,65 @@ test("schema compaction only removes redundant titles on direct fields, not data
 	const ref = { ...schema, $defs: { item: { $ref: "#/properties/page_size" } } };
 	expect(compactMcpSchema(ref)).toBe(ref);
 });
+
+test("every nested property map loses its generated titles, through objects, arrays and nullable branches", () => {
+	const schema = { type: "object", properties: {
+		page_size: { type: "integer", title: "Page Size" },
+		filters: { type: "object", title: "Filters", properties: { sort_by: { type: "string", title: "Sort By" } } },
+		rows: { type: "array", items: { type: "object", properties: { row_id: { type: "string", title: "Row Id" } } } },
+		pair: { type: "array", prefixItems: [{ type: "string", title: "Pair" }, { type: "null" }] },
+		value: { anyOf: [{ type: "string", title: "Value" }, { type: "null" }] },
+		label: { type: "string", title: "A human label" },
+	} };
+	expect(compactMcpSchema(schema)).toEqual({ type: "object", properties: {
+		page_size: { type: "integer" },
+		filters: { type: "object", properties: { sort_by: { type: "string" } } },
+		rows: { type: "array", items: { type: "object", properties: { row_id: { type: "string" } } } },
+		// A tuple position is not the field itself, so its title is left alone.
+		pair: { type: "array", prefixItems: [{ type: "string", title: "Pair" }, { type: "null" }] },
+		// A nullable branch describes the same field, so its copy of the generated title goes too.
+		value: { anyOf: [{ type: "string" }, { type: "null" }] },
+		label: { type: "string", title: "A human label" },
+	} });
+	// The input is never touched.
+	expect(schema.properties.page_size.title).toBe("Page Size");
+	expect(schema.properties.rows.items.properties.row_id.title).toBe("Row Id");
+});
+
+test("data keywords hold values rather than schemas, so the titles inside them stay", () => {
+	const data = { enum: ["Mode", { title: "Mode" }], default: { title: "Mode" }, const: { title: "Mode" }, examples: [{ title: "Mode" }] };
+	const mode = { type: "string", title: "Mode", description: "Mode", ...data };
+	const schema = { type: "object", properties: { mode } };
+	expect(compactMcpSchema(schema)).toEqual({ type: "object", properties: { mode: { type: "string", description: "Mode", ...data } } });
+	// Only the schema's own redundant title goes; the values it holds are handed back as they were.
+	expect(mode).toEqual({ type: "string", title: "Mode", description: "Mode", ...data });
+});
+
+test("$ref, $dynamicRef and $recursiveRef schemas are handed back exactly as they were", () => {
+	const named = { type: "object", properties: { page_size: { type: "integer", title: "Page Size" } } };
+	for (const key of ["$ref", "$dynamicRef", "$recursiveRef"]) {
+		const schema = { ...named, $defs: { item: { [key]: "#/properties/page_size/title" } } };
+		expect(compactMcpSchema(schema)).toBe(schema);
+	}
+	expect(compactMcpSchema({ $schema: "https://json-schema.org/draft/2020-12/schema", ...named })).toEqual({ $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", properties: { page_size: { type: "integer" } } });
+});
+
+test("an unchanged schema is handed back as the very object it was", () => {
+	const schema = { type: "object", properties: { page_size: { type: "integer", title: "Items per page" }, nested: { type: "object" } } };
+	expect(compactMcpSchema(schema)).toBe(schema);
+	expect(compactMcpSchema({ type: "object" })).toEqual({ type: "object" });
+});
+
+test("a cyclic schema or one deeper than the bound stops instead of overflowing the stack", () => {
+	const cyclic: Record<string, any> = { type: "object", properties: {} };
+	cyclic.properties.node = cyclic;
+	expect(compactMcpSchema(cyclic)).toBe(cyclic);
+	const nest = (levels: number) => {
+		let node: Record<string, unknown> = { type: "string", title: "Leaf" };
+		for (let i = 0; i < levels; i++) node = { type: "object", properties: { leaf: node } };
+		return node;
+	};
+	expect(JSON.stringify(compactMcpSchema(nest(8)))).not.toContain('"Leaf"');
+	// Past the bound the walk stops, so a title far below the surface is kept rather than costing the stack.
+	expect(JSON.stringify(compactMcpSchema(nest(500)))).toContain('"Leaf"');
+});

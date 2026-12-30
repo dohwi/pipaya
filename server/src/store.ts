@@ -884,6 +884,17 @@ export class SessionStore {
 			ORDER BY seq`).all({ sid: sessionId, upto: compacted.uptoSeq, ids: JSON.stringify(ids) }).map(r => toStored(r as MessageRow));
 	}
 
+	/** Replay only load receipts since the last reset. Never materialize search output or guide bodies in JS. */
+	loadedToolNames(sessionId: string, toolName: string): string[] {
+		const rows = this.db.query(`SELECT j.value AS name FROM messages m, json_each(m.data, '$.details.loaded') j
+			WHERE m.session_id = $sid AND m.role = 'toolResult' AND json_extract(m.data, '$.toolName') = $tool
+			AND m.seq >= COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = $sid AND role = 'toolResult'
+				AND json_extract(data, '$.toolName') = $tool AND json_type(data, '$.details.reset') = 'true'), 0)
+			AND json_type(m.data, '$.details.loaded') = 'array' AND j.type = 'text' AND j.value <> ''
+			ORDER BY m.seq, j.key`).all({ sid: sessionId, tool: toolName }) as { name: string }[];
+		return rows.map((r) => r.name);
+	}
+
 	/** Only the toolResult messages of one tool, filtered in SQL so other messages are never parsed. */
 	toolResults(sessionId: string, toolName: string): StoredMessage[] {
 		return this.db
