@@ -2618,7 +2618,7 @@ export const en: Record<string, string> = {
 	"실행 중인 대화가 끝나면 자동으로 업데이트하고 서버를 다시 시작합니다.": "The server will update and restart automatically once running conversations finish.",
 	"실행 중인 대화가 끝나면 서버를 업데이트합니다": "The server will update once running conversations finish",
 	"서버 업데이트 대기를 취소했습니다": "Cancelled waiting for server update",
-	"서버도 함께 업데이트": "Update the server too",
+	"서버 함께 업데이트": "Update the server too",
 	"대화 중이면 서버는 대화가 끝난 뒤 업데이트합니다.": "If a chat is running, the server updates once it finishes.",
 	"서버를 업데이트했습니다": "Server updated",
 	"서버를 v{version}(으)로 업데이트했습니다": "Server updated to v{version}",
