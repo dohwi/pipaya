@@ -1541,6 +1541,7 @@ export const en: Record<string, string> = {
 	"정의된 역할만": "Defined roles only",
 	"역할 파일로 정의된 역할만 씁니다. 다른 이름은 거절됩니다": "Only roles defined as role files. Other names are refused",
 	"파일 없는 이름도 허용합니다. 그 서브에이전트는 읽기 전용 도구만 쓰고 작업 내용이 곧 지침입니다": "Names with no file are allowed. Such a subagent uses read-only tools and the task is its instructions",
+	"위임 미지원": "No delegation",
 	"정의된 모델만": "Defined",
 	"허용 목록": "Allow list",
 	"자유": "Any",

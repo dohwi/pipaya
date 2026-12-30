@@ -5,8 +5,12 @@ import type { ModelInfo, ProviderInfo, ToolsInfo } from "./types";
 
 export const delegateModel = (m: ModelInfo) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true);
 
+export function mentionableModel(m: ModelInfo, providers: readonly ProviderInfo[]): boolean {
+	return !m.imageGeneration && m.configured && m.available !== false && !providers.some(p => p.id === m.provider && !p.configured);
+}
+
 export function usableDelegateModel(m: ModelInfo, providers: readonly ProviderInfo[]): boolean {
-	return delegateModel(m) && m.configured && m.available !== false && !providers.some(p => p.id === m.provider && !p.configured);
+	return delegateModel(m) && mentionableModel(m, providers);
 }
 
 /** Never borrow a name from a different connection with the same model id, or expose CLI profile ids. */
