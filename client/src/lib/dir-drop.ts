@@ -195,7 +195,7 @@ function projectOfPath(blocks: readonly SidebarBlock[], path: string): ProjectEn
  * still an explicit request to make or join a saved project. */
 function parentOf(blocks: readonly SidebarBlock[], path: string) {
 	const b = blocks.find(b => b.kind === "dir" && b.dir.path === path);
-	return b?.kind === "dir" ? b.ancestors?.at(-1) : undefined;
+	return b?.kind === "dir" ? b.section : undefined;
 }
 
 function topBlockIndex(blocks: readonly SidebarBlock[], target: { kind: "dir"; path: string } | { kind: "project"; root: string }): number {
@@ -240,7 +240,7 @@ export function moveProjectBlock(blocks: readonly SidebarBlock[], dirOrder: read
 	if (source?.kind !== "project") return null;
 	const to = blocks.findIndex((b) => drop.id === (b.kind === "dir" ? `dir:${b.dir.path}` : `project:${b.root}`));
 	const target = blocks[to];
-	if (!target || (target.kind === "dir" && target.ancestors?.length) || from === to || adjacentBlocks(blocks, from, to, drop.place)) return null;
+	if (!target || (target.kind === "dir" && target.section) || from === to || adjacentBlocks(blocks, from, to, drop.place)) return null;
 
 	// Keep the raw order within the group, even when the displayed project sorts its members differently.
 	const order = orderWithEmptyProjects(dirOrder, blocks);
@@ -318,6 +318,8 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 	const dstProj = blocks.find((b): b is ProjectEntry => b.kind === "project" && b.root === hit.root) ?? null;
 	if (!dstProj) return null;
 	const sameProj = srcProj?.root === dstProj.root;
+	// The branch and its repository share a hit box: a small drag here is a self-drop.
+	if (sameProj && dstProj.inline) return null;
 
 	if (parentOf(blocks, dragPath) && (y > headerRect.bottom || edgeOf(y, headerRect, false))) return null;
 	if (y > headerRect.bottom) {
@@ -374,18 +376,13 @@ export function resolveGapDrop(opts: DirGapResolveOpts): BlockDrop | null {
 			headerRect: entry.headerRect,
 		});
 	const afterTop = (entry: TopBlockGeometry) => {
-		// The last visible row may be several levels below the actual insertion slot.
+		// The last visible row may be a subsection below the actual insertion slot.
 		let hit = entry.hit;
 		if (hit.kind === "dir") {
 			const path = hit.path;
 			const row = blocks.find(b => b.kind === "dir" && b.dir.path === path);
-			const ancestors = row?.kind === "dir" ? row.ancestors : undefined;
-			const parent = parentOf(blocks, dragPath);
-			if (ancestors?.length && ancestors.at(-1) !== parent) {
-				const level = parent === undefined ? 0 : ancestors.indexOf(parent) + 1;
-				if (parent !== undefined && !level) return null;
-				hit = { kind: "dir", path: ancestors[level]! };
-			}
+			const section = row?.kind === "dir" ? row.section : undefined;
+			if (section && !parentOf(blocks, dragPath)) hit = { kind: "dir", path: section };
 		}
 		return resolveDirDrop({
 			blocks,
@@ -431,7 +428,7 @@ export function leaveToStandalone(
 	const next = leaveProject(over, dragPath, !srcProj.manual);
 	if (srcProj.manual) {
 		const preview = sidebarTree(flattenBlocks(blocks), repos, next);
-		const stillInProject = preview.some(b => b.kind === "project" ? b.dirs.some(d => d.path === dragPath) : topLevelDrop && b.dir.path === dragPath && b.ancestors?.length);
+		const stillInProject = preview.some(b => b.kind === "project" ? b.dirs.some(d => d.path === dragPath) : topLevelDrop && b.dir.path === dragPath && b.section);
 		if (stillInProject && !next.ungrouped.includes(dragPath)) {
 			return { projects: next.projects, ungrouped: [...next.ungrouped, dragPath] };
 		}
@@ -527,7 +524,7 @@ export function applyDirDrop(given: DirDropContext, dragPath: string, drop: Bloc
 	if (drop.id.startsWith("project:")) {
 		const targetRoot = drop.id.slice("project:".length);
 		const dstProj = ctx.blocks.find((b): b is ProjectEntry => b.kind === "project" && b.root === targetRoot) ?? null;
-		if (!dstProj) return null;
+		if (!dstProj || (dstProj.inline && srcProj?.root === dstProj.root)) return null;
 
 		if (drop.place === "over") {
 			if (srcProj?.root === dstProj.root) return null;

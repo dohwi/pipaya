@@ -78,8 +78,11 @@ export function blockDrag(h: BlockDragHost) {
 			st.held = true;
 			buzz();
 		};
+		// An inline checkout is a distinct drag/menu target within the repository header.
+		const skip = (e: MouseEvent) => (e.target as Element).closest("[data-drag-source], .dirnew, .more, input") !== node;
+		node.dataset.dragSource = "";
 		function down(e: PointerEvent) {
-			if ((o.disabled && !o.menu) || st || !e.isPrimary || (e.pointerType === "mouse" && e.button !== 0) || (e.target as Element).closest(".dirnew, .more, input")) return;
+			if (skip(e) || (o.disabled && !o.menu) || st || !e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
 			st = { pid: e.pointerId, touch: e.pointerType === "touch", x: e.clientX, y: e.clientY, timer: 0, held: false, rearm: null };
 			if (st.touch) st.timer = window.setTimeout(hold, 380);
 			window.addEventListener("pointermove", move);
@@ -160,12 +163,13 @@ export function blockDrag(h: BlockDragHost) {
 			h.set(null, null, null);
 			if (wasActive) h.onEnd?.(o, node, committed);
 		}
-		const ctx = (e: MouseEvent) => !(e.target as Element).closest(".dirnew, .more, input") && contextAt(e, node, o.menu);
+		const ctx = (e: MouseEvent) => !skip(e) && contextAt(e, node, o.menu);
 		node.addEventListener("pointerdown", down);
 		node.addEventListener("contextmenu", ctx);
 		return {
 			update: (next: DirSrc) => (o = next),
 			destroy() {
+				delete node.dataset.dragSource;
 				node.removeEventListener("pointerdown", down);
 				node.removeEventListener("contextmenu", ctx);
 				cleanup();

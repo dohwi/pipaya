@@ -3369,8 +3369,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(sibling_row).to_have_count(0)
                 header.locator(".dirfold").click()
                 expect(child.locator(".tile")).to_have_text("Z")
-                if row.locator(".dirfold").get_attribute("aria-expanded") == "true":
-                    child.press("ArrowLeft")
+                if row.locator(".dirfold").get_attribute("aria-expanded") != "true":
+                    child.press("ArrowRight")
+                expect(row.locator(".item .lead").first).to_be_visible()
+                # The path is not indentation. A second level uses a relative heading, not another fold.
+                deep = folder / "lib/icons"
+                deep.mkdir(parents=True, exist_ok=True)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA deep", "cwd": str(deep)})
+                sub = page.locator(f'[data-part="sidebar"] [data-block="dir:{deep}"]')
+                expect(sub.locator(".dname")).to_have_text("team-tools/lib/icons")
+                sub.locator(".dirtoggle").press("ArrowRight")
+                expect(sub.locator(".item .lead").first).to_be_visible()
+                xs = [block.locator(".item .lead").first.bounding_box()["x"] for block in (parent_row, row, sub)]
+                assert max(xs) - min(xs) < 0.5, xs
+                child.press("ArrowLeft")
+                expect(sub.locator(".item .lead").first).to_be_visible()
                 child.press("ArrowLeft")
                 expect(header.locator(".dirtoggle")).to_be_focused()
                 child.click()

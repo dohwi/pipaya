@@ -2722,7 +2722,10 @@ class AppStore {
     const rows = (d: DirBlock, inProject: boolean) => 1 + (this.sidebar.isDirFolded(dirKey(serverId, d.path), inProject) ? 0 : d.tabs.length);
     const folded = this.sidebar.folded;
     const base = (this.blocksByServer[serverId] ?? []).filter(b => !hiddenByFolder(b, serverId, folded)).map(b => {
-      if (b.kind === "project") return 1 + (folded.includes(projectKey(serverId, b.root)) ? 0 : b.dirs.reduce((k, d) => k + rows(d, true), 0));
+      if (b.kind === "project") {
+        if (folded.includes(projectKey(serverId, b.root))) return 1;
+        return 1 + (b.inline ? b.dirs[0]!.tabs.length : b.dirs.reduce((k, d) => k + rows(d, true), 0));
+      }
       if (b.descendants) return 1 + (folded.includes(branchKey(serverId, b.dir.path)) ? 0 : b.dir.tabs.length);
       return rows(b.dir, false);
     });
@@ -2733,6 +2736,7 @@ class AppStore {
   /** Folder `path` of a server lists no tabs under its row: folded by hand, or never opened (outside a project they start folded). */
   dirFolded(serverId: string, path: string): boolean {
     const block = this.blocksByServer[serverId]?.find(b => b.kind === "dir" ? b.dir.path === path : b.dirs.some(d => d.path === path));
+    if (block?.kind === "project" && block.inline) return this.sidebar.folded.includes(projectKey(serverId, block.root));
     if (block?.kind === "dir" && block.descendants) return this.sidebar.folded.includes(branchKey(serverId, path));
     return this.sidebar.isDirFolded(dirKey(serverId, path), block?.kind === "project");
   }
@@ -3587,9 +3591,7 @@ class AppStore {
     // the folder as the sidebar lists it (a group's is the one it was placed under), else the pane's own directory
     const path = tabOf(this.dirs, id)?.dir.path ?? this.memberDir(id);
     const block = path ? this.blocksByServer[sid]?.find(b => b.kind === "dir" ? b.dir.path === path : b.dirs.some(d => d.path === path)) : undefined;
-    if (block?.kind === "dir") {
-      for (const ancestor of block.ancestors ?? []) this.sidebar.reveal(branchKey(sid, ancestor));
-    }
+    if (block?.kind === "dir" && block.section) this.sidebar.reveal(branchKey(sid, block.section));
     // when the tab bar shows the whole project, its folded header already stands for it (like a folded folder), so keep the fold as the user left it
     const bar = this.barProject;
     if (block?.kind === "project" && !(bar?.serverId === sid && bar.root === block.root)) {

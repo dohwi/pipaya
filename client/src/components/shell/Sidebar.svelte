@@ -179,7 +179,7 @@
 		const host = listEl;
 		if (!host) return;
 		lastMove = app.movedRow;
-		const selector = moved ? `.dirblock[data-server="${CSS.escape(moved.server)}"] .item[data-sidebar-tab="${CSS.escape(moved.id)}"]:not(.fold[inert] *)` : OPEN_ROW;
+		const selector = moved ? `:is(.dirblock, .projblock)[data-server="${CSS.escape(moved.server)}"] .item[data-sidebar-tab="${CSS.escape(moved.id)}"]:not(.fold[inert] *)` : OPEN_ROW;
 		schedule(host, () => {
 			const row = offscreen(host, selector);
 			return row ? () => row.scrollIntoView({ block: "nearest" }) : undefined;
@@ -409,7 +409,7 @@
 	function dirHitFromEl(el: HTMLElement, y: number): { hit: DirDropHit; headerRect: { top: number; bottom: number; height: number } } {
 		const raw = el.dataset.block!;
 		if (raw.startsWith("project:")) {
-			const folded = el.dataset.folded === "1";
+			const folded = el.dataset.folded === "1" || !!el.querySelector(":scope > .single-tabs");
 			const header = el.querySelector<HTMLElement>(":scope > .proj") ?? el;
 			const rect = header.getBoundingClientRect();
 			const firstChild = folded ? null : el.querySelector<HTMLElement>(":scope > .fold > .dirblock:first-child");
@@ -442,7 +442,7 @@
 			if (!srv) return;
 			// If keyboard focus lives inside a session row that is about to be hidden, move focus to the carried folder header.
 			const focused = document.activeElement;
-			if (focused instanceof HTMLElement && srv.contains(focused) && focused.closest(".dirblock > .fold")) {
+			if (focused instanceof HTMLElement && srv.contains(focused) && focused.closest(".dirblock > .fold, .single-tabs")) {
 				(node.querySelector<HTMLElement>("button") ?? node).focus({ preventScroll: true });
 			}
 			const beforeTop = node.getBoundingClientRect().top;
@@ -1065,7 +1065,8 @@
 			linear-gradient(var(--accent), var(--accent)) 4px center / calc(100% - 4px) 2px no-repeat;
 	}
 	/* While dragging a folder, collapse session lists so every drop target sits cleanly between folder/project headers. */
-	:global(:where(.side) .srv.dirdrag .dirblock > .fold) {
+	:global(:where(.side) .srv.dirdrag .dirblock > .fold),
+	:global(:where(.side) .srv.dirdrag .projblock > .fold.single-tabs) {
 		display: none;
 	}
 	/* Breathing room below open projects and at the server's bottom while dragging a folder so top-level escape is effortless. */
@@ -1390,7 +1391,7 @@
 		padding-left: 5px; /* chevron ends at x 55; the 16px lead starts at 60, centred at 68 */
 	}
 	:global(:where(.side) .grp .item.member .open) {
-		padding-left: 59px; /* grid: the pane icon centres on x 88, 20px past the book */
+		padding-left: 39px; /* peer sessions share the tab column; their elbow uses the fold column */
 		min-height: 32px;
 	}
 	:global(:where(.side) .grp .item.member .title) {

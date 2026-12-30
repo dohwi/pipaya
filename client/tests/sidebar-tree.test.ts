@@ -74,7 +74,7 @@ describe("sidebarTree: a single folder of a repository is a project at its repos
 
 const { SidebarState } = await loadRunes<typeof import("../src/lib/sidebar.svelte")>("sidebar.svelte");
 const plainTree = (paths: string[], over: ProjectOverrides = {}) => sidebarTree(paths.map(p => dir(p, p)), Object.fromEntries(paths.map(p => [p, null])), over);
-const ancestry = (blocks: Block[]) => blocks.map(b => b.kind === "dir" ? [...(b.ancestors ?? []), b.dir.path] : [b.root]);
+const ancestry = (blocks: Block[]) => blocks.map(b => b.kind === "dir" ? [...(b.section ? [b.section] : []), b.dir.path] : [b.root]);
 
 describe("listed folder ancestry", () => {
 	const home = "/home/u", work = `${home}/workspace`, app = `${work}/app`, other = `${work}/lib`;
@@ -82,10 +82,22 @@ describe("listed folder ancestry", () => {
 		expect(ancestry(plainTree([app, other]))).toEqual([[app], [other]]);
 		expect(ancestry(plainTree([work, app]))).toEqual([[work], [work, app]]);
 		const blocks = plainTree([app, "/outside", other, work, home]);
-		expect(ancestry(blocks)).toEqual([["/outside"], [home], [home, work], [home, work, app], [home, work, other]]);
-		expect(flattenBlocks(blocks).flatMap(d => d.tabs.map(t => t.id))).toEqual(["/outside", home, work, app, other]);
-		expect(blocks[1]).toMatchObject({ descendants: [{ path: work }, { path: app }, { path: other }] });
+		expect(ancestry(blocks)).toEqual([["/outside"], [home], [home, app], [home, other], [home, work]]);
+		expect(flattenBlocks(blocks).flatMap(d => d.tabs.map(t => t.id))).toEqual(["/outside", home, app, other, work]);
+		expect(blocks[1]).toMatchObject({ descendants: [{ path: app }, { path: other }, { path: work }] });
 		expect(ancestry(plainTree([app, home]))).toEqual([[home], [home, app]]);
+	});
+	test("ten listed levels have one section and never hide siblings under intermediate folds", () => {
+		const paths = Array.from({ length: 10 }, (_, i) => work + "/x".repeat(i));
+		const blocks = plainTree(paths);
+		expect(ancestry(blocks)).toEqual([[work], ...paths.slice(1).map(p => [work, p])]);
+		expect(blocks.filter(b => hiddenByFolder(b, "s", [branchKey("s", paths[1]!)]))).toHaveLength(0);
+		expect(blocks.filter(b => hiddenByFolder(b, "s", [branchKey("s", work)]))).toHaveLength(9);
+	});
+	test("only a sole checkout combines its branch with the repository heading", () => {
+		const r = { [app]: checkout(app, app, "main", true), [other]: checkout(app, other, "feat", false), [work]: checkout(app, home, "main", true) };
+		for (const path of [app, other]) expect(sidebarTree([dir(path)], r)[0]).toMatchObject({ kind: "project", inline: true });
+		for (const paths of [[app, other], [work]]) expect(sidebarTree(paths.map(p => dir(p)), r)[0]).not.toHaveProperty("inline", true);
 	});
 	test("path boundaries, drives and UNC shares are respected", () => {
 		expect(ancestry(plainTree(["/a", "/ab", "/a/b", "/a/../z", "relative", "relative/c"]))).toEqual([["/a"], ["/a", "/a/b"], ["/ab"], ["/a/../z"], ["relative"], ["relative/c"]]);
@@ -105,7 +117,7 @@ describe("listed folder ancestry", () => {
 		const servers = [{ serverId: "s", reachable: true, blocks }];
 		const state = new SidebarState();
 		const targets = collectSidebarFoldTargets(servers);
-		expect(targets.projects).toEqual([branchKey("s", home), branchKey("s", work)]);
+		expect(targets.projects).toEqual([branchKey("s", home)]);
 		state.collapseAll(targets);
 		expect(sidebarFoldSummary(servers, state).anyExpanded).toBe(false);
 		expect(blocks.filter(b => !hiddenByFolder(b, "s", state.folded))).toHaveLength(1);
@@ -133,11 +145,11 @@ describe("listed folder ancestry", () => {
 		}));
 		const drop = (dragPath: string) => resolveGapDrop({ blocks, repos: {}, dragPath, topBlocks, y: 300 });
 		for (const source of ["/x", "/a"]) expect(drop(source)).toEqual({ id: `dir:${work}`, place: "after" });
-		expect(drop(other)).toEqual({ id: `dir:${app}`, place: "after" });
-		expect(drop(app)).toBeNull();
-		expect(folderDropLine(blocks, "s", [], work)).toEqual({ path: `${app}/src`, depth: 0 });
-		expect(folderDropLine(blocks, "s", [branchKey("s", app)], work)).toEqual({ path: app, depth: 0 });
-		expect(folderDropLine(blocks, "s", [branchKey("s", work)], work)).toEqual({ path: work, depth: 0 });
+		expect(drop(other)).toEqual({ id: `dir:${app}/src`, place: "after" });
+		expect(drop(`${app}/src`)).toBeNull();
+		expect(folderDropLine(blocks, "s", [], work)).toBe(`${app}/src`);
+		expect(folderDropLine(blocks, "s", [branchKey("s", app)], work)).toBe(`${app}/src`);
+		expect(folderDropLine(blocks, "s", [branchKey("s", work)], work)).toBe(work);
 	});
 	test("leaving a project restores ordinary nesting unless pulled out to a root slot", () => {
 		const over = { projects: [{ id: "p", name: "P", dirs: [app, other] }] };

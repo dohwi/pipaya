@@ -82,10 +82,10 @@
 				{#each n.blocks as b (b.kind === "dir" ? b.dir.path : `project:${b.root}`)}
 					{#if b.kind === "dir"}
 						{#if !hiddenByFolder(b, n.server.id, app.sidebar.folded)}
-							<DirBlockView {n} d={b.dir} depth={b.ancestors?.length} descendants={b.descendants} {afterLine} />
+							<DirBlockView {n} d={b.dir} section={b.section} descendants={b.descendants} {afterLine} />
 						{/if}
 					{:else}
-						<ProjectBlock {n} root={b.root} dirs={b.dirs} />
+						<ProjectBlock {n} root={b.root} dirs={b.dirs} inline={b.inline} />
 					{/if}
 				{/each}
 				{#if n.scheduled}

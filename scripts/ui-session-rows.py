@@ -3,7 +3,7 @@
 Exercise the real sidebar with in-memory sessions only; no server credentials or data required.
 """
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = next(line.split('=', 1)[1] for line in (ROOT / 'tmp/dev/env').read_text().splitlines() if line.startswith('CLIENT_PORT='))
@@ -44,14 +44,13 @@ CHECK = """rows => {
     const projectIcon = project.querySelector('.proj .dicon');
     const zoom = rect(rows[0].querySelector('.lead')).width / 16;
     for (const dir of project.querySelectorAll('.dirblock > .dir')) {
-        step(projectIcon, dir.querySelector('.chev'), 'folder chevron', 0);
-        step(projectIcon, dir.querySelector('.dicon'), 'folder icon');
+        step(projectIcon, dir.querySelector('.chev'), 'folder chevron', -1);
+        step(projectIcon, dir.querySelector('.dicon'), 'folder icon', 0);
     }
     for (const row of rows) {
         const dir = row.closest('.dirblock').querySelector('.dir .dicon');
-        const isChild = row.matches('.member') && !row.closest('.grp.railed .panes');
         const lead = row.querySelector('.lead');
-        step(dir, lead, row.dataset.sidebarTab, isChild ? 2 : 1);
+        step(dir, lead, row.dataset.sidebarTab);
         const fold = row.querySelector('.gfold');
         if (fold) step(dir, fold, 'session chevron', 0);
         const edge = rect(row.closest('.srv')).right;
@@ -123,8 +122,7 @@ with sync_playwright() as pw:
             row.locator('input').wait_for()
             assert row.locator('input').bounding_box()['width'] >= 40
             row.locator('input').press('Escape')
-        # Expanded split tabs have no header: their panes stay on the main rail and their children
-        # still step in by one column. The elbow must end before the child's icon at every zoom.
+        # A split tab's panes and their children share the same column. The elbow ends before the icon.
         page.evaluate("""() => {
             const pane = sessionId => ({type:'pane',sessionId});
             demo.links.demo.data.groups = [{id:'split',name:'Split',createdAt:1,updatedAt:1,
@@ -136,9 +134,26 @@ with sync_playwright() as pw:
         pane = group.locator('.panes .item.member .lead').first
         lead = child.locator('.lead').bounding_box()
         elbow = child.locator('.branch').bounding_box()
-        zoom = lead['width'] / 16
-        assert abs(lead['x'] - pane.bounding_box()['x'] - 20 * zoom) < 1, (viewport, lead, elbow)
+        assert abs(lead['x'] - pane.bounding_box()['x']) < 1, (viewport, lead, elbow)
         assert elbow['x'] + elbow['width'] <= lead['x'] + 1, (viewport, lead, elbow)
+        # Inline checkouts render their tabs directly under the project. A moved chat
+        # must still be revealed, even when another chat is selected.
+        if viewport == 1440:
+            page.evaluate("""() => {
+                const link = demo.links.demo;
+                demo.sidebar.pinned = {demo: ['/repo']};
+                link.data.groups = [];
+                link.data.sessions = Array.from({length: 42}, (_, i) => ({
+                    ...link.data.sessions[0], id: 'test' + i, name: 'test' + i, createdAt:i, updatedAt:i,
+                }));
+            }""")
+            inline = page.locator('.projblock .single-tabs .item')
+            inline.nth(41).wait_for(timeout=4000)
+            target = inline.last
+            page.locator('.side .list').first.evaluate('el => el.scrollTop = 0')
+            assert target.bounding_box()['y'] > 900
+            page.evaluate("id => demo.revealMovedRow('demo', id)", target.get_attribute('data-sidebar-tab'))
+            expect(target).to_be_in_viewport(ratio=0.95)
         page.close()
     browser.close()
 print('Session rows: PASS')

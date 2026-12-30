@@ -281,7 +281,7 @@
 	{@const st = dirsState(b.dirs, sec.state)}
 	{@const pcount = dirsCount(b.dirs, sec.state, st)}
 	{@const shown = projectShown(sv, sec.server.id, b.root, b.dirs)}
-	{@const shownPath = manual ? "" : tilde(gitDisplayRoot(b.root, b.dirs, repos(sec)), home(sec))}
+	{@const shownPath = manual ? "" : tilde(b.inline ? b.dirs[0]!.path : gitDisplayRoot(b.root, b.dirs, repos(sec)), home(sec))}
 	{@const ptitle = `${lbl.name}${shownPath && shownPath !== lbl.name ? ` · ${shownPath}` : ""}${total ? ` · ${t("탭 모두 보기")}` : ""}${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
 	{#if folded}
 		<button

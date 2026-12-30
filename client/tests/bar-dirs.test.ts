@@ -7,7 +7,7 @@ const dir = (path: string): DirBlock => ({ path, tabs: [] });
 const proj = (root: string, ...paths: string[]): SidebarBlock => ({ kind: "project", root, dirs: paths.map(dir) });
 const lone = (path: string): SidebarBlock => ({ kind: "dir", dir: dir(path) });
 /** A plain folder row carrying the folders above it: block metadata, never a project of its own. */
-const nested = (path: string, ...ancestors: string[]): SidebarBlock => ({ kind: "dir", dir: dir(path), ancestors });
+const nested = (path: string, section: string): SidebarBlock => ({ kind: "dir", dir: dir(path), section });
 
 const APP = proj("/r/app", "/r/app", "/r/app-web");
 const OTHER = proj("/r/other", "/r/other");

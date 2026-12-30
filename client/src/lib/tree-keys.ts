@@ -72,19 +72,13 @@ export function treeKeys(node: HTMLElement) {
 		const BLOCK = ".dirblock, .projblock, .grp, .srv";
 		let around = (header ? blockOf(row)?.parentElement : row)?.closest(BLOCK);
 		let parentRow: HTMLElement | undefined;
-		// Plain folder rows are in preorder, not nested DOM. An empty pinned parent
-		// has no tab body, but Right must still enter its first listed child.
-		if (block?.matches(".dirblock[data-depth]")) {
-			const depth = Number(block.getAttribute("data-depth"));
-			const next = block.nextElementSibling;
-			if (firstChild < 0 && next?.matches(`.dirblock[data-depth="${depth + 1}"]`)) {
-				firstChild = rows.findIndex(r => r.parentElement === next && r.matches(HEAD));
-			}
-			if (depth > 0) {
-				let prev = block.previousElementSibling;
-				while (prev && !prev.matches(`.dirblock[data-depth="${depth - 1}"]`)) prev = prev.previousElementSibling;
-				if (prev) parentRow = rows.find(r => r.parentElement === prev && r.matches(HEAD));
-			}
+		// A plain section's subheadings are DOM siblings, never a chain of folders.
+		if (block?.matches(".dirblock.nested")) {
+			let prev = block.previousElementSibling;
+			while (prev?.matches(".dirblock.nested")) prev = prev.previousElementSibling;
+			if (prev?.matches(".dirblock")) parentRow = rows.find(r => r.parentElement === prev && r.matches(HEAD));
+		} else if (firstChild < 0 && block?.matches(".dirblock") && block.nextElementSibling?.matches(".dirblock.nested")) {
+			firstChild = rows.findIndex(r => r.parentElement === block.nextElementSibling && r.matches(HEAD));
 		}
 		// an open split tab has no header row: go on to the folder around it
 		for (; around && !parentRow; around = around.parentElement?.closest(BLOCK)) parentRow = rows.find((r) => r.matches(HEAD) && blockOf(r) === around);
