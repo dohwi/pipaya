@@ -5,6 +5,7 @@ import { errorText, ApiError, type Api, type StoredMessage } from "./api";
 import { uid } from "./format";
 import { learnTokens, SpeedMeter } from "./output-speed";
 import { applyQueueEvent, deliveredIndex } from "./queue";
+import { localizeError } from "./ko-error";
 import { LocalizedError, msg, t } from "./i18n";
 import type {
 	Session,
@@ -113,7 +114,7 @@ const RUN_ERROR_MESSAGES: Record<string, string> = {
 	"The run did not stop in time and was forced to stop.": msg("작업이 제때 끝나지 않아 강제로 중단되었습니다."),
 };
 
-/** Translates known server-side interruption messages into the active UI language, leaving provider/tool errors intact. */
+/** Translates known server-side interruption messages into the active UI language, including recognized provider errors. */
 export function formatRunError(error: string | undefined | null): string {
 	if (!error) return "";
 	const loop = loopError(error);
@@ -121,7 +122,7 @@ export function formatRunError(error: string | undefined | null): string {
 	if (loop?.kind === "errors") return t("같은 도구 오류가 {n}회 연속 발생해 작업을 중단했습니다.", { n: loop.n });
 	if (loop?.kind === "cycle") return t("{n}단계의 도구 호출이 3회 연속 반복돼 작업을 중단했습니다.", { n: loop.n });
 	const known = RUN_ERROR_MESSAGES[error];
-	return known ? t(known) : error;
+	return known ? t(known) : localizeError(error);
 }
 
 function assistantFields(m: AssistantMessage, partial = false) {
@@ -1406,7 +1407,7 @@ export class ChatState {
 			case "compaction_failed":
 				this.contextRevision++;
 				this.serverCompacting = false;
-				this.compactionError = d.aborted ? t("컨텍스트 압축을 취소했습니다") : (d.errorMessage || t("컨텍스트 압축에 실패했습니다"));
+				this.compactionError = d.aborted ? t("컨텍스트 압축을 취소했습니다") : (localizeError(d.errorMessage ?? "") || t("컨텍스트 압축에 실패했습니다"));
 				// Stopped, not failed: what waited for it is the user's to send again, not something to send by itself.
 				if (d.aborted) this.restoreHeld();
 				break;

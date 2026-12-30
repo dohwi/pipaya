@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { localizeError } from "../../lib/ko-error";
 	import { untrack } from "svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -388,7 +389,7 @@
 						</div>
 					</div>
 					{#if editingServer.error}
-						<Notice tone="danger" size="sm">{editingServer.error}</Notice>
+						<Notice tone="danger" size="sm">{localizeError(editingServer.error)}</Notice>
 					{/if}
 					{#if editingServer.tools.length}
 						<Accordion variant="text">
@@ -510,7 +511,7 @@
 							{/snippet}
 							{#snippet sub()}{@render serverAddress(s)}{/snippet}
 							{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
-							{#if s.error}<p class="meta err">{s.error}</p>{/if}
+							{#if s.error}<p class="meta err">{localizeError(s.error)}</p>{/if}
 						</ListItem>
 					</li>
 				{:else}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { localizeError } from "../../lib/ko-error";
 	import Button from "../ui/Button.svelte";
 	import RoleModelLogo from "../agent/RoleModelLogo.svelte";
 	import ToolMark from "./ToolMark.svelte";
@@ -68,6 +69,7 @@
 	const exitCode = $derived(typeof run.details?.exitCode === "number" ? (run.details.exitCode as number) : null);
 	/** A failed call (error, or a non-zero exit code): said in a quiet word by the time ("종료 코드 2", "실패"), separate from the output */
 	const failed = $derived(run.state === "error" || (run.state === "done" && !!exitCode));
+	const displayOutput = $derived(clip(failed ? localizeError(run.output) : run.output, 12000));
 	const label = $derived(
 		{
 			pending: t("준비 중"),
@@ -390,7 +392,7 @@
 				</div>
 			{/if}
 			{#if unsuccessful && showStandaloneOutput}
-				<pre class="mono out">{clip(run.output, 12000)}</pre>
+				<pre class="mono out">{displayOutput}</pre>
 			{/if}
 			{#if unsuccessful}<div class="label">{t("시도한 변경")}</div>{/if}
 			{#if name === "edit" && editDiffs.length > 0}
@@ -653,7 +655,7 @@
 						{#if genericPrettyJson}
 							<pre class="mono frame-out">{#if genericJsonHl != null}{@html genericJsonHl}{:else}{clip(genericPrettyJson, 12000)}{/if}</pre>
 						{:else}
-							<pre class="mono frame-out">{clip(run.output, 12000)}</pre>
+							<pre class="mono frame-out">{displayOutput}</pre>
 						{/if}
 					{/if}
 				</div>
@@ -671,7 +673,7 @@
 				<div class="custom"><ExtensionView node={custom} namespace={`tool-${renderer?.owner ?? ""}-${id}`} values={{}} onchange={noop} ondispatch={none} /></div>
 			{:else if showStandaloneOutput && !unsuccessful}
 				<div class="label">{t("출력")}</div>
-				<pre class="mono out">{clip(run.output, 12000)}</pre>
+				<pre class="mono out">{displayOutput}</pre>
 			{/if}
 			{#if blockedSetting}
 				{@const target = blockedSetting}

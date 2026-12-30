@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { localizeError } from "../../lib/ko-error";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { onDestroy, untrack } from "svelte";
 	import Accordion from "../ui/Accordion.svelte";
@@ -469,7 +470,7 @@
 								{:else}{t("꺼져 있음")}{/if}
 								{#if s.lastRunAt}{" · "}<span data-tip={fullTime(s.lastRunAt)}>{t("마지막 {when}", { when: livePast(s.lastRunAt) })}</span>{/if}
 							</p>
-							{#if s.lastStatus === "error" && s.lastError}<p class="meta err">{s.lastError}</p>{/if}
+							{#if s.lastStatus === "error" && s.lastError}<p class="meta err">{localizeError(s.lastError)}</p>{/if}
 						</ListItem>
 					</li>
 				{:else}
@@ -529,7 +530,7 @@
 											<span data-tip={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀", { when: livePast(s.lastRunAt) }) : t("{when} 실행", { when: livePast(s.lastRunAt) })}</span>
 										{/if}
 									</p>
-									{#if s.lastStatus === "error" && s.lastError}<p class="meta err">{s.lastError}</p>{/if}
+									{#if s.lastStatus === "error" && s.lastError}<p class="meta err">{localizeError(s.lastError)}</p>{/if}
 								</ListItem>
 							</li>
 						{/each}

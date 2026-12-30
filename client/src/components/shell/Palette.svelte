@@ -6,9 +6,9 @@
 	import { modalLayer } from "../../lib/dialog";
 	import { backTrail } from "../../lib/back-steps.svelte";
 	import Select from "../ui/Select.svelte";
-	import { untrack } from "svelte";
+	import { tick, untrack } from "svelte";
 	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, activitySummary, URGENCY, type Activity } from "../../lib/activity";
-	import type { PaletteChatStatus, PaletteItem } from "../../lib/store-model";
+	import type { PaletteAction, PaletteChatStatus, PaletteItem } from "../../lib/store-model";
 	import { findChat, showWorkStatus, showRecentChats } from "../../lib/commands";
 	import { chatSearchMatches } from "../../lib/chat-search";
 	import Badge from "../ui/Badge.svelte";
@@ -177,9 +177,17 @@
 	function close() {
 		app.palette = null;
 	}
-	function runAction() {
-		const action = spec?.action;
-		if (!action) return;
+	async function runAction(action: PaletteAction) {
+		if ("revealCurrent" in action) {
+			const current = spec?.items.find(i => i.current);
+			if (!current) return;
+			query = "";
+			selected = current.id;
+			await tick();
+			if (!isPhone()) input?.focus();
+			scrollToIndex();
+			return;
+		}
 		close();
 		action.run();
 	}
@@ -232,7 +240,7 @@
 			{/if}
 			<IconButton icon="x" size="sm" label={t("닫기")} onclick={close} />
 		</div>
-		<div class="controls" class:work={workStatus} class:has-action={!!spec.action}>
+		<div class="controls" class:work={workStatus} class:has-action={!!spec.actions?.length}>
 			<div class="sw">
 				<Icon name="search" />
 				<!-- A combobox (WAI-ARIA): the field keeps focus and names the highlighted option, so a screen reader reads each one as the arrows move. -->
@@ -253,10 +261,15 @@
 					aria-activedescendant={items.length ? optionId(index) : undefined}
 				/>
 			</div>
-			{#if spec.action}
-				<Button size="sm" class="palette-action" onclick={runAction}>
-					<Icon name={spec.action.icon} />{spec.action.label}
-				</Button>
+			{#if spec.actions?.length}
+				<div class="actions" class:multiple={spec.actions.length > 1}>
+					{#each spec.actions as action, i}
+						{#if action.hint}<span class="sr-only" id="{uid}-hint-{i}">{action.hint}</span>{/if}
+						<Button size="sm" class="palette-action" title={action.hint} aria-describedby={action.hint ? `${uid}-hint-${i}` : undefined} onclick={() => runAction(action)}>
+							<Icon name={action.icon} />{action.label}
+						</Button>
+					{/each}
+				</div>
 			{/if}
 			{#if spec.closeShortcut === "findChat" || workStatus}
 				<div class="filter">
@@ -405,7 +418,18 @@
 		gap: 8px;
 		margin: 8px 16px;
 	}
+	.controls.has-action { flex-wrap: wrap; }
+	.has-action .sw { flex-basis: 144px; }
+	.actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+	@media (max-width: 640px) {
+		.actions.multiple { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	}
 	.controls :global(.palette-action) {
+		max-width: 100%;
+		min-height: var(--control-h-sm);
+		height: auto;
+		white-space: normal;
+		overflow-wrap: anywhere;
 		flex: none;
 		background: var(--accent-soft);
 		border-color: var(--border);

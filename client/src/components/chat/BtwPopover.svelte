@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { localizeError } from "../../lib/ko-error";
 	import { onDestroy } from "svelte";
 	import { btw } from "../../lib/btw.svelte";
 	import { fileKeyTarget } from "../../lib/focus-guard";
@@ -134,7 +135,7 @@
 					{/if}
 					{#if entry.error}
 						<div class="btw-err">
-							<Notice tone="danger">{entry.error}</Notice>
+							<Notice tone="danger">{localizeError(entry.error)}</Notice>
 						</div>
 					{/if}
 				</div>

@@ -26,13 +26,19 @@ export interface PaletteItem {
   current?: boolean;
   dim?: boolean;
 }
+export type PaletteAction = {
+  label: string;
+  icon: import("./icons").IconName;
+  hint?: string;
+} & ({ run: () => void } | { revealCurrent: true });
+
 /** A searchable list shown over the chat; opened by commands such as /tree. */
 export interface PaletteSpec {
   onquery?: (query: string, submit: boolean) => void;
   cancel?: () => void;
   closeShortcut?: "commandPalette" | "searchMessages" | "switchServer" | "findChat" | "workStatus" | "recentChats" | "workdir" | "arrangePanes";
   title: string;
-  action?: { label: string; icon: import("./icons").IconName; run: () => void };
+  actions?: PaletteAction[];
   items: PaletteItem[];
   empty: string;
   onpick: (item: PaletteItem) => void | Promise<void>;

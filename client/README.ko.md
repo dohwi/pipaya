@@ -69,6 +69,7 @@ Material 프로필을 따릅니다. 수치는 `src/app.css`의 `:root` 토큰 �
 - `src/lib/chat.svelte.ts`: REST 기록과 SSE 이벤트를 하나의 대화로 합친다
 - `src/lib/api.ts`: 타입 있는 REST 클라이언트. 이벤트 스트림과 터미널 소켓은 일회용 티켓으로 연다(`streamCredential`)
 - `src/lib/i18n.ts`, `src/lib/locales/`: UI 언어, 영어 사전, 언어 팩
+- `src/lib/ko-error.ts`: 한국어 UI에서 알려진 오류만 번역합니다. 상태 코드·경로·알 수 없는 상세 내용과 저장된 로그 원문은 유지합니다.
 - `src/components/`, 역할별 폴더:
   - `ui/`: 앱을 모르는 기본 부품(Button, Modal, Notice, Select 등. 스토어를 import하지 않는다)
   - `shell/`: 앱 틀. Header, TabBar, Pane, GroupView, Sidebar와 그 행(`shell/sidebar/`), Palette, 첫 화면

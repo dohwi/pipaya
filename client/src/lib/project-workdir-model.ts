@@ -32,38 +32,17 @@ export function buildProjectWorkdirItems(o: {
 	});
 	const pretty = (p: string) => tilde(p, wsHome);
 
-	const memberPaths: string[] = [];
-	for (const d of visibleDirs) if (!memberPaths.includes(d.path)) memberPaths.push(d.path);
-	for (const p of proj.dirs) if (!memberPaths.includes(p)) memberPaths.push(p);
-
 	const items: PaletteItem[] = [];
-	if (proj.workdir && !memberPaths.includes(proj.workdir)) {
-		items.push({
-			id: `d:${proj.workdir}`,
-			title: dirLabel(proj.workdir),
-			sub: t("현재 기본 · {path}", { path: pretty(proj.workdir) }),
-			current: true,
-		});
-	}
-	for (const p of memberPaths) {
+	const paths = new Set([...visibleDirs.map(d => d.path), ...proj.dirs]);
+	if (proj.workdir) paths.add(proj.workdir);
+	const ordered = paths.delete(home) ? [home, ...paths] : paths;
+	for (const p of ordered) {
 		const cur = p === home;
 		items.push({
 			id: `d:${p}`,
 			title: dirLabel(p),
 			sub: cur ? t("현재 기본 · {path}", { path: pretty(p) }) : pretty(p),
 			current: cur,
-		});
-	}
-	items.push({
-		id: "__browse__",
-		title: t("다른 폴더 선택"),
-		sub: t("서버의 다른 폴더를 찾아서 고릅니다"),
-	});
-	if (proj.workdir) {
-		items.push({
-			id: "__reset__",
-			title: t("자동 설정으로 되돌리기"),
-			sub: autoHome && autoHome !== "." ? pretty(autoHome) : "",
 		});
 	}
 	return { home, autoHome, items };
