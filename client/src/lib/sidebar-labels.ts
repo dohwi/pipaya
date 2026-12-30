@@ -3,6 +3,7 @@ import { leafName, parentPath, shortName } from "./sidebar-model";
 
 type Parent = { path: string; above: string };
 type Label = {
+	subsection?: { full: string; prefix: string; name: string };
 	parents: Parent[];
 	branchNames: string[];
 };
@@ -58,12 +59,43 @@ export function subsectionLabel(path: string, ancestor: string, alias?: string):
 	return parent ? `${parent}/${name}` : name;
 }
 
+type SectionRow = { path: string; full: string };
+
+/** The leaf and its nearest parent normally suffice. Only expand a shared suffix
+ * inside the same section. Exact alias collisions also get their real folder name. */
+function indexSection(rows: SectionRow[], byPath: Map<string, Label>) {
+	const shortCounts = new Map<string, number>();
+	const fullCounts = new Map<string, number>();
+	const labels = rows.map(({ path, full }) => {
+		const short = full.split("/").slice(-2).join("/");
+		shortCounts.set(short, (shortCounts.get(short) ?? 0) + 1);
+		fullCounts.set(full, (fullCounts.get(full) ?? 0) + 1);
+		return { path, full, short };
+	});
+	for (const { path, full, short } of labels) {
+		const label = shortCounts.get(short) === 1 ? short : full;
+		const split = label.endsWith("/") ? 0 : label.lastIndexOf("/") + 1;
+		const name = label.slice(split);
+		let prefix = label.slice(0, split);
+		if (fullCounts.get(full)! > 1 && leafName(path) !== name) prefix += `${leafName(path)} · `;
+		byPath.set(path, { parents: [], branchNames: [], subsection: { full, prefix, name } });
+	}
+}
+
 /** Build the collision groups once per server, not once per row. Plain names (including manual
  * projects and renamed worktrees) share a scope. Branch names only collide within one Git project. */
 export function indexFolderLabels(blocks: readonly SidebarBlock[], repos: RepoMap, home: string | undefined, rename: (path: string) => string | undefined) {
 	const byPath = new Map<string, Label>();
 	const plain = new Map<string, Parent[]>();
+	const sections = new Map<string, SectionRow[]>();
 	for (const block of blocks) {
+		if (block.kind === "dir" && block.section) {
+			const path = block.dir.path;
+			const rows = sections.get(block.section) ?? [];
+			rows.push({ path, full: subsectionLabel(path, block.section, rename(path)) });
+			sections.set(block.section, rows);
+			continue;
+		}
 		const git = block.kind === "project" && !block.manual;
 		const branches = new Map<string, Parent[]>();
 		const branchNames: string[] = [];
@@ -77,11 +109,12 @@ export function indexFolderLabels(blocks: readonly SidebarBlock[], repos: RepoMa
 				byPath.set(path, { parents: [], branchNames });
 				continue;
 			}
-			const label = block.kind === "dir" && block.section ? subsectionLabel(path, block.section, alias) : branch?.name ?? alias ?? leafName(path, home);
+			const label = branch?.name ?? alias ?? leafName(path, home);
 			const scope = branch ? branches : plain;
 			const parents = addParent(scope, path, home, label);
 			byPath.set(path, { parents, branchNames: branch ? branchNames : [] });
 		}
 	}
+	for (const rows of sections.values()) indexSection(rows, byPath);
 	return byPath;
 }

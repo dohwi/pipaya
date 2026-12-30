@@ -3377,7 +3377,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 deep.mkdir(parents=True, exist_ok=True)
                 api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA deep", "cwd": str(deep)})
                 sub = page.locator(f'[data-part="sidebar"] [data-block="dir:{deep}"]')
-                expect(sub.locator(".dname")).to_have_text("team-tools/lib/icons")
+                expect(sub.locator(".prefix")).to_have_text("lib/")
+                expect(sub.locator(".leaf")).to_have_text("icons")
+                expect(sub.locator(".dirtoggle")).to_have_accessible_name(re.compile(r"team-tools/lib/icons"))
                 sub.locator(".dirtoggle").press("ArrowRight")
                 expect(sub.locator(".item .lead").first).to_be_visible()
                 xs = [block.locator(".item .lead").first.bounding_box()["x"] for block in (parent_row, row, sub)]

@@ -224,6 +224,8 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
             if f.name in {"DirBlock.svelte", "ProjectBlock.svelte"}:
                 # One inset for the child heading and its whole list, never one per path component.
+                if f.name == "DirBlock.svelte" and not re.search(r"\.relative\s+\.leaf\s*\{[^{}]*flex-shrink:\s*0\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Shorten the parent path before the folder name"))
                 if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock\.subhead\s*\{[^{}]*margin-left:\s*20px\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Inset the entire child folder by one 20px step"))
                 if re.search(r"(?:\.dirblock|\.projdirs|\.single-tabs|\.fold)\s*\{[^{}]*(?:margin|padding)-(?:left|inline-start)\s*:\s*(?!0\s*;)[^;]+;", nc):

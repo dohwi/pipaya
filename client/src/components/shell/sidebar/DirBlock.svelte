@@ -9,7 +9,6 @@
 	import type { DirBlock as Dir } from "../../../lib/nav";
 	import { asWorkdir, branchKey, dirKey, parentPath } from "../../../lib/sidebar-model";
 	import FolderTabs from "./FolderTabs.svelte";
-	import { subsectionLabel } from "../../../lib/sidebar-labels";
 	import { branchLabel } from "../../../lib/projects";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import Icon from "../../ui/Icon.svelte";
@@ -49,14 +48,16 @@
 	const cur = $derived(!app.graphOpen && n.current && (d.path === activePath || !!(folded && descendants?.some(child => child.path === activePath))) && !(inProject && app.stripDirs.length > 1));
 	const mark = $derived(sb.marks.blockMark(`dir:${d.path}`, n.server.id));
 	const pinned = $derived(app.sidebar.isPinned(n.server.id, d.path));
-	const label = $derived(section ? subsectionLabel(d.path, section, app.sidebar.dirName(n.server.id, d.path)) : sb.shortLabel(n, d.path));
+	const siblings = $derived(n.folderLabels.get(d.path));
+	const sub = $derived(siblings?.subsection);
+	const label = $derived(sub?.full ?? sb.shortLabel(n, d.path));
 	const face = $derived(markOf(d.path, n.repos[d.path]?.root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
 	const custom = $derived(folderIcon(app.links[n.server.id]?.sidebarIcons ?? {}, d.path, n.repos[d.path]));
 	const parent = $derived(sb.pretty(n, d.path));
-	const usesBranch = $derived(Boolean(branch && !app.sidebar.dirName(n.server.id, d.path)));
+	const alias = $derived(app.sidebar.dirName(n.server.id, d.path));
+	const usesBranch = $derived(Boolean(branch && !alias));
 	/** What shows dim after the name: the path above it, without the part the name already says */
 	const above = $derived(parentPath(d.path, n.home, usesBranch ? branch!.name : label));
-	const siblings = $derived(n.folderLabels.get(d.path));
 	const peerAboves = $derived(siblings?.parents.filter(p => p.path !== d.path).map(p => p.above) ?? []);
 	const peerBranchNames = $derived(siblings?.branchNames.filter(name => name !== branch?.name) ?? []);
 	const branchNameHints = $derived(
@@ -71,6 +72,17 @@
 	/** No tabs inside: keep the chevron's column for alignment, but hide the arrow and never mount an empty fold block */
 	const empty = $derived(d.tabs.length === 0);
 </script>
+
+{#snippet folderMark()}
+	<span class="dicon">
+		{#if inProject === "git" || ((inProject || section) && !custom)}
+			<Icon name={branch ? "fork" : "folder"} />
+		{:else}
+			<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />
+		{/if}
+		{#if pinned}<PinMark />{/if}
+	</span>
+{/snippet}
 
 <!-- A drop and drag target for folders; the folder toggle inside is a real button. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -92,13 +104,13 @@
 		{#if empty && !descendants}
 			<span class="dirfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
 		{:else}
-			<button class="dirfold" onclick={toggle} aria-expanded={!folded} aria-label={descendants ? `${label} · ${foldLabel}` : foldLabel} data-tip={foldLabel}>
+			<button class="dirfold" onclick={toggle} aria-expanded={!folded} aria-label={descendants || sub ? `${label} · ${foldLabel}` : foldLabel} data-tip={foldLabel}>
 				<span class="chev" class:folded><Icon name="chevron-down" /></span>
 			</button>
 		{/if}
 		{#if sb.dirRename.is(key)}
 			<div class="dirtoggle">
-				<span class="dicon">{#if inProject === "git" || ((inProject || section) && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				{@render folderMark()}
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -114,7 +126,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle wide" onclick={() => d.tabs.length ? app.openDir(n.server.id, d.path) : descendants ? toggle() : undefined} aria-disabled={empty && !descendants ? "true" : undefined} aria-current={cur ? "true" : undefined} data-tip={parent}>
-				<span class="dicon">{#if inProject === "git" || ((inProject || section) && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				{@render folderMark()}
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->
@@ -122,8 +134,12 @@
 						{#if branch.sub}
 							<span class="dparent mono" use:tail={branch.sub}></span>
 						{/if}
-					{:else if section}
-						<span class="dname" use:tailKeepLast={label}></span>
+					{:else if sub}
+						<span class="sr-only">{alias ? `${label} · ${parent}` : parent}</span>
+						<span class="dname relative" aria-hidden="true">
+							{#if sub.prefix}<span class="prefix">{sub.prefix}</span>{/if}
+							<span class="leaf">{sub.name}</span>
+						</span>
 					{:else}
 						<span class="dname">{label}</span>
 					{/if}
@@ -374,6 +390,31 @@
 	}
 	.dirblock.subhead .dname {
 		font-size: var(--fs-xs);
+	}
+	/* Preserve the leaf and give only the remaining width to its path. */
+	.relative {
+		--context-min: min(32px, 40%);
+		display: flex;
+		align-items: baseline;
+	}
+	.relative .prefix,
+	.relative .leaf {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.relative .prefix {
+		color: var(--text-faint);
+		font-weight: 400;
+		min-width: var(--context-min);
+	}
+	.relative .leaf {
+		flex-shrink: 0;
+		max-width: 100%;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.prefix + .leaf {
+		max-width: calc(100% - var(--context-min));
 	}
 	.dirblock.subhead .dicon {
 		color: var(--text-dim);

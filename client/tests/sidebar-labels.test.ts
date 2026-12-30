@@ -89,3 +89,23 @@ test("prefixes, trailing slashes, Windows case, UNC and root never confuse the a
 	expect(subsectionLabel("/", "/")).toBe("/");
 	expect(subsectionLabel("", "/x")).toBe("");
 });
+
+const nested = (section: string, path: string): SidebarBlock => ({ kind: "dir", dir: dir(`${section}/${path}`), section });
+
+test("a section shows only the nearest parent unless the result would be ambiguous", () => {
+	const rows = [nested("/x", "draw"), nested("/x", "lab/icons/tools"), nested("/x", "web/ui/preview"), nested("/x", "app/ui/preview"), nested("/y", "lab/web/ui/preview")];
+	const labels = indexFolderLabels(rows, {}, undefined, () => undefined);
+	expect(labels.get("/x/draw")?.subsection).toEqual({ full: "draw", prefix: "", name: "draw" });
+	expect(labels.get("/x/lab/icons/tools")?.subsection).toEqual({ full: "lab/icons/tools", prefix: "icons/", name: "tools" });
+	expect(labels.get("/x/web/ui/preview")?.subsection?.prefix).toBe("web/ui/");
+	expect(labels.get("/x/app/ui/preview")?.subsection?.prefix).toBe("app/ui/");
+	expect(labels.get("/y/lab/web/ui/preview")?.subsection?.prefix).toBe("ui/");
+});
+
+test("shared aliases keep the real names without leaking into other sections or standalone labels", () => {
+	const labels = indexFolderLabels([nested("/w", "one"), nested("/w", "two"), nested("/z", "one"), { kind: "dir", dir: dir("/other/one") }], {}, undefined, () => "문서");
+	expect(labels.get("/w/one")?.subsection).toEqual({ full: "문서", prefix: "one · ", name: "문서" });
+	expect(labels.get("/w/two")?.subsection?.prefix).toBe("two · ");
+	expect(labels.get("/z/one")?.subsection?.prefix).toBe("");
+	expect(labels.get("/other/one")?.parents).toHaveLength(1);
+});
