@@ -1,5 +1,7 @@
 import { THINKING_LEVELS, type ModelInfo, type ThinkingLevel } from "./types";
 
+export { thinkingLabel } from "@shared/thinking";
+
 type ThinkingModel = Pick<ModelInfo, "reasoning" | "thinkingLevels">;
 type StartingThinkingModel = ThinkingModel & Pick<ModelInfo, "defaultThinkingLevel">;
 

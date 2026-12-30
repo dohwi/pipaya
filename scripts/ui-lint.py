@@ -323,6 +323,8 @@ def main():
                 if '.on' not in selector or ':not(:disabled)' not in selector:
                     hits.append((str(f.relative_to(ROOT)), "picker", "Colour only enabled, selected speed choices"))
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
+        if re.search(r"\blabel:\s*(\w+),\s*level:\s*\1\b", text):
+            hits.append((str(f.relative_to(ROOT)), "picker", "Use thinkingLabel for reasoning options, not the raw level ID"))
         for tag in re.finditer(r"<[a-z][\w-]*\s+(?:=>|[^>])*>", text):
             if not tag[0].startswith("<iframe ") and re.search(r"\s(?:title=|\{title\})", tag[0]):
                 line = text.count("\n", 0, tag.start()) + 1

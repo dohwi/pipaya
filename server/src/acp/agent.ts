@@ -396,7 +396,7 @@ export class AcpAgent {
 			this.state.pendingToolCalls.add(call.id);
 			this.emit({ type: "tool_execution_start", toolCallId: call.id, toolName: call.name, args: call.arguments });
 			const model = this.bridgeModel(call);
-			if (model) this.emit({ type: "tool_execution_update", toolCallId: call.id, toolName: call.name, args: call.arguments, partialResult: { content: [], details: { model } } });
+			if (model) this.emit({ type: "tool_execution_update", toolCallId: call.id, toolName: call.name, args: call.arguments, partialResult: { content: [], details: model } });
 		}
 		this.batch = [];
 	}
@@ -653,7 +653,7 @@ export class AcpAgent {
 			// The durable start already carried the arguments. Progress must not resend a multi-MiB
 			// patch on every tick. Refinements still carry the new name and complete arguments.
 			this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: revised ? call.arguments : undefined,
-				partialResult: { content, details: model ? { ...details, model } : details } });
+				partialResult: { content, details: model ? { ...details, ...model } : details } });
 			if (finalStatus(entry.wire.status)) this.finishCall(u.toolCallId, entry.wire.status === "failed");
 		}
 		if (observe && this.kind === "codex") {
@@ -1305,7 +1305,7 @@ export class AcpAgent {
 	/** How many bridge calls of this turn ran with each tool and arguments, whatever they returned. */
 	private bridgeStarts = new Map<string, number>();
 	/** Live only: never persist a provisional match before the turn's duplicate check. */
-	private bridgeModels = new Map<string, string>();
+	private bridgeModels = new Map<string, { model: string; thinking?: AgentState["thinkingLevel"] }>();
 	private bridgeModel(call: ToolCall) {
 		if (!this.bridgeModels.size || call.name !== "delegate") return;
 		const key = bridgeKey(call.name, call.arguments);
@@ -1336,9 +1336,10 @@ export class AcpAgent {
 				this.bridgeDetails.push({ key, details: details as Record<string, unknown> });
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
 		};
-		finish.progress = (model: unknown) => {
-			if (done || !this.accepting || turn !== this.turnId || typeof model !== "string" || this.bridgeModels.get(key) === model) return;
-			this.bridgeModels.set(key, model);
+		finish.progress = (model: unknown, thinking?: AgentState["thinkingLevel"]) => {
+			const previous = this.bridgeModels.get(key);
+			if (done || !this.accepting || turn !== this.turnId || typeof model !== "string" || (previous?.model === model && previous.thinking === thinking)) return;
+			this.bridgeModels.set(key, { model, thinking });
 			for (const e of this.calls.values()) {
 				if (e.turn === turn && !e.result && this.state.pendingToolCalls.has(e.call.id) && e.call.name === name && bridgeKey(name, e.call.arguments) === key)
 					this.toolUpdate({ toolCallId: e.call.id }, false);

@@ -1,3 +1,4 @@
+import { thinkingLabel } from "../../lib/thinking";
 import { isAcpProvider } from "../../lib/agent-family";
 import { isAutoModelId } from "../../lib/acp-auto";
 import { t } from "../../lib/i18n";
@@ -16,7 +17,7 @@ export function launchPreview(result: DefaultModelSelection, models: readonly Mo
 	return [
 		choice ? (choice.cli ? `${choice.group.label} · ${choice.label}` : choice.label) : !ref && isAutoModelId(result.model) ? t("계정 자동 선택") : undefined,
 		model,
-		result.thinkingLevel ? t("추론 {level}", { level: result.thinkingLevel }) : undefined,
+		result.thinkingLevel ? t("추론 {level}", { level: thinkingLabel(result.thinkingLevel) }) : undefined,
 		result.serviceTier ? tierLabel(result.serviceTier) : undefined,
 	].filter(Boolean).join(" · ");
 }

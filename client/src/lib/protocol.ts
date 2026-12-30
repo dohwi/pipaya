@@ -6,11 +6,12 @@ import { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER, MIN_CLIENT_PROTOCOL, PRO
  */
 export { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER, MIN_CLIENT_PROTOCOL, PROTOCOL_HEADER, PROTOCOL_QUERY, PROTOCOL_VERSION };
 
-/** What `GET /health` says about the server. A server from before the handshake leaves all three out. */
+/** What `GET /health` says about the server. A server from before the handshake leaves these out. */
 export interface ServerVersions {
 	version?: string;
 	protocol?: number;
 	minClientProtocol?: number;
+	canary?: boolean;
 }
 
 /**

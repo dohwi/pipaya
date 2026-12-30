@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thinkingLabel } from "../../lib/thinking";
 	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import type { AcpModelCaps, AcpModelOptions, ThinkingLevel } from "../../lib/types";
@@ -64,7 +65,7 @@
 			<div class="section-label">{t("새 대화 기본 강도")}</div>
 			{#if caps.levels.length}
 				<Segmented scale size="sm" label={t("새 대화 기본 강도")} disabled={busy}
-					options={[{ id: "auto" as const, label: t("자동") }, ...caps.levels.map((l) => ({ id: l, label: l, level: l }))]}
+					options={[{ id: "auto" as const, label: t("자동") }, ...caps.levels.map((l) => ({ id: l, label: thinkingLabel(l), level: l }))]}
 					value={level} onchange={(l) => (level = l)} />
 				{#if !caps.known}<small class="hint">{t("이 모델을 아직 읽지 않아 계정 전체 목록을 보여 줍니다. 새로고침하면 정확해집니다.")}</small>{/if}
 			{:else}

@@ -359,7 +359,7 @@ describe("delegate tool", () => {
 		expect((await api("GET", "/sessions")).json.length).toBe(before.length);
 	});
 
-	test("progress carries the resolved model before completion, even without a model argument", async () => {
+	test("progress carries the resolved model and effort before completion, even without a model argument", async () => {
 		const id = (await api("POST", "/sessions", { cwd: join(dir, "ws") })).json.id as string;
 		const seen: unknown[] = [];
 		const off = app.bus.subscribe(e => { if (e.type === "tool_execution_update") seen.push(e.data); }, id);
@@ -367,7 +367,7 @@ describe("delegate tool", () => {
 			for (const role of ["explore", "two"]) {
 				seen.length = 0;
 				await call(id, { role, task: "hello" });
-				expect(seen[0]).toMatchObject({ toolName: "delegate", partialResult: { details: { running: true, model: `echo/${ECHO_MODEL.id}` } } });
+				expect(seen[0]).toMatchObject({ toolName: "delegate", partialResult: { details: { running: true, model: `echo/${ECHO_MODEL.id}`, thinking: "medium" } } });
 			}
 		} finally { off(); }
 	});

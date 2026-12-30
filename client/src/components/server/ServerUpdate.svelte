@@ -1,4 +1,5 @@
 <script lang="ts">
+	import VersionSummary from "../ui/VersionSummary.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
@@ -21,6 +22,10 @@
 	const release = $derived(serverReleaseState(version, updater.current));
 	const isNew = $derived(Boolean(status?.available));
 	const shown = $derived(serverVersionLabel(serverUpdater.status, version));
+	const canary = $derived(app.serverVersions?.canary || shown.from.includes("-canary."));
+	// A matching base version alone cannot confirm a Canary build is current.
+	const upToDate = $derived(!isNew && !busy && !serverUpdater.error && release !== "older"
+		&& (canary ? status?.current && status.current === status.latest : status || release === "current"));
 	const multi = $derived(isNew && (pending || (serverUpdater.blockedByRuns && !busy)));
 
 	async function check() {
@@ -39,13 +44,16 @@
 	<div class="item" class:multi>
 		<div class="meta" role="status">
 			{#if shown.from}
-				<span class="ver"><span>{shown.from}</span>{#if isNew && shown.to}<span>→ {shown.to}</span>{/if}</span>
+				<VersionSummary current={shown.from} target={shown.to} {canary}
+					status={shown.to ? t("새 버전") : upToDate ? t("최신 버전") : t("현재 버전")} />
 			{/if}
 			{#if serverUpdater.progressLabel}
 				<Badge tone="warn">{serverUpdater.progressLabel}</Badge>
+			{:else if isNew && !shown.to}
+				<Badge>{t("새 버전")}</Badge>
 			{:else if !isNew && release === "older"}
 				<Badge tone="warn">{t("앱보다 오래된 버전입니다")}</Badge>
-			{:else if !isNew && !busy && !serverUpdater.error && (status || release === "current")}
+			{:else if upToDate && !shown.from}
 				<Badge>{t("최신 버전입니다")}</Badge>
 			{/if}
 		</div>
@@ -61,8 +69,7 @@
 					<Button size="sm" variant="update" busy={updating} disabled={busy} onclick={update}>{t("서버 업데이트")}</Button>
 				{/if}
 			{:else}
-				<Button size="sm" disabled={busy} onclick={check}>
-					<svg class:spin={checking} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 3v6h-6" /></svg>
+				<Button size="sm" busy={checking} disabled={busy} onclick={check}>
 					{checking ? t("확인하는 중…") : t("업데이트 확인")}
 				</Button>
 			{/if}
@@ -77,40 +84,25 @@
 {/if}
 
 <style>
-	.head { margin-bottom: 12px; }
-	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
+	.head { display: flex; align-items: center; min-height: var(--control-h-sm); margin-bottom: 12px; }
 	.item {
 		display: flex;
 		container-type: inline-size;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px 12px;
-		padding: 12px;
-		background: var(--item-bg, var(--bg));
-		border-radius: var(--radius-sm);
 	}
-	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: 1 1 auto; min-width: 0; }
-	.ver {
-		display: flex;
-		flex-wrap: wrap;
-		column-gap: 4px;
-		max-width: 100%;
-		font-size: var(--fs-sm);
-		line-height: 20px;
-		color: var(--text);
-		font-variant-numeric: tabular-nums;
-		overflow-wrap: anywhere;
-	}
+	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
 	.meta :global(.badge) { height: auto; min-height: 22px; white-space: normal; overflow-wrap: anywhere; }
 	.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
 	.actions :global(.btn) {
 		height: auto;
+		border-radius: var(--radius-pill);
 		min-height: var(--control-h-sm);
 		max-width: 100%;
 		white-space: normal;
 		overflow-wrap: anywhere;
 	}
-	.actions :global(.btn svg) { width: 14px; height: 14px; }
 	/* Fit the pair to the form width, including split panes and longer translated labels. */
 	.multi .actions {
 		display: grid;

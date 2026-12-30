@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thinkingLabel } from "../../lib/thinking";
 	import { tick, untrack } from "svelte";
 	import { accountUsage, usageFeedOf } from "../../lib/account-limit-view.svelte";
 	import AcpCliSettingsSheet from "../models/AcpCliSettingsSheet.svelte";
@@ -392,9 +393,9 @@
 		if (await edit(p, { modelOptions: withModelOptions(p.modelOptions, sheet.value, next, sheet.caps) }, true)) closeModelSheet();
 	}
 	/** What a model row says it takes: its strengths and fast mode, or that it has neither. */
-	const offerLine = (c: AcpModelCaps) => [c.levels.length ? c.levels.join(" · ") : t("강도 없음"), ...(c.fast ? ["fast"] : [])].join(" · ");
+	const offerLine = (c: AcpModelCaps) => [c.levels.length ? c.levels.map(thinkingLabel).join(" · ") : t("강도 없음"), ...(c.fast ? ["fast"] : [])].join(" · ");
 	/** The chosen starting strength and speed, when there are any. */
-	const choiceLine = (o: AcpModelOptions | undefined) => [o?.defaultThinkingLevel ? t("기본 {level}", { level: o.defaultThinkingLevel }) : "", o?.defaultServiceTier ? tierLabel(o.defaultServiceTier) : ""].filter(Boolean).join(" · ");
+	const choiceLine = (o: AcpModelOptions | undefined) => [o?.defaultThinkingLevel ? t("기본 {level}", { level: thinkingLabel(o.defaultThinkingLevel) }) : "", o?.defaultServiceTier ? tierLabel(o.defaultServiceTier) : ""].filter(Boolean).join(" · ");
 
 	/** Moves an account one place up or down among accounts of the same CLI. */
 	function move(p: AcpProfile, by: -1 | 1) {

@@ -128,6 +128,18 @@ export const defaultRun: Run = async (cmd, cwd, timeoutMs) => {
 const defaultInstall = (run: Run) => async (serverDir: string) =>
 	(await run([process.execPath, "install", "--frozen-lockfile", "--production", "--silent"], serverDir, 5 * 60_000)).code === 0;
 
+// Build refs are display metadata only. A tag on a different commit or base is irrelevant.
+function buildVersion(refs: string, sha: string, base: string): string {
+	let best = base;
+	for (const line of refs.split("\n")) {
+		const [commit, ref] = line.split("\t");
+		if (commit !== sha) continue;
+		const version = ref?.match(/^refs\/tags\/server-build\/(\d+\.\d+\.\d+-canary\.[1-9]\d*)$/)?.[1];
+		if (version?.startsWith(`${base}-canary.`) && (best === base || compareVersions(version, best) === 1)) best = version;
+	}
+	return best;
+}
+
 export class SelfUpdater {
 	private readonly env: Record<string, string | undefined>;
 	private readonly run: Run;
@@ -179,6 +191,10 @@ export class SelfUpdater {
 			this.versionAt.delete(oldest);
 		}
 		return { ok: true, version: found };
+	}
+
+	get isCanary(): boolean {
+		return this.releaseTag === "canary" || this.runningVersion.includes("-canary.");
 	}
 
 	private get releaseTag(): string {
@@ -322,18 +338,20 @@ export class SelfUpdater {
 
 		// Only asks the remote where the release tag points: nothing is downloaded until the update is applied.
 		const tag = this.releaseTag;
-		const remote = await this.git(["ls-remote", "--tags", "origin", `refs/tags/${tag}`], 30_000);
+		const builds = tag === "canary" ? ["refs/tags/server-build/*"] : [];
+		const remote = await this.git(["ls-remote", "--tags", "origin", ...builds, `refs/tags/${tag}`], 30_000);
 		const tip = remote.code === 0 ? remote.out.split("\n").find((l) => l.endsWith(`\trefs/tags/${tag}`))?.split("\t")[0] : undefined;
 		const latest = tip && SHA_PATTERN.test(tip) ? tip : null;
 		if (!latest) return none("fetch_failed", { ref, current });
+		const currentVersion = builds.length ? buildVersion(remote.out, current, this.runningVersion) : this.runningVersion;
 		if (latest === current) {
 			this.cached = {
 				managed: true,
 				ref,
 				current,
 				latest,
-				currentVersion: this.runningVersion,
-				latestVersion: this.runningVersion,
+				currentVersion,
+				latestVersion: currentVersion,
 				available: false,
 				checkedAt,
 			};
@@ -341,12 +359,12 @@ export class SelfUpdater {
 		}
 		// Only offer an update when the release tag actually carries a newer version, matching the client updater.
 		const read = await this.readVersionAt(latest);
-		if (!read.ok) return none("fetch_failed", { ref, current, latest });
-		const latestVersion = read.version;
-		const cmp = compareVersions(latestVersion, this.runningVersion);
+		if (!read.ok) return none("fetch_failed", { ref, current, latest, currentVersion });
+		const latestVersion = read.version && builds.length ? buildVersion(remote.out, latest, read.version) : read.version;
+		const cmp = compareVersions(read.version, this.runningVersion);
 		// CI stamps canary versions only in build artifacts; two tagged source commits may have the same version.
 		const available = cmp !== null && (cmp > 0 || (cmp === 0 && tag === "canary"));
-		this.cached = { managed: true, ref, current, latest, currentVersion: this.runningVersion, latestVersion, available, checkedAt };
+		this.cached = { managed: true, ref, current, latest, currentVersion, latestVersion, available, checkedAt };
 		return this.withLive(this.cached);
 	}
 

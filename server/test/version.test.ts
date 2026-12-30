@@ -113,6 +113,7 @@ describe("version handshake", () => {
 		for (const headers of [{}, auth]) {
 			const { json } = await call("GET", "/health", headers);
 			expect(json.version).toBe(SERVER_VERSION);
+			expect(json.canary).toBe(SERVER_VERSION.includes("-canary."));
 			expect(json.protocol).toBe(PROTOCOL_VERSION);
 			expect(json.minClientProtocol).toBe(MIN_CLIENT_PROTOCOL);
 		}
@@ -379,8 +380,26 @@ describe("SelfUpdater", () => {
 			return fine(cmd, cwd, timeout);
 		};
 		const { dir, u } = make({ env: { PIPAYA_SELF_UPDATE: "1", PIPAYA_RELEASE_TAG: "canary" }, run, version: "1.2.3" });
-		try { expect(await u.status()).toMatchObject({ available: true, current: OLD, latest: NEW }); }
-		finally { rmSync(dir, { recursive: true, force: true }); }
+		try {
+			expect(u.isCanary).toBe(true);
+			expect(await u.status()).toMatchObject({ available: true, current: OLD, latest: NEW });
+		} finally { rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	test("canary display versions follow the two commit IDs without affecting the update decision", async () => {
+		const run: Run = async (cmd, cwd, timeout) => {
+			if (cmd.includes("refs/tags/server-build/*")) return { code: 0, out: [
+				`${NEW}\trefs/tags/canary`, `${OLD}\trefs/tags/server-build/1.2.3-canary.5`,
+				`${NEW}\trefs/tags/server-build/1.2.3-canary.7`, `${OLD}\trefs/tags/server-build/1.2.3-canary.4`,
+				`${OLD}\trefs/tags/server-build/9.9.9-canary.9`, `${TIP}\trefs/tags/server-build/1.2.3-canary.8`,
+			].join("\n") };
+			if (cmd[1] === "show") return { code: 0, out: JSON.stringify({ version: "1.2.3" }) };
+			return fine(cmd, cwd, timeout);
+		};
+		const { dir, u } = make({ env: { PIPAYA_SELF_UPDATE: "1", PIPAYA_RELEASE_TAG: "canary" }, run, version: "1.2.3" });
+		try {
+			expect(await u.status()).toMatchObject({ available: true, currentVersion: "1.2.3-canary.5", latestVersion: "1.2.3-canary.7" });
+		} finally { rmSync(dir, { recursive: true, force: true }); }
 	});
 
 	test("a fork can follow its own release tag and launchd label", async () => {
@@ -555,7 +574,7 @@ describe("SelfUpdater", () => {
 
 		test("Canary verifies dev on existing installations, never falling back to main", async () => {
 			const tag = { PIPAYA_RELEASE_TAG: "canary" };
-			const answer = (k: string) => k === "ls-remote --tags origin refs/tags/canary" ? { code: 0, out: `${NEW}\trefs/tags/canary` } : undefined;
+			const answer = (k: string) => k === "ls-remote --tags origin refs/tags/server-build/* refs/tags/canary" ? { code: 0, out: `${NEW}\trefs/tags/canary` } : undefined;
 			const missing = await attempt(answer, tag);
 			expect(missing.result).toMatchObject({ error: { code: "update_unverified" } });
 			expect(missing.moved).toEqual([]);

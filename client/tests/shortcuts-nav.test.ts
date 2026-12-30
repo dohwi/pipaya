@@ -241,6 +241,7 @@ describe("shortcut catalogue", () => {
 
 	test("effort and speed shortcuts have distinct default keys", () => {
 		expect(actionFor("Shift+Tab", DEFAULT_BINDINGS)).toBe("cycleThinking");
+		expect(ACTIONS.find((a) => a.id === "cycleThinking")!.hint).toContain("Minimal → … → Max");
 		expect(actionFor("Mod+Shift+Slash", DEFAULT_BINDINGS)).toBe("cycleSpeed");
 		for (const id of ["cycleThinking", "cycleSpeed"] as const) {
 			expect(ACTIONS.filter((a) => a.default === DEFAULT_BINDINGS[id])).toHaveLength(1);

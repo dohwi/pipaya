@@ -9,6 +9,8 @@
  */
 import { isAcpProvider } from "./agent-family";
 import { t } from "./i18n";
+import { thinkingLabel } from "./thinking";
+import { THINKING_LEVELS } from "./types";
 
 type Named = { provider: string; id: string; name?: string; cliDefaultModel?: { name: string } };
 
@@ -67,6 +69,13 @@ export function modelRefHintOf(ref: string | undefined | null): string {
 export function delegateModelRef(details: Record<string, unknown> | undefined, requested: unknown): string {
 	const first = Array.isArray(details?.batch) ? details.batch[0] : details;
 	return typeof first?.model === "string" && first.model ? first.model : typeof requested === "string" ? requested : "";
+}
+
+/** Only show resolved effort, never a request that the model may have clamped. */
+export function delegateThinking(details: Record<string, unknown> | undefined): string {
+	const first = Array.isArray(details?.batch) ? details.batch[0] : details;
+	const level = THINKING_LEVELS.find(value => value === first?.thinking);
+	return thinkingLabel(level);
 }
 
 /** A failed delegate needs the exact API ref in both the folded summary and the open card. */

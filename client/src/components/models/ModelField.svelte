@@ -10,7 +10,7 @@
 	import ModelPickerModal from "./ModelPickerModal.svelte";
 	import Select from "../ui/Select.svelte";
 	import TierOptions from "./TierOptions.svelte";
-	import { availableThinkingLevels, clampThinkingLevel } from "../../lib/thinking";
+	import { availableThinkingLevels, clampThinkingLevel, thinkingLabel } from "../../lib/thinking";
 	import { type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
 	/**
@@ -126,7 +126,7 @@
 >
 	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline"} /></span>{/if}
 	<span class="mname">{shownName ?? shown}</span>
-	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} data-tip={quick?.kind === "level" ? undefined : t("추론 강도")}>{shownLevel}</span>{/if}
+	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} data-tip={quick?.kind === "level" ? undefined : t("추론 강도")}>{thinkingLabel(shownLevel)}</span>{/if}
 	{#if tierApi && takesTier(current) && !current?.imageGeneration}<span class="tag speed opt" data-opt="tier" data-tier={shownTier ?? "auto"} data-tip={quick?.kind === "tier" ? undefined : t("응답 속도")}>{shownTier ? tierLabel(shownTier) : t("자동")}</span>{/if}
 	{#if account}<span class="tag acct opt" data-opt="account" data-tip={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<PinMark inline />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
@@ -135,7 +135,7 @@
 
 {#if quick?.kind === "level" && current?.reasoning && shownLevel && onoption}
 	<Select size="sm" label={t("추론 강도")} anchor={quick?.el ?? null} onclose={() => (quick = null)} value={shownLevel}
-		options={levels.map((l) => ({ value: l, label: l, level: l }))} onchange={(l) => onoption({ thinkingLevel: l })} />
+		options={levels.map((l) => ({ value: l, label: thinkingLabel(l), level: l }))} onchange={(l) => onoption({ thinkingLevel: l })} />
 {:else if quick?.kind === "tier" && current && takesTier(current) && onoption}
 	<TierOptions cell anchor={quick?.el ?? null} onclose={() => (quick = null)} api={tierApi} model={current.tierCatalogId ?? current.id} lookup={!!current.openRouterTiers || !!current.tierCatalogId}
 		offered={current.serviceTiers} proxy={!current.openRouterTiers} cli={current.api === "acp"} value={shownTier} onchange={(s) => onoption({ serviceTier: s })} />

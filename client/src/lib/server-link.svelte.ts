@@ -903,7 +903,7 @@ export class ServerLink {
 			const listed = gateOnHealth ? null : startListed();
 			const health = await healthReq;
 			if (token !== this.token) return;
-			this.versions = { version: health.version, protocol: health.protocol, minClientProtocol: health.minClientProtocol };
+			this.versions = { version: health.version, canary: health.canary, protocol: health.protocol, minClientProtocol: health.minClientProtocol };
 			if (compat(this.versions) === "update-app") {
 				// Every other call would be refused (426) or answered in a shape this app cannot read: say why instead.
 				attempt.abort();

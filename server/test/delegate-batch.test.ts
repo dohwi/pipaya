@@ -55,27 +55,27 @@ test("a failed first task keeps the other task's usage but never takes its role 
 	expect(out.details).toMatchObject({ turns: 2, usage: { totalTokens: 11 }, batch: [{ error: true }, other] });
 });
 
-test("out-of-order batch progress only advertises the first task's model", async () => {
-	const updates: (string | undefined)[] = [];
+test("out-of-order batch progress only advertises the first task's model and effort", async () => {
+	const updates: unknown[] = [];
 	const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
 	const tool = buildTools(["delegate"], tmpdir(), [], {
 		delegateWidth: () => 2,
 		delegate: async (_id, { role }, _signal, progress) => {
 			if (role === "a") {
 				await second.promise;
-				progress("read", "p/a");
+				progress("read", "p/a", "high");
 				first.resolve();
 			} else {
-				progress("search", "p/b");
+				progress("search", "p/b", "low");
 				second.resolve();
 				await first.promise;
-				progress("check", "p/b");
+				progress("check", "p/b", "low");
 			}
 			return { content: [{ type: "text", text: "done" }], details: { role, model: `p/${role}` } };
 		},
 	})[0]!;
-	const out = await tool.execute("c", { role: "a", task: "one", more: [{ role: "b", task: "two" }] }, undefined, r => { updates.push(r.details?.model); });
-	expect(updates).toEqual([undefined, "p/a", "p/a"]);
+	const out = await tool.execute("c", { role: "a", task: "one", more: [{ role: "b", task: "two" }] }, undefined, r => { updates.push([r.details?.model, r.details?.thinking]); });
+	expect(updates).toEqual([[undefined, undefined], ["p/a", "high"], ["p/a", "high"]]);
 	expect(out.details).toMatchObject({ role: "a", model: "p/a" });
 });
 

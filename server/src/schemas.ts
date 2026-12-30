@@ -551,6 +551,7 @@ export const Health = Type.Object({
 	version: Type.Optional(Type.String()),
 	protocol: Type.Optional(Type.Integer()),
 	minClientProtocol: Type.Optional(Type.Integer()),
+	canary: Type.Optional(Type.Boolean()),
 	uptimeMs: Type.Optional(Type.Integer()),
 	runningSessions: Type.Optional(Type.Integer()),
 	subscribers: Type.Optional(Type.Integer()),

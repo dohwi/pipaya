@@ -1,4 +1,6 @@
 <script lang="ts">
+	import VersionSummary from "../ui/VersionSummary.svelte";
+	import { IS_CANARY } from "../../lib/release-channel";
 	import Notice from "../ui/Notice.svelte";
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
@@ -18,7 +20,7 @@
 		: updater.phase === "ready" ? t("재시작하는 중…")
 		: downloading ? t("업데이트를 내려받는 중…")
 		: available ? t("새 버전")
-		: updater.upToDate ? t("최신 버전입니다")
+		: updater.upToDate ? t("최신 버전")
 		: t("현재 버전"),
 	);
 </script>
@@ -26,14 +28,8 @@
 {#if updater.supported}
 	<div class="section-label head">{t("앱 업데이트")}</div>
 	<div class="summary">
-		<div class="versions" role="status">
-			{#if (available || downloading || permission) && updater.version}
-				<div class="target">{status} <strong class="mono">v{updater.version}</strong></div>
-				{#if updater.current}<div>{t("현재 버전")} <span class="mono">v{updater.current}</span></div>{/if}
-			{:else}
-				<span>{status}</span>
-				{#if updater.current}<strong class="mono">v{updater.current}</strong>{/if}
-			{/if}
+		<div role="status">
+			<VersionSummary {status} current={updater.current} target={available || downloading || permission ? updater.version : ""} canary={IS_CANARY} />
 		</div>
 		{#if available || permission}
 			<Button size="sm" variant="update" onclick={() => updater.showOffer()}>{permission ? t("설치 안내") : t("업데이트")}</Button>
@@ -54,15 +50,14 @@
 
 <style>
 	.summary {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
 		align-items: center;
 		gap: 8px 12px;
 		padding-bottom: 16px;
 		border-bottom: 1px solid var(--border);
 	}
-	.versions { display: grid; gap: 4px; font-size: var(--fs-sm); line-height: 20px; color: var(--text-dim); word-break: keep-all; overflow-wrap: anywhere; }
-	.versions .mono { display: inline-block; max-width: 100%; }
-	.target, strong { color: var(--text); }
-	.summary :global(.btn) { border-radius: var(--radius-pill); }
+	.summary > div { min-width: 0; }
+	.summary :global(.btn) { margin-left: auto; border-radius: var(--radius-pill); }
 </style>

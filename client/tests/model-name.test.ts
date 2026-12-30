@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { delegateModelName, delegateModelRef, modelDisplayName, modelRefName, providerDisplayName, splitModelRef } from "../src/lib/model-name";
+import { delegateModelName, delegateModelRef, delegateThinking, modelDisplayName, modelRefName, providerDisplayName, splitModelRef } from "../src/lib/model-name";
 
 const models = [
 	{ provider: "echo", id: "echo-model", name: "내 에코 모델" },
@@ -62,4 +62,12 @@ test("a failed delegate shows the exact API connection, never a CLI account id",
 	expect(delegateModelName(models, "gone/echo-model", true)).toBe("gone/echo-model");
 	expect(delegateModelName(models, "other/echo-model", true)).toBe("other/echo-model");
 	expect(delegateModelName(models, "acp-agy/private-profile/vendor/flash", true)).toBe("vendor/flash");
+});
+
+test("delegate effort follows the resolved first task and leaves unknown levels blank", () => {
+	expect(delegateThinking({ running: true, thinking: "off" })).toBe("Off");
+	expect(delegateThinking({ batch: [{ thinking: "high" }, { thinking: "low" }] })).toBe("High");
+	expect(delegateThinking({ batch: [{ error: true }, { thinking: "high" }], thinking: "high" })).toBe("");
+	expect(delegateThinking({ thinking: "unknown" })).toBe("");
+	expect(delegateThinking(undefined)).toBe("");
 });

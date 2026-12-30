@@ -11,7 +11,7 @@ import { badRequest } from "../errors.ts";
 import { ALL_PROXY_SCHEMES, maskProxyUrl, normalizeProxyUrl, PROXY_URL_MAX, proxyEnv, restoreProxyPassword } from "../proxy-url.ts";
 import { Nullable } from "../schemas.ts";
 import { modelMakerOf } from "../shared/model-maker.ts";
-import type { ThinkingLevel } from "../shared/thinking.ts";
+import { thinkingLabel, type ThinkingLevel } from "../shared/thinking.ts";
 import { accountDisplayAlias, AGY_TOKEN_FILE, readAccount, sameAccount, type AcpAccount } from "./account.ts";
 import { AcpCatalogs, capsOf, levelsOf, type AcpCatalog } from "./catalog.ts";
 import { LOGIN_MARK, type AcpLoginCommand } from "./login.ts";
@@ -683,7 +683,7 @@ export class AcpProfiles {
 			const levels = levelsOf(caps.efforts);
 			const label = name ?? key;
 			if (o.defaultThinkingLevel && caps.known && !levels.includes(o.defaultThinkingLevel)) {
-				throw badRequest(levels.length ? `${label}: the default strength must be one of ${levels.join(", ")}` : `${label} has no reasoning strength to choose`);
+				throw badRequest(levels.length ? `${label}: the default strength must be one of ${levels.map(thinkingLabel).join(", ")}` : `${label} has no reasoning strength to choose`);
 			}
 			if (o.defaultServiceTier && caps.known && !caps.fast) throw badRequest(`${label} has no fast mode`);
 			const entry = { ...(name ? { name } : {}), ...(o.defaultThinkingLevel ? { defaultThinkingLevel: o.defaultThinkingLevel } : {}), ...(o.defaultServiceTier ? { defaultServiceTier: o.defaultServiceTier } : {}) };
