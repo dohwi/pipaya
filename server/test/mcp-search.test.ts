@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { MCP_DEFERRED_THRESHOLD, MCP_SEARCH_TOOL, McpManager } from "../src/mcp.ts";
+import { MAX_SESSION_MCP_TOOLS, MCP_DEFERRED_THRESHOLD, MCP_SEARCH_TOOL, McpManager } from "../src/mcp.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 /** Writes a fast stdio MCP server script that registers `count` tools named `tool_01..tool_NN` (plus optional custom suffix). */
@@ -285,12 +285,73 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 		}
 	}, 30_000);
 
+	test("the session budget includes chosen tools, rejects oversized batches atomically and never limits discovery", async () => {
+		const { root, cfg } = makeApp("pipaya-mcp-budget-");
+		const script = writeMultiToolServer(root);
+		const upstream = startEchoUpstream();
+		const app = await buildApp(cfg, { strictResponses: true, home: root, builtinSkills: false, extensionDirs: [] });
+		const api = (method: "GET" | "PUT" | "POST", url: string, payload?: object) =>
+			app.server.inject({ method, url, payload, headers: { authorization: `Bearer ${cfg.token}` } });
+		try {
+			await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl));
+			await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id });
+			await api("PUT", "/mcp", { servers: [
+				{ name: "big", enabled: true, transport: "stdio", command: process.execPath, args: [script], env: { TOOL_COUNT: "130" } },
+			] });
+			const sessions = app.sessions as any;
+			await sessions.toolContext("preview", undefined, root).mcp.waitFor("big", 15_000);
+			const info = (await api("GET", "/mcp")).json();
+			expect(info.tools).toBe(130);
+			expect(info).not.toHaveProperty("truncatedTools");
+			const all = info.servers[0].tools.map((t: { name: string }) => t.name) as string[];
+			expect((await api("POST", "/sessions", { cwd: root, tools: all })).statusCode).toBe(400);
+			const chosen = all.slice(0, MAX_SESSION_MCP_TOOLS - 1);
+			const id = (await api("POST", "/sessions", { cwd: root, tools: chosen })).json().id;
+			const live = sessions.ensureLive(sessions.store.get(id));
+			const search = live.agent.state.tools.find((t: any) => t.name === MCP_SEARCH_TOOL);
+			const oversized = await search.execute("batch", { loadServer: "big", server: "big", offset: 128 });
+			expect(oversized.details).toMatchObject({ loaded: [], alreadyLoaded: chosen, remaining: 1, totalTools: 130 });
+			expect(textOf(oversized)).toContain("mcp_big_tool_130");
+			expect(textOf(oversized)).toContain("Retry with fewer");
+			expect(sessions.getLoadedMcpTools(id).size).toBe(0);
+
+			// Two calls racing for the last slot cannot each reserve it. Duplicates consume no slots.
+			const [first, second] = await Promise.all([
+				search.execute("one", { load: [all[129], all[129]] }),
+				search.execute("two", { load: [all[128]], query: all[128] }),
+			]);
+			expect(first.details.loaded).toEqual([all[129]]);
+			expect(second.details).toMatchObject({ loaded: [], remaining: 0, matched: 1 });
+			expect(textOf(second)).toContain("new session");
+			const names = sessions.retargetTools(id).map((t: any) => t.name).filter((n: string) => n.startsWith("mcp_big_"));
+			expect(names).toEqual([...chosen, all[129]]);
+			expect((await search.execute("repeat", { load: [all[129]] })).details).toMatchObject({ loaded: [], alreadyLoaded: [all[129]] });
+			expect(sessions.retargetTools(id)).toBeUndefined();
+			const nextId = (await api("POST", "/sessions", { cwd: root })).json().id;
+			expect(sessions.loadSessionMcpTools(nextId, [all[128]]).loaded).toEqual([all[128]]);
+
+			// A historical catalog can have more tools than fit next to the explicit selection now.
+			const restored = (await api("POST", "/sessions", { cwd: root, tools: chosen })).json().id;
+			sessions.store.appendMessage(restored, 0, {
+				role: "toolResult", toolName: MCP_SEARCH_TOOL, toolCallId: "old", isError: false, timestamp: 1,
+				content: [], details: { loaded: all.slice(-3) },
+			});
+			const context = (await api("GET", `/sessions/${restored}/context`)).json();
+			expect(context.toolSpecs.map((t: any) => t.name).filter((n: string) => n.startsWith("mcp_big_"))).toEqual([...chosen, all[129]]);
+		} finally {
+			await app.close();
+			upstream.stop();
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 30_000);
+
 	test("same-run load makes MCP tool callable on the very next step while preserving lazy stdio startup", async () => {
 		const { root, cfg } = makeApp("pipaya-mcp-deferred-e2e-");
 		const serverScript = writeMultiToolServer(root);
 		const startLog = join(root, "starts.log");
 
-		// Step 1: Prime SQLite mcp_tool_cache with a 20-tool stdio server, then close so the next app starts lazily.
+		// Step 1: Prime SQLite mcp_tool_cache with a 129-tool stdio server, then close so the next app starts lazily.
+		// 129 > the former 128-tool global cap, so this also proves the last tool is really reachable.
 		{
 			const primeApp = await buildApp(cfg, { strictResponses: true, home: root, builtinSkills: false, extensionDirs: [] });
 			try {
@@ -305,7 +366,7 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 							transport: "stdio",
 							command: process.execPath,
 							args: [serverScript],
-							env: { TOOL_COUNT: "20", SERVER_LABEL: "big", MCP_START_LOG: startLog },
+							env: { TOOL_COUNT: "129", SERVER_LABEL: "big", MCP_START_LOG: startLog },
 						}],
 					},
 				});
@@ -318,12 +379,12 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 		rmSync(startLog, { force: true });
 
 		// Scripted 3-step single run:
-		//   Step 1: call mcp_search to search & load mcp_big_tool_03
-		//   Step 2 (SAME RUN): call mcp_big_tool_03 directly
+		//   Step 1: call mcp_search to search & load mcp_big_tool_129 (the 129th tool)
+		//   Step 2 (SAME RUN): call mcp_big_tool_129 directly
 		//   Step 3: wrap up
 		const upstream = startScriptedUpstream([
-			{ text: "Searching and loading tool_03…", tool: { name: MCP_SEARCH_TOOL, args: { query: "tool_03", load: ["mcp_big_tool_03"] } } },
-			{ text: "Calling mcp_big_tool_03…", tool: { name: "mcp_big_tool_03", args: { text: "deferred-ok" } } },
+			{ text: "Searching and loading tool_129…", tool: { name: MCP_SEARCH_TOOL, args: { query: "tool_129", load: ["mcp_big_tool_129"] } } },
+			{ text: "Calling mcp_big_tool_129…", tool: { name: "mcp_big_tool_129", args: { text: "deferred-ok" } } },
 			{ text: "All done!" },
 		]);
 
@@ -348,28 +409,28 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			expect((await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id })).status).toBe(200);
 
 			const id = (await api("POST", "/sessions", { cwd: root })).json.id as string;
-			await api("POST", `/sessions/${id}/messages`, { text: "Please run tool 03" });
+			await api("POST", `/sessions/${id}/messages`, { text: "Please run tool 129" });
 			await idle(id);
 
 			expect(upstream.requests).toHaveLength(3);
 
-			// Request 1: only mcp_search exposed, none of the 20 raw MCP tools
+			// Request 1: only mcp_search exposed, none of the 129 raw MCP tools (no schema flood)
 			const req1Tools = upstream.requests[0]!.tools.map((t) => t.name);
 			expect(req1Tools).toContain(MCP_SEARCH_TOOL);
 			expect(req1Tools.filter((n) => n.startsWith("mcp_big_"))).toEqual([]);
 
-			// Request 2 (same run, immediately after mcp_search): mcp_big_tool_03 is now exposed with full schema!
+			// Request 2 (same run, immediately after mcp_search): only the searched 129th tool is now exposed with full schema!
 			const req2Tools = upstream.requests[1]!.tools;
 			const req2Names = req2Tools.map((t) => t.name);
 			expect(req2Names).toContain(MCP_SEARCH_TOOL);
-			expect(req2Names).toContain("mcp_big_tool_03");
-			expect(req2Names.filter((n) => n.startsWith("mcp_big_"))).toEqual(["mcp_big_tool_03"]);
-			const loadedSchema = req2Tools.find((t) => t.name === "mcp_big_tool_03")?.parameters as any;
+			expect(req2Names).toContain("mcp_big_tool_129");
+			expect(req2Names.filter((n) => n.startsWith("mcp_big_"))).toEqual(["mcp_big_tool_129"]);
+			const loadedSchema = req2Tools.find((t) => t.name === "mcp_big_tool_129")?.parameters as any;
 			expect(loadedSchema?.properties?.text?.type).toBe("string");
 
-			// Request 3: tool_03 executed and returned real output from the lazily-started stdio process!
+			// Request 3: tool_129 executed and returned real output from the lazily-started stdio process!
 			const msgs = JSON.stringify((await api("GET", `/sessions/${id}/messages`)).json.messages);
-			expect(msgs).toContain("big:tool_03:deferred-ok");
+			expect(msgs).toContain("big:tool_129:deferred-ok");
 
 			// Stdio child process spawned exactly once (on first callTool in step 2, NOT on boot or mcp_search)
 			expect(existsSync(startLog)).toBe(true);
@@ -382,7 +443,8 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			const forkedId = forkRes.json.id as string;
 			const forkSpecs = ((await api("GET", `/sessions/${forkedId}/context`)).json.toolSpecs as { name: string }[]).map((t) => t.name);
 			expect(forkSpecs).toContain(MCP_SEARCH_TOOL);
-			expect(forkSpecs).toContain("mcp_big_tool_03");
+			expect(forkSpecs).toContain("mcp_big_tool_129");
+			expect(forkSpecs.filter((n) => n.startsWith("mcp_big_"))).toEqual(["mcp_big_tool_129"]);
 		} finally {
 			await app.close();
 			upstream.stop();
@@ -406,7 +468,8 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 				});
 				const names = (ctxRes.json().toolSpecs as { name: string }[]).map((t) => t.name);
 				expect(names).toContain(MCP_SEARCH_TOOL);
-				expect(names).toContain("mcp_big_tool_03");
+				expect(names).toContain("mcp_big_tool_129");
+				expect(names.filter((n) => n.startsWith("mcp_big_"))).toEqual(["mcp_big_tool_129"]);
 			}
 		} finally {
 			await app2.close();

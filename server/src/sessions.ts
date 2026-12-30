@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
-import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, DirectoryHints, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
+import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, DirectoryHints, discoverInstructions, isMcpToolName, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
 import { QUESTIONS_OFF, questionPolicy } from "./question-policy.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
@@ -27,7 +27,7 @@ import { CompactionAhead } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { DelegateGraph } from "./delegate-graph.ts";
 import { THINKING_LEVELS, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
-import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
+import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MAX_SESSION_MCP_TOOLS, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, REMOTE_PEER_HELP, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
@@ -825,44 +825,44 @@ export class SessionManager {
 			const details = (row.message as { details?: { loaded?: unknown } }).details;
 			if (Array.isArray(details?.loaded)) {
 				for (const name of details.loaded) {
-					if (typeof name === "string" && name) set.add(name);
+					if (typeof name === "string" && name) {
+						set.delete(name); // A later reload supersedes a load before removal.
+						set.add(name);
+					}
 				}
 			}
 		}
 		if (this.mcp && set.size) this.mcp.pruneStaleLoadedTools(set);
+		// Historical loads can span several different catalogs. Prefer recent loads after filtering stale names.
+		if (set.size > MAX_SESSION_MCP_TOOLS) set = new Set([...set].slice(-MAX_SESSION_MCP_TOOLS));
 		this.loadedMcpTools.set(sessionId, set);
 		return set;
 	}
 
-	/** MCP tool names exposed to a session: all active tools below threshold, or `mcp_search` + session-loaded tools in deferred mode. */
-	private sessionMcpToolNames(sessionId?: string): string[] {
-		if (!this.mcp) return [];
-		if (!this.mcp.isDeferred()) return this.mcp.toolNames();
-		const loaded = sessionId && sessionId !== "preview" ? this.getLoadedMcpTools(sessionId) : undefined;
-		if (!loaded?.size) return [MCP_SEARCH_TOOL];
-		const active = new Set(this.mcp.toolNames());
-		const exposed: string[] = [MCP_SEARCH_TOOL];
-		for (const name of loaded) {
-			if (active.has(name)) exposed.push(name);
-		}
-		return exposed;
+	/** Explicit remote tools share the schema budget with deferred loads. The session's base tools freeze on first use. */
+	private sessionMcpSelection(sessionId: string, chosen: readonly string[]): Set<string> {
+		const selected = new Set(chosen.filter(isMcpToolName).slice(0, MAX_SESSION_MCP_TOOLS));
+		if (selected.size) this.mcp?.pruneStaleLoadedTools(selected);
+		if (sessionId === "preview" || selected.size === MAX_SESSION_MCP_TOOLS) return selected;
+		// Preserve load order within the latest tools that fit alongside the explicit selection.
+		const extra = [...this.getLoadedMcpTools(sessionId)].filter((name) => !selected.has(name));
+		for (const name of extra.slice(selected.size - MAX_SESSION_MCP_TOOLS)) selected.add(name);
+		return selected;
 	}
 
-	/** Adds requested canonical MCP tool names to a session's loaded set and marks the live agent dirty if any new tool was added. */
-	private loadSessionMcpTools(sessionId: string, names: readonly string[]): { loaded: string[]; alreadyLoaded: string[] } {
+	/** Reserve the entire batch synchronously, before any guide lookup can yield to another load. */
+	private loadSessionMcpTools(sessionId: string, names: readonly string[]) {
 		if (!names.length || sessionId === "preview") return { loaded: [], alreadyLoaded: [] };
-		const set = this.getLoadedMcpTools(sessionId);
+		const chosen = this.store.context(sessionId)?.tools ?? this.store.get(sessionId)?.tools ?? [];
+		const selected = this.sessionMcpSelection(sessionId, chosen);
 		const loaded: string[] = [];
 		const alreadyLoaded: string[] = [];
-		for (const name of names) {
-			if (set.has(name)) {
-				alreadyLoaded.push(name);
-			} else {
-				set.add(name);
-				loaded.push(name);
-			}
-		}
+		for (const name of new Set(names)) (selected.has(name) ? alreadyLoaded : loaded).push(name);
+		const remaining = MAX_SESSION_MCP_TOOLS - selected.size;
+		if (loaded.length > remaining) return { loaded: [], alreadyLoaded, remaining };
 		if (loaded.length) {
+			const set = this.getLoadedMcpTools(sessionId);
+			for (const name of loaded) set.add(name);
 			const live = this.live.get(sessionId);
 			if (live) live.toolsDirty = true;
 		}
@@ -4480,7 +4480,7 @@ export class SessionManager {
 	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>) {
 		const ctx = this.toolContext(id, readTracker, cwd);
 		const enabled = enabledTools(this.toolPlan(names, id));
-		const defs = this.sessionToolDefs(id);
+		const defs = this.sessionToolDefs(id, names);
 		if (enabled.includes("read") && defs.read === TOOL_DEFS.read) ctx.fileTarget = (args, path) => this.fileTargets.set(args, path);
 		return buildTools(enabled, cwd, [], ctx, defs);
 	}
@@ -4557,7 +4557,10 @@ export class SessionManager {
 
 	private toolPlan(names: string[], sessionId?: string) {
 		const { disabled, pinned } = this.toolChoices(sessionId);
-		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.serverSettings ? [SERVER_SETTINGS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		const mcpNames = this.mcp?.isDeferred()
+			? [MCP_SEARCH_TOOL, ...this.sessionMcpSelection(sessionId ?? "preview", names)]
+			: this.mcp?.toolNames() ?? [];
+		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.serverSettings ? [SERVER_SETTINGS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...mcpNames, ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -4578,7 +4581,7 @@ export class SessionManager {
 	}
 
 	private toolSpecs(names: string[], cwd: string, sessionId = "preview"): ContextTool[] {
-		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, { ...this.toolContext("preview", undefined, cwd), peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer") });
+		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId, names), cwd, { ...this.toolContext("preview", undefined, cwd), peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer") });
 	}
 
 	private spillDir(sessionId: string): string | undefined {
@@ -4864,9 +4867,10 @@ export class SessionManager {
 			assertUnchanged(def, resolveRole());
 			this.assertVisibleModel(provider, modelId);
 		}
-		const defs2 = this.toolDefs();
+		const defs2 = this.toolDefs(new Set(def.tools));
 		const off = this.disabledTools(sessionId);
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
+		this.checkMcpBudget(names);
 		// MCP server instructions this subagent has seen in its own context (the parent session's state does not apply).
 		const seenInstructions = new Set<string>();
 		const instructionsGate: McpInstructionsGateState = { seen: (k) => seenInstructions.has(k), markSeen: (k) => seenInstructions.add(k), step: {} };
@@ -5199,26 +5203,25 @@ export class SessionManager {
 	}
 
 	/** Built-in tools plus whatever server extensions add or replace. */
-	toolDefs(): Record<string, ToolDef> {
+	toolDefs(onlyMcp?: ReadonlySet<string>): Record<string, ToolDef> {
 		const base = this.ext ? this.ext.toolDefs() : TOOL_DEFS;
-		const defs = this.mcp ? { ...this.mcp.toolDefs(), ...base } : base;
+		const defs = this.mcp ? { ...this.mcp.toolDefs(onlyMcp), ...base } : base;
 		// Only while an image model is set; an extension tool of the same name wins.
 		return this.imageModel?.resolve() && !defs[IMAGE_TOOL] ? { ...defs, [IMAGE_TOOL]: imageTool(this.registry, this.imageModel) } : defs;
 	}
 
 	/** Session-scoped tool definitions, adding `mcp_search` when active MCP tools are in deferred mode. */
-	private sessionToolDefs(sessionId?: string): Record<string, ToolDef> {
-		let defs = this.toolDefs();
+	private sessionToolDefs(sid: string, chosen: readonly string[] = []): Record<string, ToolDef> {
+		const deferred = this.mcp?.isDeferred();
+		let defs = this.toolDefs(deferred ? this.sessionMcpSelection(sid, chosen) : undefined);
 		if (this.mcp && !defs[MCP_SKILL_TOOL] && this.mcp.serverSkillCatalog().length) {
-			const sid = sessionId ?? "preview";
 			defs = { ...defs, [MCP_SKILL_TOOL]: this.mcp.skillToolDef({ markSeen: (keys) => this.markDeliveredMcpGuides(sid, keys) }) };
 		}
-		if (!this.mcp?.isDeferred() || defs[MCP_SEARCH_TOOL]) return defs;
-		const sid = sessionId ?? "preview";
+		if (!this.mcp || !deferred || defs[MCP_SEARCH_TOOL]) return defs;
 		return {
 			...defs,
 			[MCP_SEARCH_TOOL]: this.mcp.searchToolDef({
-				getLoaded: () => (sid === "preview" ? new Set<string>() : this.getLoadedMcpTools(sid)),
+				getLoaded: () => this.sessionMcpSelection(sid, chosen),
 				load: (names) => this.loadSessionMcpTools(sid, names),
 				getGuidedServers: () => (sid === "preview" ? new Set<string>() : this.getGuidedMcpServers(sid)),
 				markGuidedServers: (servers) => this.markDeliveredMcpGuides(sid, servers),
@@ -5561,7 +5564,6 @@ export class SessionManager {
 		live.toolsDirty = false;
 		const snap = this.store.context(sessionId);
 		if (!snap) return undefined;
-		const defs = this.sessionToolDefs(sessionId);
 		const prevNames = live.agent.state.tools.map((t) => t.name);
 		// If a running session switches mid-run from direct mode into deferred mode, preserve any active MCP tools it was
 		// already exposing so an in-flight turn does not suddenly lose tools it is actively using.
@@ -5569,12 +5571,15 @@ export class SessionManager {
 			const active = new Set(this.mcp.toolNames());
 			const prevMcp = prevNames.filter((n) => active.has(n));
 			if (prevMcp.length) {
+				const selected = this.sessionMcpSelection(sessionId, snap.tools);
+				const keep = prevMcp.filter((n) => !selected.has(n)).slice(0, MAX_SESSION_MCP_TOOLS - selected.size);
 				const set = this.getLoadedMcpTools(sessionId);
-				for (const n of prevMcp) set.add(n);
+				for (const n of keep) set.add(n);
 			}
 		}
 		const currentRev = this.mcp?.catalogRevision ?? 0;
 		const schemaChanged = this.extensionToolsChanged.delete(live) || currentRev !== (this.mcpCatalogRevisions.get(live) ?? 0);
+		const defs = this.sessionToolDefs(sessionId, snap.tools);
 		const nextNames = enabledTools(this.toolPlan(snap.tools, sessionId)).filter((n) => Boolean(defs[n]));
 		if (!schemaChanged && prevNames.length === nextNames.length && prevNames.every((n, i) => n === nextNames[i])) return undefined;
 		const tools = this.sessionTools(sessionId, snap.tools, live.toolsDir, live.readTracker);
@@ -5746,11 +5751,17 @@ export class SessionManager {
 		return abs;
 	}
 
+	private checkMcpBudget(names: string[]): void {
+		if (names.filter(isMcpToolName).length > MAX_SESSION_MCP_TOOLS) throw badRequest(`Choose at most ${MAX_SESSION_MCP_TOOLS} MCP tools per agent`);
+	}
+
 	private validateTools(names: string[]): string[] {
-		const defs = this.toolDefs();
+		const unique = new Set(names);
+		this.checkMcpBudget([...unique]);
+		const defs = this.toolDefs(unique);
 		const unknown = names.filter((n) => !defs[n]);
 		if (unknown.length) throw badRequest(`unknown tools: ${unknown.join(", ")}`);
-		return [...new Set(names)];
+		return [...unique];
 	}
 
 	/** Clears per-session in-memory state; `all` (on delete) also drops cached idempotency, peer and delegate entries. */

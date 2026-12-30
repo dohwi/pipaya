@@ -1,6 +1,8 @@
 # MCP servers
 
-MCP (Model Context Protocol) servers are configured on the pipaya server (`settings.mcp_servers` in SQLite) and shared across all sessions. Connected servers expose their tools as `mcp_<server>_<tool>` (capped at 200 per server and 128 total across all servers).
+MCP (Model Context Protocol) servers are configured on the pipaya server (`settings.mcp_servers` in SQLite) and shared across all sessions. Connected servers expose their tools as `mcp_<server>_<tool>` (up to 200 per server).
+
+With more than 15 active tools, native sessions use `mcp_search` to browse the entire catalog (`offset` continues a page) and load tools on demand. The 128-tool limit applies to each session’s remote schemas, including explicitly selected tools, not to discovery. If a batch would exceed the available slots, none of its new tools load. Retry with fewer exact names in `load` rather than `loadServer`, or use a fresh session when full.
 
 ## Preferred way: the built-in `mcp` tool
 

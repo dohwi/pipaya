@@ -223,6 +223,16 @@ describe("MCP attached guide skills", () => {
 			expect(secondText).not.toContain("Always call op_01 before op_02");
 			expect((secondLoad.details as { guided?: string[] }).guided).toBeUndefined();
 
+			// A rejected batch can still refresh a guide for tools this session already has, but not a new server.
+			const full = mcp.searchToolDef({
+				getLoaded: () => loaded, getGuidedServers: () => guided,
+				load: (names) => ({ loaded: [], alreadyLoaded: names.filter((name) => loaded.has(name)), remaining: 0 }),
+				resolveSkills: (names) => skills.resolveByNames(names, root),
+			}).create(root);
+			expect(textOf(await full.execute("full", { loadServer: "alpha" }))).toContain("Always call op_01 before op_02");
+			loaded.clear();
+			expect(textOf(await full.execute("empty", { loadServer: "alpha" }))).not.toContain("Always call op_01 before op_02");
+
 			// Explicit loadServer always re-displays the full guide (for post-pruning recovery)
 			const refetch = await tool.execute("c5", { loadServer: "alpha" });
 			const refetchText = textOf(refetch);
