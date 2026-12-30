@@ -24,6 +24,11 @@ export const MAX_DELETED_SESSIONS = 1000;
 export const MAX_WAIT_SECONDS = 30;
 /** Default seconds `bash_job(action="wait")` waits when `waitSeconds` is omitted. */
 export const DEFAULT_WAIT_SECONDS = 15;
+/**
+ * Silent implicit waits one unchanged `bash_job(action="output")` poll position may use (40 × 15s ≈ 10 minutes).
+ * Afterwards that position returns at once again, so a steadily silent job still hits the repeated-call guard.
+ */
+export const MAX_IMPLICIT_OUTPUT_WAITS = 40;
 
 export const KILL_TERM_GRACE_MS = 500;
 export const KILL_GRACE_MS = 2000;
@@ -378,6 +383,8 @@ class BgJob {
 	private waiters = new Set<Waiter>();
 	private readonly settled: Promise<void>;
 	private onFinish?: () => void;
+	/** Last `output` poll position (single record per job): unchanged repeats may wait once for progress. */
+	private idlePoll?: { offset?: number; maxBytes?: number; totalBytes: number; waits: number };
 
 	constructor(opts: {
 		jobId: string;
@@ -527,6 +534,24 @@ class BgJob {
 			bufferedBytes: this.ring.bufferedBytes,
 			baseOffset: this.ring.baseOffset,
 		};
+	}
+
+	/** The first read (including the latest tail) is immediate. Only a repeat of the same snapshot may block. */
+	implicitOutputWait(opts: { offset?: number; maxBytes?: number; waitSeconds?: number }): boolean {
+		const { offset, maxBytes } = opts;
+		const prev = this.idlePoll;
+		const totalBytes = this.ring.totalBytes;
+		if (opts.waitSeconds !== undefined) {
+			this.idlePoll = undefined;
+			return false;
+		}
+		if (!prev || prev.offset !== offset || prev.maxBytes !== maxBytes || prev.totalBytes !== totalBytes) {
+			this.idlePoll = { offset, maxBytes, totalBytes, waits: 0 };
+			return false;
+		}
+		if (prev.waits >= MAX_IMPLICIT_OUTPUT_WAITS) return false;
+		prev.waits++;
+		return true;
 	}
 
 	async waitUntil(predicate: () => boolean, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
@@ -803,20 +828,19 @@ export class BackgroundBashManager {
 		opts: { offset?: number; waitSeconds?: number; maxBytes?: number; signal?: AbortSignal } = {},
 	): Promise<BgReadResult> {
 		const job = this.getOwned(sessionId, jobId);
-		const waitMs = Math.min(MAX_WAIT_SECONDS, Math.max(0, opts.waitSeconds ?? 0)) * 1000;
+		if (opts.signal?.aborted) throw new Error("Wait aborted");
+		const implicit = job.status === "running" && job.implicitOutputWait(opts);
+		const waitMs = (implicit ? DEFAULT_WAIT_SECONDS : Math.min(MAX_WAIT_SECONDS, Math.max(0, opts.waitSeconds ?? 0))) * 1000;
 		let waited = false;
 		if (waitMs > 0 && job.status === "running") {
-			const baseline =
-				opts.offset !== undefined
-					? Math.min(Math.max(0, Math.floor(opts.offset)), job.ring.totalBytes)
-					: job.ring.totalBytes;
+			const baseline = !implicit && opts.offset !== undefined
+				? Math.min(Math.max(0, Math.floor(opts.offset)), job.ring.totalBytes)
+				: job.ring.totalBytes;
 			waited = await job.waitUntil(
 				() => job.status !== "running" || job.ring.totalBytes > baseline,
 				waitMs,
 				opts.signal,
 			);
-		} else if (opts.signal?.aborted) {
-			throw new Error("Wait aborted");
 		}
 		const r = job.ring.read({ offset: opts.offset, maxBytes: opts.maxBytes });
 		return { job: job.snapshot(), waited, ...r };
@@ -938,7 +962,7 @@ function formatReadResult(r: BgReadResult): string {
 const BASH_JOB_DESCRIPTION = [
 	"Manage this session's bash jobs (background:true or timed out with backgroundOnTimeout:true).",
 	"list: running and recently finished jobs.",
-	"output: latest tail, or read on from offset; waitSeconds waits for new output or completion.",
+	"output: latest tail, or read on from offset. Unchanged repeat reads wait up to 15s for new output or exit; waitSeconds:0 polls immediately.",
 	"wait: return status and output on completion or after waitSeconds (default 15).",
 	"stop: terminate process group (SIGTERM then SIGKILL); return final status and output.",
 ].join("\n");
@@ -955,7 +979,7 @@ export const bashJobTool: ToolDef = {
 				action: stringEnum(["list", "output", "wait", "stop"]),
 				id: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "output, wait, stop: the jobId returned by bash" })),
 				offset: Type.Optional(Type.Integer({ minimum: 0, description: "output, wait: byte offset for incremental reads: previous nextOffset, 0 for start (omit for tail)" })),
-				waitSeconds: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_WAIT_SECONDS, description: "output, wait" })),
+				waitSeconds: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_WAIT_SECONDS, description: "output, wait: 0 reads at once" })),
 			}),
 			executionMode: "sequential",
 			async execute(_toolCallId, p, signal) {

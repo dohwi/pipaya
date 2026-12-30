@@ -26,6 +26,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
+  noticefit  stacked chat recovery actions use the shared Notice layout and their available width
   draftfit  folded Send must keep its space so typing never reflows the composer toolbar
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
@@ -198,6 +199,10 @@ def main():
                     axis = "width" if m[1] == "div.col" else "height"
                     if re.search(rf"\b{axis}\s*:", m[2]) and "var(--split-grip-length)" not in m[2]:
                         hits.append((str(f.relative_to(ROOT)), "grip", f"Use --split-grip-length for {m[1]} {axis}"))
+            if f.name in {"AssistantMessage.svelte", "MessageList.svelte"}:
+                row = "interrupt" if f.name == "AssistantMessage.svelte" else "notice-row"
+                if not re.search(rf"\.{row}\s*\{{[^{{}}]*container:\s*notice-actions\s*/\s*inline-size", nc):
+                    hits.append((str(f.relative_to(ROOT)), "noticefit", f"Use the shared notice-actions container on .{row}"))
             if f.name == "SendControls.svelte":
                 for m in re.finditer(r"\.slot\.folded\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:display|position|(?:min-|max-)?(?:width|inline-size)|flex(?:-basis)?|padding[\w-]*|margin[\w-]*)\s*:", m[1]):

@@ -407,6 +407,26 @@ describe("agent CLI sessions", () => {
 		} finally { await setSystemModel(false); }
 	});
 
+	test("a CLI loop fails once and parks a queued follow-up for recovery after disconnect", async () => {
+		const id = await session("acp-claude", "claude1");
+		const path = `/sessions/${id}`;
+		hold();
+		try {
+			expect((await api("POST", `${path}/messages`, { text: "repeat tool until cancelled" })).status).toBe(202);
+			await untilRunning(id);
+			expect((await api("POST", `${path}/messages`, { text: "keep this", mode: "follow_up" })).json.accepted).toBe("follow_up");
+		} finally { release(); }
+		await untilIdle(id);
+		const events = app.bus.history({ sessionId: id, after: 0, limit: 200 });
+		expect(events.filter(e => e.type === "run_finished").map(e => e.data)).toMatchObject([{ status: "error", cause: "limit" }]);
+		expect(events.filter(e => e.type === "queue_recovery")).toHaveLength(1);
+		expect(events.some(e => e.type === "message_dequeued")).toBe(false);
+		const head = app.sessions.status(id).queueRecovery!;
+		expect(head.count).toBe(1);
+		expect((await api("GET", `${path}/queue/drafts/${head.id}`)).json.text).toBe("keep this");
+		expect((await transcript(id)).at(-1)).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("repeated") });
+	});
+
 	test("a steer stops the CLI's turn and runs next in the same run; it is listed (and can be taken back) as a steer", async () => {
 		const id = await session("acp-claude", "claude1");
 		await api("POST", `/sessions/${id}/messages`, { text: "hang" });

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { convertToIncrementalAutoVacuum, maintainDb, openDb, WAL_JOURNAL_SIZE_LIMIT } from "../src/db.ts";
+import { convertToIncrementalAutoVacuum, maintainDb, needsPageReclaim, openDb, WAL_JOURNAL_SIZE_LIMIT } from "../src/db.ts";
 import { OpenRouterCatalog } from "../src/openrouter-catalog.ts";
 import { Retention } from "../src/retention.ts";
 import { SessionMedia } from "../src/session-media.ts";
@@ -191,6 +191,20 @@ describe("SQLite openDb, convertToIncrementalAutoVacuum & maintainDb", () => {
 		}
 	});
 
+	test("between-sweep reclamation only triggers for large free lists, not large live data", () => {
+		const db = openDb(join(tempDir(), "reclaim.db"));
+		try {
+			db.exec("CREATE TABLE payload (data BLOB); INSERT INTO payload VALUES (zeroblob(17825792))");
+			expect(needsPageReclaim(db)).toBe(false);
+			db.exec("DELETE FROM payload");
+			expect(needsPageReclaim(db)).toBe(true);
+			maintainDb(db, { maxIncrementalPages: 2048 });
+			expect(needsPageReclaim(db)).toBe(false);
+		} finally {
+			db.close();
+		}
+	});
+
 	test("maintainDb incrementally reclaims deleted pages, truncates WAL, and is safe on :memory:", () => {
 		const mem = openDb(":memory:");
 		expect(maintainDb(mem, { maxIncrementalPages: 0 }).reclaimedPages).toBe(0);
@@ -229,6 +243,59 @@ describe("SQLite openDb, convertToIncrementalAutoVacuum & maintainDb", () => {
 });
 
 describe("SessionStore toolResult image replacement", () => {
+	test("file-backed generated previews shrink stored JSON over 500x without changing live results", () => {
+		const db = openDb(":memory:");
+		try {
+			const store = new SessionStore(db);
+			makeSession(db, store, "s1");
+			const path = ".pipaya/generated/abc-123456.png";
+			const text = { type: "text" as const, text: `Saved ${path}` };
+			const image = { type: "image" as const, mimeType: "image/jpeg", data: "AAAA".repeat(65536) };
+			const result = { role: "toolResult" as const, toolCallId: "call", toolName: "generate_image", timestamp: Date.now(),
+				isError: false, details: { paths: [path], model: "mock/image" }, content: [text, image] };
+			store.appendMessage("s1", 0, result);
+			const stored = store.messages("s1")[0]!.message;
+			expect(stored).toEqual({ ...result, content: [text] });
+			expect(JSON.stringify(result).length).toBeGreaterThan(500 * JSON.stringify(stored).length);
+			expect(result.content).toHaveLength(2);
+			store.replaceMessage("s1", 0, { ...result, details: { paths: [] } });
+			expect(contentOf(store, "s1")).toHaveLength(2);
+			store.replaceMessage("s1", 0, result);
+			expect(contentOf(store, "s1")).toEqual([text]);
+			store.appendMessage("s1", 1, { ...result, toolName: "read" });
+			expect(contentOf(store, "s1", 1)).toHaveLength(2);
+		} finally {
+			db.close();
+		}
+	});
+
+	test("file reads retain metadata instead of copying large previews into history and forks", () => {
+		const db = openDb(":memory:");
+		try {
+			const store = new SessionStore(db);
+			makeSession(db, store, "s1");
+			makeSession(db, store, "s2");
+			const text = { type: "text" as const, text: "Read image plot.png (image/png 800x600, 384 KB)." };
+			const image = { type: "image" as const, mimeType: "image/png", data: "AAAA".repeat(131072) };
+			const result = { role: "toolResult" as const, toolCallId: "read1", toolName: "read", timestamp: Date.now(),
+				isError: false, details: { path: "plot.png", image: true, shown: true }, content: [text, image] };
+			store.appendMessage("s1", 0, result);
+			store.copyMessages("s1", "s2");
+			for (const id of ["s1", "s2"]) {
+				const stored = store.messages(id)[0]!.message;
+				expect(JSON.stringify(stored).length * 1000).toBeLessThan(JSON.stringify(result).length);
+				expect(contentOf(store, id)).toEqual([text, { type: "text", text: expect.stringContaining("Preview not stored") }]);
+			}
+			expect(result.content[1]).toBe(image);
+			store.replaceMessage("s1", 0, { ...result, isError: true });
+			expect(contentOf(store, "s1")[1]).toEqual(image);
+			store.replaceMessage("s1", 0, { ...result, content: [text, { ...image, data: "AAAA" }] });
+			expect(contentOf(store, "s1")[1]).toMatchObject({ type: "image" });
+		} finally {
+			db.close();
+		}
+	});
+
 	test("replaceToolMessageImages preserves non-empty content via placeholder and leaves non-image messages untouched", () => {
 		const imageOnly = toolResultWithImage("t0");
 		const replaced = replaceToolMessageImages(imageOnly) as unknown as { content: { type: string; text?: string }[] };

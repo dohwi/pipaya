@@ -154,6 +154,9 @@ export async function generateImages(
 	return { text: texts.join("\n"), images };
 }
 
+// Base64 is stored verbatim in history and copied into forks. Share one budget across all outputs.
+const MAX_INLINE_CHARS = 512 * 1024;
+
 const DESCRIPTION =
 	"Draw a picture with the image model and save it in the working directory (under .pipaya/generated). Describe the whole picture in `prompt`. " +
 	"To edit or build on existing pictures, pass their paths in `images` (files in the working directory, e.g. one this tool made). " +
@@ -216,9 +219,17 @@ export function imageTool(registry: ModelRegistry, settings: ImageModelSettings)
 						}
 					}
 					const out = await generateImages(registry, model, base, params.prompt, inputs, signal);
-					const lines = [...out.images.map((i) => `Saved ${i.path}`), ...(out.text ? [`Model note: ${out.text}`] : [])];
+					let remaining = MAX_INLINE_CHARS;
+					const previews: ImageContent[] = [];
+					const lines = out.images.map(({ path, data, mimeType }) => {
+						if (data.length > remaining) return `Saved ${path} (preview omitted)`;
+						remaining -= data.length;
+						previews.push({ type: "image", data, mimeType });
+						return `Saved ${path}`;
+					});
+					if (out.text) lines.push(`Model note: ${out.text}`);
 					return {
-						content: [{ type: "text", text: lines.join("\n") }, ...out.images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))],
+						content: [{ type: "text", text: lines.join("\n") }, ...previews],
 						details: { model: `${model.provider}/${model.id}`, paths: out.images.map((i) => i.path) },
 					};
 				},

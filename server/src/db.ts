@@ -505,8 +505,8 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	CREATE INDEX IF NOT EXISTS workdir_changes_session ON session_workdir_changes(session_id, id);`,
 ];
 
-/** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
-export const WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024;
+/** Cap WAL file size after checkpointing (8 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
+export const WAL_JOURNAL_SIZE_LIMIT = 8 * 1024 * 1024;
 /** Max pages reclaimed per `maintainDb` pass (~256 MiB at 4 KiB pages); bounded further by `budgetMs`. */
 export const DEFAULT_INCREMENTAL_VACUUM_PAGES = 65536;
 /** Pages reclaimed per individual `PRAGMA incremental_vacuum` call (~8 MiB at 4 KiB pages). */
@@ -524,6 +524,12 @@ function pragmaInt(db: Database, name: string): number {
 	const row = db.query(`PRAGMA ${name}`).get() as Record<string, unknown> | null;
 	const value = row ? Object.values(row)[0] : 0;
 	return typeof value === "number" ? value : 0;
+}
+
+/** Cheap between-sweep check. Keep a small pool for reuse rather than vacuuming every delete. */
+export function needsPageReclaim(db: Database): boolean {
+	return pragmaInt(db, "freelist_count") * pragmaInt(db, "page_size") >= 16 * 1024 * 1024
+		&& pragmaInt(db, "auto_vacuum") === 2;
 }
 
 function freeBytesAt(dir: string): number | null {

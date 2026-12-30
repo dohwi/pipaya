@@ -1,4 +1,5 @@
 import type { WorkdirChange } from "@shared/events";
+import { loopError } from "@shared/loop-error";
 import { parseQueued, parseRetrying, type QueuedState, type RetryState } from "./retry-state";
 import { errorText, ApiError, type Api, type StoredMessage } from "./api";
 import { uid } from "./format";
@@ -115,6 +116,10 @@ const RUN_ERROR_MESSAGES: Record<string, string> = {
 /** Translates known server-side interruption messages into the active UI language, leaving provider/tool errors intact. */
 export function formatRunError(error: string | undefined | null): string {
 	if (!error) return "";
+	const loop = loopError(error);
+	if (loop?.kind === "calls") return t("같은 도구 호출이 {n}회 연속 반복돼 작업을 중단했습니다.", { n: loop.n });
+	if (loop?.kind === "errors") return t("같은 도구 오류가 {n}회 연속 발생해 작업을 중단했습니다.", { n: loop.n });
+	if (loop?.kind === "cycle") return t("{n}단계의 도구 호출이 3회 연속 반복돼 작업을 중단했습니다.", { n: loop.n });
 	const known = RUN_ERROR_MESSAGES[error];
 	return known ? t(known) : error;
 }
@@ -651,6 +656,7 @@ export class ChatState {
 	}
 	/** A run can change while disconnected without a visible idle transition. Older servers omit this. */
 	runId?: string;
+	private pendingLimit?: string;
 	private lastCatchUpRevision = 0;
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
@@ -1423,6 +1429,7 @@ export class ChatState {
 				break;
 
 			case "run_started":
+				this.pendingLimit = undefined;
 				this.runId = d.runId;
 				this.runRev++;
 				this.retrying = null;
@@ -1446,8 +1453,8 @@ export class ChatState {
 				break;
 
 			case "run_limit":
-				// The server stopped a runaway run; say why, since the abort alone would look like a plain stop.
-				if (typeof d.reason === "string") this.items.push({ kind: "notice", key: `n${uid()}`, text: d.reason, ts: e.ts, tone: "warn", resumable: true });
+				// Wait for the final status: a loop failure also has a persisted error reply.
+				if (typeof d.reason === "string") this.pendingLimit = d.reason;
 				break;
 
 			case "run_finished": {
@@ -1495,8 +1502,10 @@ export class ChatState {
 				this.giveBack();
 				// Only what the server still holds for after the run can be delivered later.
 				this.mine = this.mine.filter((m) => m.pending || this.queued.some((q) => q.text === m.text));
-				// The run-limit abort cut a model call short and left an empty error reply; the server drops it, so hide it here too.
-				if (d.cause === "limit") {
+				const limit = this.pendingLimit;
+				this.pendingLimit = undefined;
+				// Legacy limit aborts discarded the provider stub. Keep a new server's retryable error instead.
+				if (d.cause === "limit" && d.status === "aborted") {
 					const i = this.runTailIndex();
 					const tail = this.items[i];
 					if (tail?.kind === "assistant" && (tail.stopReason === "error" || tail.stopReason === "aborted") && tail.blocks.length === 0) {
@@ -1504,8 +1513,16 @@ export class ChatState {
 						if (tail.seq !== null && tail.seq === this.lastSeq) this.lastSeq = tail.seq - 1;
 					}
 				}
+				if (limit && d.status === "aborted") {
+					this.items.push({ kind: "notice", key: `n${uid()}`, text: formatRunError(limit), ts: e.ts, tone: loopError(limit) ? "error" : "warn", resumable: true });
+				}
 				if (d.status === "error" && d.error) {
 					const last = this.items[this.runTailIndex()];
+					// A partial CLI reply can have been upgraded in storage after its message_end.
+					if (d.cause === "limit" && last?.kind === "assistant" && last.stopReason === "aborted") {
+						last.stopReason = "error";
+						last.error = String(d.error);
+					}
 					if (last?.kind !== "notice" && (last?.kind !== "assistant" || last.stopReason !== "error")) {
 						const resumable =
 							last?.kind === "user" ||

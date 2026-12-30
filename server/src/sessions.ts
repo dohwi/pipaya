@@ -36,6 +36,7 @@ import { SessionDescriber } from "./session-describer.ts";
 import { SessionSuggester } from "./session-suggestions.ts";
 import { isRetiredCli } from "./shared/cli-kinds.ts";
 import { needsEarlyPrepare } from "./shared/acp-prepare.ts";
+import { loopError } from "./shared/loop-error.ts";
 import { nonCacheTokens } from "./shared/token-budget.ts";
 import { GOAL_TOOL } from "./goal-tool.ts";
 import type { GoalManager } from "./goals.ts";
@@ -1124,7 +1125,8 @@ export class SessionManager {
 		// startup. Terminal failures park it now, even if the submitting client has disconnected.
 		const cancelled = live.stopCause === "user" || live.stopCause === "close" || live.stopCause === "budget";
 		const shutdown = !cancelled && (this.closing || live.stopCause === "shutdown");
-		const park = shutdown || (failed && !cancelled);
+		// ACP can request cleanup again after abort. Never cancel a loop failure's journal, even if the first park failed.
+		const park = shutdown || (failed && !cancelled) || (!!live.acp && live.stopCause === "limit" && !!loopError(live.limitReason));
 		// Steers withheld during model hand-off still belong to this run, including on user Stop.
 		if (live.retrySteers?.length) agentQueue(live, "steer")?.unshift(...live.retrySteers.splice(0));
 		const dropped: Waiting[] = [];
@@ -3127,18 +3129,21 @@ export class SessionManager {
 			this.dropQueued(id, live);
 			this.dispose(id);
 			live.cutLoose?.();
-			if (effectiveCause === "shutdown") {
+			if (effectiveCause === "shutdown" || (effectiveCause === "limit" && loopError(live.limitReason))) {
+				const shutdown = effectiveCause === "shutdown";
+				const error = shutdown ? SHUTDOWN_RUN_ERROR : live.limitReason!;
 				const rec = this.store.get(id);
-				if (rec) this.finalizeErrorTurn(id, rec, live, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR);
+				if (rec) this.finalizeErrorTurn(id, rec, live, error, shutdown ? SHUTDOWN_TOOL_ERROR : error);
 				this.store.clearActiveRun(id);
 				const origin = this.peers.settleRun(id, live.origin, "error");
+				if (!shutdown) this.goals?.onRunFinished(id, { status: "error", error, cause: effectiveCause, origin });
 				this.bus.publish(id, "run_finished", {
 					status: "error",
-					error: SHUTDOWN_RUN_ERROR,
+					error,
 					durationMs: Date.now() - live.runStartedAt,
 					origin,
 					usage: this.store.usage(id),
-					cause: "shutdown",
+					cause: effectiveCause,
 				});
 				return;
 			}
@@ -3483,8 +3488,7 @@ export class SessionManager {
 				live.lastActive = Date.now();
 				const record = this.store.get(id);
 				if (!record) return;
-				// Stopped by the run limit: the model call that was already under way was cut off and left an empty error reply.
-				// That is our doing, not a failure: remove it so it neither reaches the model nor shows as "aborted".
+				// Drop any empty, interrupted provider reply before storing the actual reason for a loop stop.
 				const shutdownStop = live.stopCause === "shutdown";
 				const limited = live.stopCause === "limit" || live.stopCause === "budget";
 				const tail = live.agent.state.messages.at(-1);
@@ -3504,6 +3508,10 @@ export class SessionManager {
 				if (shutdownStop) {
 					error = SHUTDOWN_RUN_ERROR;
 					this.finalizeErrorTurn(id, record, live, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR);
+				} else if (live.stopCause === "limit" && live.limitReason && loopError(live.limitReason)) {
+					// A stuck loop needs intervention. A configured turn cap or token budget is still a pause.
+					error = live.limitReason;
+					this.finalizeErrorTurn(id, record, live, error, error);
 				} else {
 					const lastBefore = live.agent.state.messages[live.agent.state.messages.length - 1];
 					const failedBefore = lastBefore?.role === "assistant" && (lastBefore.stopReason === "error" || lastBefore.stopReason === "aborted");

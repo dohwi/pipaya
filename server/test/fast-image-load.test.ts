@@ -122,27 +122,35 @@ describe("fast session messages, events and cached file previews", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("generated originals stay byte-exact on disk; only large PNGs get smaller inline previews", async () => {
-		const large = noisePng(1280, 640);
+	test("generated originals stay byte-exact on disk; inline previews share a call budget", async () => {
+		const large = noisePng(1280, 180);
 		const oversized = Buffer.from(large);
 		oversized.writeUInt32BE(100_000, 16);
-		const output = [large.toString("base64"), ECHO_PNG, oversized.toString("base64")].map(data => ({ type: "image" as const, mimeType: "image/png", data }));
+		const png = large.toString("base64");
+		const output = [oversized.toString("base64"), ECHO_PNG, png, png, png, png].map(data => ({ type: "image" as const, mimeType: "image/png", data }));
 		const registry = { models: { generateImages: async () => ({ output, stopReason: "stop" }) } };
 		const settings = { resolve: () => ({ ...IMG, provider: "mock", baseUrl: "https://example.org" }) };
 		const tool = imageTool(registry as any, settings as any).create(ws);
 		const result = await tool.execute("preview", { prompt: "test" });
 		const paths = (result.details as { paths: string[] }).paths;
-		expect(paths).toHaveLength(3);
+		expect(paths).toHaveLength(output.length);
+		const saved = result.content[0]!;
+		if (saved.type !== "text") throw new Error("missing paths");
 		for (const [i, path] of paths.entries()) {
 			expect(path.endsWith(".png")).toBe(true);
+			expect(saved.text).toContain(`Saved ${path}`);
 			expect(readFileSync(join(ws, path)).toString("base64")).toBe(output[i]!.data);
 		}
-		const preview = result.content[1]!;
+		expect(saved.text).toContain(`Saved ${paths[0]} (preview omitted)`);
+		expect(result.content[1]).toEqual(output[1]);
+		const preview = result.content[2]!;
 		if (preview.type !== "image") throw new Error("missing preview");
 		expect(preview.mimeType).toBe("image/jpeg");
-		expect(preview.data.length).toBeLessThan(output[0]!.data.length / 2);
 		expect(sniffImage(Buffer.from(preview.data, "base64"))?.width).toBe(1024);
-		expect(result.content.slice(2)).toEqual(output.slice(1));
+		const total = result.content.reduce((n, c) => n + (c.type === "image" ? c.data.length : 0), 0);
+		expect(total).toBeLessThanOrEqual(512 * 1024);
+		expect(total + preview.data.length).toBeGreaterThan(512 * 1024);
+		expect(saved.text).toContain(`Saved ${paths.at(-1)} (preview omitted)`);
 	});
 
 	test("omitToolImages strips toolResult images while keeping user images and default API behavior; persisted events exclude toolResult images", async () => {

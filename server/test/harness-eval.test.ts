@@ -637,8 +637,11 @@ describe("end-to-end harness evaluation suite", () => {
 		try {
 			expect((await api("PUT", "/configuration/providers/wait-eval", echoProviderBody(upstream.baseUrl, "Wait"))).status).toBe(200);
 			const id = (await api("POST", "/sessions", { cwd: ws, provider: "wait-eval", model: ECHO_MODEL.id })).json.id as string;
+			expect((await api("PUT", "/notifications/devices/loop-test", { platform: "desktop", enabled: true, focused: false, lang: "ko", visibleSessionIds: [] })).status).toBe(200);
+			const notices: unknown[] = [];
 			const limits: string[] = [];
 			const unsub = app.bus.subscribe((e) => {
+				if (e.sessionId === id && e.type === "notification") notices.push((e.data as { notification: unknown }).notification);
 				if (e.sessionId === id && e.type === "run_limit") limits.push((e.data as { reason: string }).reason);
 			});
 			try {
@@ -648,8 +651,11 @@ describe("end-to-end harness evaluation suite", () => {
 				// Start, seven blocking waits, stop, then six immediate reads of the stopped job.
 				expect(upstream.requests).toHaveLength(15);
 				expect(limits).toEqual(["Stopped: the same tool call was repeated 6 times in a row."]);
+				expect(notices).toMatchObject([{ kind: "task_failed", sessionId: id, body: "같은 도구 호출이 6회 연속 반복돼 작업을 중단했습니다." }]);
+				expect((await api("GET", "/activity")).json.unread).toContainEqual({ sessionId: id, kind: "failed" });
 			} finally {
 				unsub();
+				await api("DELETE", "/notifications/devices/loop-test");
 			}
 		} finally {
 			upstream.stop();
@@ -697,11 +703,15 @@ describe("end-to-end harness evaluation suite", () => {
 			expect(limits1.length).toBe(1);
 			expect(limits1[0]).toMatch(/cycle|loop/i);
 			expect(cycleTurn).toBe(6);
-			expect(app.bus.history({ sessionId: id1, after: 0, limit: 200 }).find(e => e.type === "run_finished")?.data).toMatchObject({ cause: "limit", queuePreserved: true });
+			expect(app.bus.history({ sessionId: id1, after: 0, limit: 200 }).find(e => e.type === "run_finished")?.data).toMatchObject({ status: "error", cause: "limit", error: limits1[0], queuePreserved: true });
+			const failed = (await api("GET", `/sessions/${id1}/messages`)).json.messages.at(-1);
+			expect(failed.message).toMatchObject({ role: "assistant", stopReason: "error", errorMessage: limits1[0] });
 			expect(app.sessions.status(id1).queuedMessages).toEqual([{ mode: "follow_up", text: "queued task" }]);
 			app.sessions.retry(id1);
 			await app.sessions.idle();
 			expect(cycleTurn).toBe(8);
+			expect(JSON.stringify(cycleUpstream.requests.at(-1).messages)).not.toContain(limits1[0]!);
+			expect((await api("GET", `/sessions/${id1}/messages`)).json.messages.find((row: { seq: number }) => row.seq === failed.seq).message.stopReason).toBe("stop");
 			expect(JSON.stringify(cycleUpstream.requests.at(-1).messages)).toContain("queued task");
 			expect(app.sessions.status(id1).queuedMessages).toEqual([]);
 
@@ -726,6 +736,7 @@ describe("end-to-end harness evaluation suite", () => {
 			unsub2();
 			expect(limits2.length).toBe(1);
 			expect(limits2[0]).toMatch(/error|repeated/i);
+			expect(app.bus.history({ sessionId: id2, after: 0, limit: 200 }).find(e => e.type === "run_finished")?.data).toMatchObject({ status: "error", cause: "limit", error: limits2[0] });
 			expect(errTurn).toBeLessThanOrEqual(6);
 		} finally {
 			cycleUpstream.stop();
