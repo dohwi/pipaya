@@ -88,6 +88,7 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 		title,
 		empty: msg("선택할 폴더가 없습니다"),
 		items: [
+			{ id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") },
 			...(moved ? [
 				{ id: current.path, title: t("현재 작업 폴더"), sub: here, current: true },
 				{ id: original.path, title: t("홈으로 복귀"), sub: tilde(original.path, home) },
@@ -99,7 +100,6 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 				tag: w.home ? t("대화 홈") : undefined,
 				current: w.current,
 			})),
-			{ id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") },
 			...(moved ? [{ id: "__home__", title: t("현재 폴더를 대화 홈으로 변경"), sub: t("서버 소유자만 변경할 수 있습니다") }] : []),
 		],
 		onpick: (it) => {
