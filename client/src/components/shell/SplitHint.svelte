@@ -16,8 +16,8 @@
 		z-index: calc(var(--z-droplayer) + 2);
 		display: grid;
 		place-items: center;
-		background: var(--info-soft);
-		border: 2px solid var(--info);
+		background: var(--primary-soft);
+		border: 2px solid var(--primary);
 		border-radius: var(--radius-sm);
 		pointer-events: none;
 		container-type: inline-size;
@@ -30,7 +30,7 @@
 		padding: 8px 12px;
 		border-radius: var(--radius-sm);
 		background: var(--bg-elev);
-		color: var(--info);
+		color: var(--primary);
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		font-weight: 600;

@@ -9,7 +9,7 @@ export const K = {
   servers: SERVER_LIST,
   currentServer: "pipaya.server",
   theme: "pipaya.theme",
-  accentColor: "pipaya.accentColor", // accent colour of working sessions, links and highlights (blue when never picked)
+  accentColor: "pipaya.accentColor", // accent colour of primary actions, links and highlights (blue when never picked)
   active: "pipaya.active", // per server: pipaya.active.<serverId>
   draft: "pipaya.draft",
   nextConnections: "pipaya.composer.nextConnections", // unsent cross-connection model choices keyed by server and session

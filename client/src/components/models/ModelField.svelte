@@ -272,7 +272,7 @@
 		background: color-mix(in srgb, currentColor 14%, transparent);
 	}
 	.tag.speed[data-tier="default"] {
-		color: var(--info);
+		color: var(--primary);
 	}
 	.tag.speed[data-tier="flex"] {
 		color: var(--ok);

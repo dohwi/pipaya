@@ -338,8 +338,8 @@
 		user-select: none;
 	}
 	.send.on {
-		background: var(--accent);
-		color: var(--accent-fg);
+		background: var(--primary);
+		color: var(--primary-fg);
 	}
 	.send:is(:active, :global([data-touch-press])):not(:disabled, [aria-disabled="true"]) {
 		scale: var(--press-scale, 0.96);
@@ -349,11 +349,17 @@
 		color: var(--bg);
 	}
 	@media (hover: hover) {
-		.send:is(.on, .stop):enabled:hover {
+		.send.on:enabled:hover {
+			background: var(--primary-hover);
+		}
+		.send.stop:enabled:hover {
 			background: var(--accent-hover);
 		}
 	}
-	.send:is(.on, .stop):enabled:is(:active, :global([data-touch-press])) {
+	.send.on:enabled:is(:active, :global([data-touch-press])) {
+		background: var(--primary-press);
+	}
+	.send.stop:enabled:is(:active, :global([data-touch-press])) {
 		background: color-mix(in srgb, var(--accent) 78%, var(--accent-fg));
 	}
 	.send :global(svg) {
@@ -398,18 +404,8 @@
 			background: var(--border-strong);
 		}
 	}
-	.stack .mode.primary {
-		background: var(--accent);
-		color: var(--accent-fg);
-	}
-	@media (hover: hover) {
-		.stack:not(.merged) .mode.primary:hover:not(:disabled) {
-			background: var(--accent-hover);
-		}
-	}
 	/* disabled: solid pre-mixed colours instead of opacity */
 	.stack .mode:disabled {
-		color: var(--disabled-fg);
 		background: var(--bg-active);
 		color: var(--text-faint);
 	}
@@ -446,12 +442,6 @@
 			opacity var(--motion-feedback) var(--ease-std),
 			scale var(--motion-feedback) var(--ease);
 	}
-	@media (hover: hover) {
-		.mode:hover:not(:disabled) {
-			background: var(--bg-active);
-			color: var(--text);
-		}
-	}
 	.mode:is(:active, :global([data-touch-press])):not(:disabled, [aria-disabled="true"]) {
 		scale: var(--press-scale, 0.96);
 	}
@@ -459,16 +449,17 @@
 		color: var(--disabled-fg);
 	}
 	.mode.primary {
-		--row-press: var(--accent-hover);
-		background: var(--accent);
-		border-color: var(--accent);
-		color: var(--accent-fg);
+		background: var(--primary);
+		border-color: var(--primary);
+		color: var(--primary-fg);
 	}
 	@media (hover: hover) {
-		.mode.primary:hover:not(:disabled) {
-			background: var(--accent-hover);
-			color: var(--accent-fg);
+		.stack:not(.merged) .mode.primary:hover:not(:disabled) {
+			background: var(--primary-hover);
 		}
+	}
+	.stack:not(.merged) .mode.primary:is(:active, :global([data-touch-press])):enabled {
+		background: var(--primary-press);
 	}
 	.mode :global(svg) {
 		width: 18px;
@@ -501,7 +492,7 @@
 		padding: calc((var(--diameter) - 18px) / 2);
 		flex: none;
 		border-radius: 50%;
-		background: var(--accent);
+		background: var(--primary);
 		z-index: 1;
 	}
 	.merged .primary:disabled > :global(svg) {
@@ -530,8 +521,8 @@
 		background: transparent;
 	}
 	.merged .primary:is(:active, :global([data-touch-press])):not(:disabled, [aria-disabled="true"]) .hold-mark {
-		background: var(--accent);
-		color: var(--accent-fg);
+		background: var(--primary);
+		color: var(--primary-fg);
 	}
 	/* no positioned ancestor here on purpose: the menu anchors to the composer box, like the slash menu */
 	.menu {

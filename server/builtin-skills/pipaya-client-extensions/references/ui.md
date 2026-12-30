@@ -95,7 +95,7 @@ Navbar, slots, tool and entry renderers accept read-only nodes only: `stack`, `g
 
 The host owns the look: when an extension looks wrong, fix the renderer (`ExtensionView.svelte` etc.) once for all. A new look is a new node or enum value, never a CSS hook.
 
-1. **Monochrome, contrast for emphasis.** `--accent` is near-white/black, not a hue. Color only means something (ok/warn/danger/info).
+1. **Neutral surfaces, meaningful colour.** Primary buttons and progress use the device accent. `--accent` defaults to near-white/black for neutral emphasis but themes can override it; status colours (ok/warn/danger/info) are independent.
 2. **One primary action per screen**; destructive ones are `danger` and confirmed, with focus on the safe choice.
 3. **Design every state**: initial (what this screen does + first action), loading (`progress` or "loading…" text, buttons disabled), empty (`emptyText` saying how to fill it), success and failure (`alert`, inputs kept), disabled (reason as text nearby).
 4. **Small screens first**: works at 320–390 px; sideways scrolling only for tables, code and the header slot.

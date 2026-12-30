@@ -27,7 +27,7 @@
 		z-index: var(--z-droplayer);
 		display: grid;
 		place-items: center;
-		border: 2px dashed var(--info);
+		border: 2px dashed var(--primary);
 		border-radius: inherit;
 		background: color-mix(in srgb, var(--bg) 94%, transparent);
 		pointer-events: none;
@@ -74,6 +74,6 @@
 		width: 16px;
 		height: 16px;
 		stroke-width: 1.6;
-		color: var(--info);
+		color: var(--primary);
 	}
 </style>
