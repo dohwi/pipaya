@@ -330,7 +330,7 @@
 					<span class="ico gico"><Icon name="columns" />{#if st !== "idle"}<Pin tone={st === "working" ? "info" : st === "asking" ? "warn" : st === "done" ? "ok" : "danger"} pulse={st === "working"} ping={st === "asking"} />{/if}{#if pinned}<PinMark />{/if}</span>
 				{:else if x.kind === "terminal"}
 					<span class="ico"><Icon name="terminal" />{#if pinned}<PinMark />{/if}</span>
-				{:else}
+				{:else if on || st !== "idle" || pinned || app.goals.of(app.serverId, x.id)}
 					<span class="ico"><AgentBadge id={x.id} state={st} size={16} />{#if pinned && !app.goals.of(app.serverId, x.id)}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
 				{/if}
 				{#if rename.is(x.id)}

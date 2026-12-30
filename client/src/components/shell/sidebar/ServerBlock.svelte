@@ -98,12 +98,15 @@
 
 <style>
 
-	/* one full-bleed band per server: a tone step instead of a card, so no space is lost to a frame. The inner 8px keeps every row where it was */
-	.srv {
+	/* A server is a section, not another surface. Keep the measured column origins
+	   (17px and 21px) without relying on a painted 1px border. */
+	.srv.band {
+		--start: 9px;
+		--end: 13px;
 		position: relative;
-		padding: 0 12px 4px 8px; /* inside the card the first column starts 12 from its left edge (8 here + the toggle's 4) and the last ends 12 from its right edge (12 here), so both sides match */
+		margin: 0 8px;
+		padding: 0 var(--end) 4px var(--start);
 	}
-	/* where a carried server would land: a line in the gap beside its card */
 	:global(:where(.side) .srv.before::before),
 	:global(:where(.side) .srv.after::after) {
 		left: 0;
@@ -115,18 +118,10 @@
 	:global(:where(.side) .srv.after::after) {
 		bottom: -5px;
 	}
-	:global(:where(.side) .srv:has(> .fold)) {
-		padding-bottom: 4px; /* a card ends 4px under its last row (the row's own 1px margin makes it 5): the same 4 as its top */
-	}
-	/* every server sits in a band, even when it is the only one */
-	.srv.band {
-		margin: 0 8px;
-		background: var(--band);
-		border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
-		border-radius: var(--radius);
-	}
 	:global(:where(.side) .srv.band + .srv.band) {
 		margin-top: 8px;
+		padding-top: 8px;
+		box-shadow: inset 0 1px var(--border);
 	}
 	/* the rows are the copy kept from the last visit: drawn at once, a step quieter until the server confirms them */
 	.srv.stale > .fold {
@@ -143,35 +138,29 @@
 	.srvtoggle:disabled {
 		cursor: default;
 	}
-	/* several servers: the folders hang under their server: the folder icon sits under its status dot and the name under the server name; the right edge stays put, so every "+" keeps one column */
-	:global(:where(.side) .srv > .fold) {
-		padding-left: 0;
-	}
 	.srvhead {
 		display: flex;
 		align-items: center;
-		margin: 0 -12px 4px -8px; /* header strip spanning the card: a darker tone marks everything below as belonging to this server */
-		padding: 0 12px 0 8px;
-		box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--text) 8%, transparent); /* open: one hairline under the header instead of a darker strip (a shadow, so the row stays 32px) */
-		border-radius: max(0px, var(--radius) - 1px) max(0px, var(--radius) - 1px) 0 0; /* the card's corners (--radius), minus its 1px border */
+		margin: 0 calc(-1 * var(--end)) 4px calc(-1 * var(--start));
+		padding: 0 var(--end) 0 var(--start);
+		border-radius: var(--radius-sm);
 	}
-	/* On zoomed phones take space from both gutters, not from the 20px tree steps.
-	   Keep an 8px inset on the right for the button hit area and row highlight. */
+	/* At high zoom trim the section gutters, never the tree steps. */
 	@container sidebar-list (width < 212px) {
-		.srv.band { margin-inline: 4px; padding-inline: 4px 8px; }
-		.srvhead { margin-inline: -4px -8px; padding-inline: 4px 8px; } /* span the card while keeping the same columns as its rows */
+		.srv.band { margin-inline: 4px; --start: 5px; --end: 9px; }
 	}
 	@container sidebar-list (width < 168px) {
-		.srv.band { margin-inline: 0; padding-left: 0; }
-		.srvhead { margin-left: 0; padding-left: 0; }
+		.srv.band { margin-inline: 0; --start: 1px; }
 	}
-	.srvhead:last-child {
-		box-shadow: none;
-		border-radius: max(0px, var(--radius) - 1px); /* the card's corners, minus its 1px border */
-		margin-bottom: 0;
-	}
-	.srv:has(> .srvhead:last-child) {
-		padding-bottom: 0; /* folded: the header is the whole card, no band strip under it */
+	.srvhead:last-child { margin-bottom: 0; }
+	.srv:has(> .srvhead:last-child) { padding-bottom: 0; }
+	@media (pointer: coarse) {
+		@container sidebar-list (width < 212px) {
+			/* Keep the server name readable beside three distinct touch controls at high zoom. */
+			.srvhead :global(.dirnew.tap) { width: 28px; }
+			.srvhead :global(.dirnew.tap:last-child) { margin-right: -4px; } /* keep + centred on the same axis at the smaller touch size */
+			.srvhead .sicon.online { display: none; }
+		}
 	}
 	@media (hover: hover) {
 		.srvhead:global([data-hovered]) {
@@ -210,15 +199,14 @@
 			height: 40px; /* touch rows are 40px, like .dirtoggle */
 		}
 	}
-	/* folded: the list button is hidden, so the toggle runs to the "+" and its count takes that column (x 256 on a mouse, where the
-	   "+" leaves the flow; x 236 on touch, where the "+" keeps x 256) — measured, both on the grid */
+	/* Folded: leave room only for the count and the new-chat button. */
 	:global(:where(.side) .srvhead.folded .srvtoggle) {
 		padding-right: 0;
 	}
-	:global(:where(.side) .srv.cur .srvtoggle) {
+	/* In a multi-server list retain a visible indication of the connected workspace. */
+	:global(:where(.side) .srv.cur:not(.off):not(:only-of-type) .srvtoggle) {
 		color: var(--text);
 	}
-	/* after .cur: the open server can be the unreachable one */
 	:global(:where(.side) .srv.off .srvtoggle) {
 		color: var(--text-faint);
 	}
@@ -252,7 +240,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: var(--fs-md);
+		font-size: var(--fs-xs);
 		font-weight: 600;
 		line-height: 20px;
 	}
@@ -328,12 +316,12 @@
 		translate: 0 -50%;
 	}
 	:global(:where(.side) .srvhead.folded .dirnew) {
-		right: 12px; /* the strip's right padding: the same centre (x 256) */
+		right: var(--end);
 	}
 	.srvhead.folded .cbadge {
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	.srvhead.folded:global([data-hovered]) .cbadge,
+	.srvhead.folded:is(:global([data-hovered]), :has(:global(:focus-visible))) .cbadge,
 	.srvhead.folded:has(:global(.dirnew.on)) .cbadge {
 		opacity: 0;
 	}

@@ -232,6 +232,8 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Inset the entire child folder by one 20px step"))
                 if re.search(r"(?:\.dirblock|\.projdirs|\.single-tabs|\.fold)\s*\{[^{}]*(?:margin|padding)-(?:left|inline-start)\s*:\s*(?!0\s*;)[^;]+;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Do not indent the tab list again inside a child folder"))
+            if f.name == "ServerBlock.svelte" and re.search(r"\.srv\.band\s*\{[^{}]*(?:background|border|border-radius)\s*:", nc):
+                hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate servers without enclosing each in a card"))
             if f.name == "Sidebar.svelte":
                 # Project headers expose the same creation action as folder rows, even with one child.
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):

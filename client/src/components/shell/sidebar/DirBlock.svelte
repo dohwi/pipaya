@@ -151,7 +151,7 @@
 			</button>
 		{/if}
 		<ListButton serverId={n.server.id} filter={{ cwd: d.path }} name={t("닫은 대화 목록")} tip={t("이 폴더의 닫은 대화 목록")} />
-		<NewButton {n} workdir={asWorkdir(d.path, n.root)} {key} name={parent} tip={t("이 폴더에서 새 대화 또는 터미널")} />
+		<NewButton {n} historyCwd={d.path} workdir={asWorkdir(d.path, n.root)} {key} name={parent} tip={t("이 폴더에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded && !empty}
 		<div class="fold" transition:folderFold>
@@ -204,7 +204,7 @@
 	.dirblock.before::before,
 	.dirblock.after::after {
 		left: 0;
-		right: 0; /* ends at the card content edge (8px inside the row highlight, matching docs/design-system.md) */
+		right: 0; /* ends at the section content edge (8px inside the row highlight, matching docs/design-system.md) */
 	}
 	.dirblock.before::before {
 		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the block */
@@ -254,8 +254,7 @@
 	.dir.cur .dname {
 		font-weight: 700;
 	}
-	/* folded, the list button is hidden, so the toggle runs to the "+" and its count takes the column it gives up: x 256 on a mouse
-	   (the "+" is out of the flow there), x 236 on touch (the "+" keeps x 256, so the count lands on the list column) — both measured */
+	/* On a folded folder the count uses the remaining space before the touch action. */
 	.dir.folded .dirtoggle {
 		padding-right: 0;
 	}
@@ -393,6 +392,9 @@
 	.dirblock.subhead > .dir {
 		margin-top: 0;
 	}
+	.dirblock:not(.subhead) .dirtoggle {
+		color: var(--text);
+	}
 	.dirblock:not(.subhead) .dir:not(.cur) .dname {
 		font-weight: 600;
 	}
@@ -418,8 +420,8 @@
 	.relative .leaf {
 		flex-shrink: 0;
 		max-width: 100%;
-		font-weight: 600;
-		color: var(--text);
+		font-weight: inherit;
+		color: inherit;
 	}
 	.prefix + .leaf {
 		max-width: calc(100% - var(--context-min));

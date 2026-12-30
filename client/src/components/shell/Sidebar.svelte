@@ -587,21 +587,28 @@
 		else if (movesTo(n, id, path)) void app.moveWorkdir(id, path);
 	};
 	/** The "+" of a server or directory: a conversation or a terminal, both starting in that place. */
-	const newItems = (n: Node, path: string): RowMenuItem[] =>
-		newMenuEntries(platformName(n.platform), {
+	const newItems = (n: Node, path: string, historyCwd?: string): RowMenuItem[] => {
+		const items: RowMenuItem[] = newMenuEntries(platformName(n.platform), {
 			prepareChat: () => app.prepareChat(n.server.id, path),
 			chat: () => app.openIn(n.server.id, { workdir: path }),
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
 		});
-	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
-		rowMenu?.hover(e, newKey(key), () => newItems(n, path), () => {
+		// A touch drawer has one trailing folder action. The history filter always
+		// uses the absolute path even when new conversations start in ".".
+		if (historyCwd && matchMedia("(pointer: coarse)").matches) {
+			items.push({ icon: "list", label: t("닫은 대화 목록"), title: t("이 폴더의 닫은 대화 목록"), run: () => app.openSessions(n.server.id, { cwd: historyCwd }) });
+		}
+		return items;
+	};
+	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string, historyCwd?: string) => {
+		rowMenu?.hover(e, newKey(key), () => newItems(n, path, historyCwd), () => {
 			trackAnchor(e.currentTarget as Element | null);
 			app.prepareChat(n.server.id, path, "menu");
 		});
 	};
-	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
+	const clickNew = (e: MouseEvent, n: Node, path: string, key: string, historyCwd?: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.click(e, newKey(key), () => newItems(n, path), () => app.prepareChat(n.server.id, path, "menu"));
+		rowMenu?.click(e, newKey(key), () => newItems(n, path, historyCwd), () => app.prepareChat(n.server.id, path, "menu"));
 	};
 	/** The workdir value `openIn` expects: "." for the server default, else the absolute path */
 
@@ -1025,7 +1032,6 @@
 	}
 	.list {
 		container: sidebar-list / inline-size;
-		--band: color-mix(in srgb, var(--text) 3.5%, var(--bg-side));
 		position: relative;
 		flex: 1;
 		min-height: 0;
@@ -1126,7 +1132,7 @@
 		opacity: 0;
 	}
 	:global(:where(.side) .dir:is([data-hovered], :has(:focus-visible)) .dirnew),
-	:global(:where(.side) .srvhead[data-hovered] .dirnew),
+	:global(:where(.side) .srvhead:is([data-hovered], :has(:focus-visible)) .dirnew),
 	:global(:where(.side) .dirnew:focus-visible) {
 		opacity: 1;
 	}
@@ -1134,16 +1140,19 @@
 	:global(:where(.side) .dirnew) {
 		opacity: 1;
 	}
-	/* touch rows are 40px (a finger needs more than 32); the 20px buttons keep the x 236 / 256 columns and their hit boxes are
-	   28 wide x the full row high, each grown 8px away from the other (the list button to the left, the "+" to the right
-	   into the row's padding), so the two boxes touch at x 246 but never overlap (the 44px .tap box overlapped by 24) */
-	:global(:where(.side) .dirnew.tap::after) {
-		width: 28px;
-		height: 40px;
-		transform: translate(calc(-50% + 4px), -50%);
+	/* Keep the + on its desktop axis. Give server actions separate touch targets. */
+	:global(:where(.side) .dir .dirnew.listbtn) { display: none; }
+	:global(:where(.side) .dirnew.tap) {
+		width: 36px;
+		height: 36px;
+		border-radius: var(--radius-sm);
 	}
-	:global(:where(.side) .dirnew.listbtn.tap::after) {
-		transform: translate(calc(-50% - 4px), -50%);
+	:global(:where(.side) .dirnew.tap:last-child) {
+		margin-right: -8px; /* compensate for the wider touch target */
+	}
+	:global(:where(.side) .dirnew.tap::after) {
+		width: 100%;
+		height: 40px;
 	}
 	}
 	:global(:where(.side) .dirnew.on) {
@@ -1195,14 +1204,14 @@
 	:global(:where(.side) .list .item.active) {
 		background: transparent;
 	}
-	/* the open tab: a soft even wash and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
+	/* The open tab gets one soft wash, not a second outline. */
 	:global(:where(.side) .list .slide-ind),
 	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
 		background: color-mix(in srgb, var(--text) 9%, transparent);
 	}
 	:global(:where(.side) .list .slide-ind) {
-		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
+		z-index: 1; /* keep the translucent wash above section dividers */
 	}
 	:global(:where(.side) .item.active .lead > svg) {
 		color: var(--text);

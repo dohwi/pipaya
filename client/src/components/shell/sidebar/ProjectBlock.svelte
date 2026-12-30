@@ -134,7 +134,7 @@
 			{/if}
 			{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" data-tip={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
 		{/if}
-		<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
+		<NewButton {n} historyCwd={single?.path} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded}
 		<div class="fold" class:single-tabs={!!single} class:projdirs={!single} in:collapseIn out:collapseOut>
@@ -173,7 +173,7 @@
 	.projblock.before::before,
 	.projblock.after::after {
 		left: 0;
-		right: 8px; /* ends at the card content edge (8px inside the block highlight, matching .dirblock) */
+		right: 8px; /* ends at the section content edge (8px inside the block highlight, matching .dirblock) */
 	}
 	.projblock.before::before {
 		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the project */
@@ -222,8 +222,7 @@
 		border-radius: var(--radius-sm);
 		padding: 0 4px 0 6px; /* alignment: the gap the chevron used to keep to the icon (14 + 6 = the 20px column step, x 28 -> 48) */
 		text-align: left;
-		color: var(--text-dim);
-		transition: color var(--motion-fast) var(--ease-std);
+		color: var(--text);
 	}
 	.proj.grabbable {
 		-webkit-user-select: none;
@@ -233,19 +232,10 @@
 	.proj.folded .projtoggle {
 		padding-right: 0; /* the count takes the "+" column, as on a folded folder */
 	}
-	.proj.cur .projtoggle,
-	.proj.shown .projtoggle {
-		color: var(--text);
-	}
 	/* the tab bar lists the whole project (or its folded row holds the open tab): its name reads as the open place */
 	.proj.cur .dname,
 	.proj.shown .dname {
 		font-weight: 700;
-	}
-	@media (hover: hover) {
-		.proj:global([data-hovered]) .projtoggle {
-			color: var(--text);
-		}
 	}
 	.dicon {
 		position: relative;
