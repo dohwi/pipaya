@@ -98,14 +98,6 @@
 
 <style>
 	.details { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; }
-	/* Share the three comparison columns even when the version strings differ in length. */
-	.details:has(.with-server) {
-		display: grid;
-		grid-template-columns: minmax(0, max-content) minmax(0, max-content) auto;
-		text-align: left;
-	}
-	.details:has(.with-server) > :global(*) { grid-column: 1 / -1; min-width: 0; }
-	.details:has(.with-server) > :global(.versions) { grid-template-columns: subgrid; }
 	.with-server ~ .actions { margin-top: 12px; }
 	.with-server {
 		align-self: stretch;
