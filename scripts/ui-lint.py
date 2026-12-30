@@ -344,6 +344,10 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "picker", "Mark the current single choice with the shared inset fill"))
             if f.name in {"Select.svelte", "PickerOption.svelte", "Palette.svelte"} and re.search(r'<Icon\s+name="check"', text):
                 hits.append((str(f.relative_to(ROOT)), "picker", "Do not reserve a check column for the current choice"))
+        if f.name == "QuestionReply.svelte":
+            answer = re.search(r"\.btn\.opt\.choice-inset\)\s*\{([^}]+)", f.read_text(encoding="utf-8"))
+            if not answer or not all(rule in answer[1] for rule in ("border-color: var(--ok)", "background-color: var(--ok-soft)", "color: var(--ok)")):
+                hits.append((str(f.relative_to(ROOT)), "picker", "Match single answers to the green progress indicator"))
         if f.name == "ModelField.svelte":
             level = re.search(r'<Select\s+[^>]*\banchor=\{quick\?\.el', text)
             if level and not re.search(r'\bcenterMenu\b', level[0]):
