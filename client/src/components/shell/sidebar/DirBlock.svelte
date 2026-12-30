@@ -182,14 +182,15 @@
 		display: flow-root;
 		margin-right: -8px; /* the row wash extends 8px past the content; keep it inside the animated clip */
 		padding-right: 8px;
+		padding-bottom: var(--section-gap, 0px);
 	}
 	/* Reveal a lone chat from its centre so the clip reaches the icon and text together. */
 	.fold:has(> :global(.tab:only-child)) {
 		align-content: unsafe center;
 	}
 	/* An open folder keeps 8px before the next block (this 4px + the next header's 4px). */
-	.dirblock:not(.inproj):not(:last-child) > .fold {
-		padding-bottom: 4px;
+	.dirblock:not(.inproj):not(:last-child):not(:has(+ :global(.dirblock.nested))) {
+		--section-gap: 4px;
 	}
 	.dir.grabbable {
 		cursor: grab;
@@ -360,10 +361,16 @@
 	.guide {
 		left: -9px; /* same axis after the single 20px step */
 		top: calc(-1 * var(--bridge));
-		height: calc(var(--mid) + var(--bridge) - 4px); /* last child: stop where the elbow begins */
+		height: calc(var(--mid) + var(--bridge) - 4px); /* empty or folded: stop at the heading elbow */
 	}
 	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
 		height: auto;
+	}
+	/* Follow the fold height to the last visible conversation's centre, excluding
+	   its 1px row margin and the optional gap before the next section. */
+	.dirblock:not(:has(+ :global(.dirblock.subhead))):has(> .fold) > .guide {
+		height: auto;
+		bottom: calc(var(--mid) + 1px + var(--section-gap, 0px));
 	}
 	.guide::after {
 		content: "";
@@ -381,9 +388,6 @@
 	}
 	.dirblock.subhead > .dir {
 		margin-top: 0;
-	}
-	.dirblock:not(.inproj):has(+ :global(.dirblock.nested)) > .fold {
-		padding-bottom: 0;
 	}
 	.dirblock:not(.subhead) .dir:not(.cur) .dname {
 		font-weight: 600;

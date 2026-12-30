@@ -3386,6 +3386,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 assert abs(xs[1] - xs[0] - 20) < 0.5 and abs(xs[2] - xs[1]) < 0.5, xs
                 expect(parent_row.locator(".trunk")).to_have_count(1)
                 expect(sub.locator(".guide")).to_have_count(1)
+                # Let the folder finish opening. Its heading elbow stays in place, but
+                # the section guide must reach the centre of the final conversation.
+                page.wait_for_function("""el => {
+                    const guide = el.querySelector('.guide').getBoundingClientRect();
+                    const last = [...el.querySelectorAll('.item')].at(-1).getBoundingClientRect();
+                    return Math.abs(guide.bottom - (last.top + last.bottom) / 2) < 1;
+                }""", arg=sub.element_handle())
                 plus_x = [block.locator(".dirnew:not(.listbtn)").bounding_box()["x"] for block in (parent_row, row, sub)]
                 assert max(plus_x) - min(plus_x) < 0.5, plus_x
                 child.press("ArrowLeft")
