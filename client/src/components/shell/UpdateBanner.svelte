@@ -80,11 +80,13 @@
 				<p class="note">{android ? t("앱에서 업데이트를 내려받아 설치합니다. Android에서 확인을 요청하면 안내에 따라 주세요.") : t("업데이트는 서명을 확인한 뒤 설치하고 앱을 다시 시작합니다.")}</p>
 				{#if updater.error}<Notice tone="danger" size="sm">{updater.error}</Notice>{/if}
 				{#if updater.serverOffer}
-					<div class="with-server">
-						<strong>{t("서버도 함께 업데이트")}</strong>
-						<Switch checked={serverUpdater.withApp} describedby={serverUpdater.withApp ? "server-update-hint" : undefined} label={t("서버도 함께 업데이트")} onchange={(on) => serverUpdater.setWithApp(on)} />
+					<div class="server-option">
+						<div class="with-server">
+							<strong>{t("서버 함께 업데이트")}</strong>
+							<Switch checked={serverUpdater.withApp} describedby={serverUpdater.withApp ? "server-update-hint" : undefined} label={t("서버 함께 업데이트")} onchange={(on) => serverUpdater.setWithApp(on)} />
+						</div>
+						{@render serverVersions()}
 					</div>
-					{@render serverVersions()}
 					{#if serverUpdater.withApp}<p id="server-update-hint">{t("대화 중이면 서버는 대화가 끝난 뒤 업데이트합니다.")}</p>{/if}
 				{/if}
 				<div class="actions">
@@ -98,15 +100,22 @@
 
 <style>
 	.details { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; }
-	.with-server ~ .actions { margin-top: 12px; }
-	.with-server {
+	.server-option ~ .actions { margin-top: 12px; }
+	.server-option {
 		align-self: stretch;
+		display: grid;
+		grid-template-columns: minmax(0, max-content);
+		justify-content: center;
+		gap: 8px;
+		padding-top: 12px;
+		border-top: 1px solid var(--border);
+	}
+	.server-option :global(.versions) { justify-content: space-between; }
+	.with-server {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		text-align: left;
-		padding-top: 12px;
-		border-top: 1px solid var(--border);
 		gap: 12px;
 		font-size: var(--fs-sm);
 		line-height: 20px;
