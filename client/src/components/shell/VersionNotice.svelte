@@ -49,7 +49,11 @@
 			{:else}
 				{t("서버가 앱보다 오래된 버전입니다. 서버에서 업데이트를 실행하세요 (install.sh update)")}
 			{/if}
-			{#if serverUpdater.error}<span class="err">{serverUpdater.error}</span>{/if}
+			{#if kind === "update-app" && updater.phase !== "restart-error" && updater.error}
+				<span class="err">{updater.error}</span>
+			{:else if kind === "update-server" && serverUpdater.error}
+				<span class="err">{serverUpdater.error}</span>
+			{/if}
 		</span>
 		{#if kind === "update-app" && updater.supported && updater.phase !== "restart-error"}
 			<button type="button" class="act" disabled={updater.phase === "checking"} aria-busy={updater.phase === "checking" || undefined} onclick={updateApp}>{updater.phase === "checking" ? t("확인 중…") : t("업데이트 확인")}</button>
@@ -59,7 +63,7 @@
 				<button type="button" class="act" onclick={cancelUpdate}>{t("대기 취소")}</button>
 			{:else}
 				<button type="button" class="act" disabled={busy} aria-busy={busy || undefined} onclick={updateServer}>
-					{busy ? t("서버를 업데이트하는 중…") : t("서버 업데이트")}
+					{busy ? serverUpdater.progressLabel || t("확인 중…") : t("서버 업데이트")}
 				</button>
 			{/if}
 		{/if}
@@ -74,6 +78,7 @@
 		--tone: var(--warn);
 		pointer-events: auto;
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px;
 		min-height: 44px;
@@ -88,7 +93,7 @@
 		--tone: var(--danger);
 	}
 	.msg {
-		flex: 1;
+		flex: 1 1 160px;
 		min-width: 0;
 		overflow-wrap: anywhere;
 		word-break: keep-all;
@@ -98,14 +103,16 @@
 		color: var(--danger);
 	}
 	.pending {
-		flex: none;
-		white-space: nowrap;
+		max-width: 100%;
+		white-space: normal;
+		overflow-wrap: anywhere;
 		color: var(--text-dim);
 	}
 	/* the action is a bold underlined word, like the one in a Notice (Notice.svelte): no box to strand on the tinted strip */
 	.act {
-		flex: none;
-		white-space: nowrap;
+		max-width: 100%;
+		white-space: normal;
+		overflow-wrap: anywhere;
 		padding: 0 4px;
 		background: none;
 		border: 0;

@@ -14,12 +14,11 @@
 	const available = $derived(updater.phase === "available");
 	const permission = $derived(updater.phase === "ready-install");
 	const failed = $derived(updater.phase === "error" || updater.phase === "install-error");
+	const restart = $derived(updater.phase === "restart-error");
+	const hasTarget = $derived(available || downloading || permission || updater.phase === "install-error" || restart);
 	const status = $derived(
-		updater.phase === "restart-error" ? t("앱을 다시 열어 주세요")
-		: permission ? t("설치를 허용해 주세요")
-		: updater.phase === "ready" ? t("재시작하는 중…")
-		: downloading ? t("업데이트를 내려받는 중…")
-		: available ? t("새 버전")
+		restart || updater.phase === "ready" ? t("설치됨")
+		: hasTarget ? t("새 버전")
 		: updater.upToDate ? t("최신 버전")
 		: t("현재 버전"),
 	);
@@ -29,7 +28,10 @@
 	<div class="section-label head">{t("앱 업데이트")}</div>
 	<div class="summary">
 		<div role="status">
-			<VersionSummary {status} current={updater.current} target={available || downloading || permission ? updater.version : ""} canary={IS_CANARY} />
+			{#if downloading || permission}
+				<div class="phase">{permission ? t("설치를 허용해 주세요") : updater.progressLabel}</div>
+			{/if}
+			<VersionSummary {status} current={updater.current} target={hasTarget ? updater.version : ""} canary={IS_CANARY} />
 		</div>
 		{#if available || permission}
 			<Button size="sm" variant="update" onclick={() => updater.showOffer()}>{permission ? t("설치 안내") : t("업데이트")}</Button>
@@ -58,6 +60,7 @@
 		padding-bottom: 16px;
 		border-bottom: 1px solid var(--border);
 	}
-	.summary > div { min-width: 0; }
+	.summary > div { min-width: 0; max-width: 100%; }
+	.phase { margin-bottom: 8px; font-size: var(--fs-sm); line-height: 20px; }
 	.summary :global(.btn) { margin-left: auto; border-radius: var(--radius-pill); }
 </style>

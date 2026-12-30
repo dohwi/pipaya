@@ -173,12 +173,13 @@ describe("update offers and Android install results", () => {
 		const js = new Bun.Transpiler({ loader: "ts" }).transformSync(ts);
 		const events = new EventTarget();
 		const doc = Object.assign(events, { visibilityState: "visible" });
-		const create = new Function("$state", "isTauri", "localStorage", "document", "t", "LocalizedError", "prepareUpdateWindows", "flushUpdateDrafts", `${js}\nreturn updater;`);
+		const server = { available: false, withApp: true, progressLabel: "", error: "", apply: async () => "updated" };
+		const create = new Function("serverUpdater", "$state", "isTauri", "localStorage", "document", "t", "LocalizedError", "prepareUpdateWindows", "flushUpdateDrafts", `${js}\nreturn updater;`);
 		const saves = { windows: true, drafts: true, prepared: false, flushed: false };
-		const app = create((v: unknown) => v, () => false, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s, Error, async () => { saves.prepared = true; return saves.windows; }, async () => { saves.flushed = true; return saves.drafts; });
+		const app = create(server, (v: unknown) => v, () => false, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s, Error, async () => { saves.prepared = true; return saves.windows; }, async () => { saves.flushed = true; return saves.drafts; });
 		app.desktopTarget = () => ({ checked: true, local: null, sending: false });
 		app.phase = "downloading";
-		return { app, doc, saves };
+		return { app, doc, saves, server };
 	}
 
 	test("silent launch checks keep an offer for settings, without suppressing manual checks", () => {
@@ -279,6 +280,42 @@ describe("update offers and Android install results", () => {
 			expect(events).toEqual(["download", cause === "idle" ? "install" : "close"]);
 			expect(app.phase).toBe(cause === "idle" ? "restart-error" : "install-error");
 		}
+	});
+
+	test("server progress is scoped to its step and a failure does not block the app", async () => {
+		const { app, server } = fixture();
+		app.found("2.0.0", true);
+		app.connection = () => ({ api: {} });
+		server.available = true;
+		server.progressLabel = "서버를 업데이트하는 중…";
+		const labels: string[] = [];
+		server.apply = async () => {
+			labels.push(app.progressLabel);
+			server.error = "offline";
+			return "failed";
+		};
+		app.update = { download: async () => labels.push(app.progressLabel), install: async () => labels.push(app.progressLabel) };
+		await app.install();
+		expect(labels).toEqual([server.progressLabel, "업데이트를 내려받는 중…", "설치하는 중…"]);
+		expect(app.serverStep).toBe("failed");
+	});
+
+	test("desktop shows distinct check, download and install steps for the same Canary offer", async () => {
+		const { app } = fixture();
+		app.found("2.0.0-canary.123", true);
+		const labels: string[] = [];
+		app.desktopTarget = () => {
+			labels.push(app.progressLabel);
+			return { checked: true, local: null, sending: false };
+		};
+		app.update = {
+			download: async () => labels.push(app.progressLabel),
+			install: async () => labels.push(app.progressLabel),
+		};
+		await app.install();
+		expect(labels).toEqual(["확인하는 중…", "업데이트를 내려받는 중…", "확인하는 중…", "확인하는 중…", "설치하는 중…"]);
+		expect(app.progressLabel).toBe("");
+		expect(app.version).toBe("2.0.0-canary.123");
 	});
 
 	test("desktop download failures keep the dialog open; restart failures never reinstall", async () => {
