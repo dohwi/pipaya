@@ -24,6 +24,7 @@ import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-ca
 import { ModelIcons } from "./model-icons.ts";
 import { ASK_USER_TOOL, DEFAULT_TOOLS, TOGGLEABLE_TOOLS, isInside } from "./tools.ts";
 import { DEFAULT_STALL_MINUTES, MAX_CONCURRENT_SUBAGENTS, MAX_SUBAGENT_MINUTES, MAX_SUBAGENT_TURNS, NO_LIMIT } from "./subagents.ts";
+import { thinkingLabel } from "./shared/thinking.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
 import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
@@ -838,7 +839,7 @@ export class Configuration {
 			if (!m.defaultThinkingLevel) continue;
 			if (!m.reasoning || m.imageGeneration) throw badRequest(`${m.id.trim()}: only a reasoning model can have a default thinking level`);
 			const levels = getSupportedThinkingLevels({ reasoning: true, thinkingLevelMap: thinkingMapFor(this.catalog, input.api, m) } as Model<any>);
-			if (!levels.includes(m.defaultThinkingLevel)) throw badRequest(`${m.id.trim()}: the default thinking level must be one of ${levels.join(", ")}`);
+			if (!levels.includes(m.defaultThinkingLevel)) throw badRequest(`${m.id.trim()}: the default thinking level must be one of ${levels.map(thinkingLabel).join(", ")}`);
 		}
 	}
 

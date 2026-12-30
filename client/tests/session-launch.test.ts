@@ -211,5 +211,5 @@ test("launch previews reflect the resolved connection, CLI model and options", (
 	expect(label).toContain("Effective CLI model");
 	const fallback = resolveLaunch({ default: { provider: "gone" } }, choices, models, serverDefault);
 	expect(launchPreview(fallback!, models, choices)).toContain("Studio API");
-	expect(launchPreview({ ...api, thinkingLevel: "high", serviceTier: "priority" }, models, choices)).toContain("high · fast");
+	expect(launchPreview({ ...api, thinkingLevel: "high", serviceTier: "priority" }, models, choices)).toContain("High · fast");
 });

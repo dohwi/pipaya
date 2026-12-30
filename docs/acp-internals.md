@@ -91,7 +91,7 @@ A tool start carries the complete arguments. Progress can omit unchanged argumen
 
 ## Subagents on a CLI
 
-For a `delegate` invoked through the bridge, the running card shows the resolved model when the call and its arguments match uniquely in the current turn. This live hint is not persisted; final details still require a unique match over the whole turn.
+For a `delegate` invoked through the bridge, the running card shows the resolved model and thinking level when the call and its arguments match uniquely in the current turn. This live hint is not persisted; final details still require a unique match over the whole turn.
 
 Here the CLI is used **for inference only**. pipaya's loop runs the tools, under the role's allowlist, hooks and command guard. The CLI's own tools must stay disabled; if that cannot be guaranteed, the run must fail. The version and platform checks in `delegate-agy.ts` exist for this reason, so do not relax them without testing the real CLI. Limits and roles: [delegate.md](delegate.md).
 

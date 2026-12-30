@@ -44,10 +44,14 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 
 	app.get("/health", {
 		schema: { response: { 200: S.Health } },
-		handler: async (req) =>
-			auth.publicAuthed.has(req.raw)
-				? { ok: true, version: SERVER_VERSION, protocol: PROTOCOL_VERSION, minClientProtocol: MIN_CLIENT_PROTOCOL, uptimeMs: Date.now() - startedAt, runningSessions: sessions.runningCount, subscribers: bus.subscriberCount }
-				: { ok: true, version: SERVER_VERSION, protocol: PROTOCOL_VERSION, minClientProtocol: MIN_CLIENT_PROTOCOL },
+		handler: async (req) => ({
+			ok: true as const,
+			version: SERVER_VERSION,
+			protocol: PROTOCOL_VERSION,
+			minClientProtocol: MIN_CLIENT_PROTOCOL,
+			canary: updater.isCanary,
+			...(auth.publicAuthed.has(req.raw) ? { uptimeMs: Date.now() - startedAt, runningSessions: sessions.runningCount, subscribers: bus.subscriberCount } : {}),
+		}),
 	});
 
 	// A browser cannot send the Authorization header on EventSource/WebSocket: it asks for a one-time ticket here and

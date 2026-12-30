@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thinkingLabel } from "../../lib/thinking";
 	import { resultLinks } from "@shared/result-links";
 	import IconButton from "../ui/IconButton.svelte";
 	import { localeTag, t } from "../../lib/i18n";
@@ -98,7 +99,7 @@
 	const costLabel = $derived(formatCost(turnCost));
 	const took = $derived(parts.reduce((n, p) => n + (p.durationMs ?? 0), 0));
 	/** The reasoning level the reply ran at: "off" for a model that cannot think (it ignores the session's level). */
-	const level = $derived(tailModel && !tailModel.reasoning ? "off" : (tail?.thinkingLevel ?? ""));
+	const level = $derived(thinkingLabel(tailModel && !tailModel.reasoning ? "off" : tail?.thinkingLevel));
 	/** Speed label when non-default (or when OpenRouter fell back to another tier than requested). */
 	const speed = $derived(replySpeed(parts, tail));
 	const hasSpeed = $derived(speed.kind !== "none");

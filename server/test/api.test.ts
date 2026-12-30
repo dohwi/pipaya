@@ -423,7 +423,7 @@ describe("auth & meta", () => {
 		const r = await api("GET", "/health", undefined, {});
 		expect(r.status).toBe(200);
 		// versions are public on purpose (a client reads them before it has a token); load figures are not
-		expect(Object.keys(r.json).sort()).toEqual(["minClientProtocol", "ok", "protocol", "version"]);
+		expect(Object.keys(r.json).sort()).toEqual(["canary", "minClientProtocol", "ok", "protocol", "version"]);
 		const owner = await api("GET", "/health");
 		expect(owner.json.ok).toBe(true);
 		expect(typeof owner.json.runningSessions).toBe("number");

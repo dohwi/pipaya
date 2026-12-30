@@ -68,6 +68,33 @@ function metadata({ canary, sha, version, run, runNumber, product }) {
 	return { name: `${canary ? 'Canary' : 'Stable'} client build (v${version})`, body, prerelease: canary, draft: false };
 }
 
+// Source servers learn the CI build number behind a commit from these additive
+// lightweight refs. A missing tag is created; an existing one is only verified
+// and never moved. Failures warn: the public release is already committed, so a
+// tag problem must not trigger a rollback.
+async function tagBuilds({ git, repo, core, tags }) {
+	const failures = [];
+	for (const [version, sha] of new Map(tags)) {
+		const ref = `refs/tags/server-build/${version}`;
+		try {
+			let existing;
+			try {
+				existing = (await git.getRef({ ...repo, ref: ref.slice(5) })).data.object;
+			} catch (error) {
+				if ((error.status ?? error.response?.status) !== 404) throw error;
+			}
+			if (existing) {
+				check(existing.type === 'commit', `${ref} is not a lightweight commit tag`);
+				check(existing.sha === sha, `${ref} points at ${existing.sha}, not ${sha}`);
+			}
+			else await git.createRef({ ...repo, ref, sha });
+		} catch (error) {
+			failures.push(`${ref} (${error.message})`);
+		}
+	}
+	if (failures.length) core.warning(`Could not verify build tags: ${failures.join('; ')}`);
+}
+
 function verifyFile(asset, expected) {
 	check(asset && asset.state === 'uploaded' && asset.size === expected.size && asset.digest === expected.digest,
 		`Asset mismatch: ${expected.name}`);
@@ -137,6 +164,10 @@ module.exports = async function publish({ github, context, core, tag, version, r
 	check(compareBase(next.base, previous.base) >= 0 && runNumber >= oldRun, 'Version or run regression');
 	if (oldVersion === version) check(sha === oldSha, 'Same version with different SHA');
 	else check(runNumber > oldRun, 'Run must increase');
+	// Only canary builds carry a CI build number; stable versions are not builds.
+	const buildTags = async () => {
+		if (canary) await tagBuilds({ git, repo, core, tags: [[oldVersion, oldSha], [version, sha]] });
+	};
 	async function checkDownloads(assets, version) {
 		const files = new Map(assets);
 		for (const name of names) {
@@ -160,6 +191,7 @@ module.exports = async function publish({ github, context, core, tag, version, r
 	if (oldVersion === version) {
 		for (const file of files.values()) verifyFile(original.get(file.name), file);
 		await checkTip();
+		await buildTags();
 		core.notice(`Already published ${tag} ${version} at ${sha}`);
 		return;
 	}
@@ -266,6 +298,7 @@ module.exports = async function publish({ github, context, core, tag, version, r
 		throw new Error(`Previous ${tag} release restored: ${error.message}`);
 	}
 	// Commit point. Never roll back to a partially deleted backup set.
+	await buildTags();
 	try { await cleanup(original.values()); } catch (error) {
 		throw new Error(`Published ${tag}, backup cleanup failed (${prefix}); inspect before retry: ${error.message}`);
 	}

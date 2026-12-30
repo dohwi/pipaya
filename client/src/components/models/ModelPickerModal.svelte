@@ -20,7 +20,7 @@
 	import { accountModelsFor, autoModelFor, cliValue, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { serialSaves } from "../../lib/serial-saves";
-	import { availableThinkingLevels, clampThinkingLevel } from "../../lib/thinking";
+	import { availableThinkingLevels, clampThinkingLevel, thinkingLabel } from "../../lib/thinking";
 	import { type ModelInfo, type ProviderInfo, type ThinkingLevel } from "../../lib/types";
 
 	/**
@@ -393,7 +393,7 @@
 					{/if}
 					{#if reasoning && sel}
 						<span class="opt-label">{t("추론")}</span>
-						<Segmented scale size="sm" label={t("추론 강도")} options={available.map(id => ({ id, label: id, level: id }))} value={shownLvl} onchange={strength} autofocus={opening === "level"} />
+						<Segmented scale size="sm" label={t("추론 강도")} options={available.map(id => ({ id, label: thinkingLabel(id), level: id }))} value={shownLvl} onchange={strength} autofocus={opening === "level"} />
 					{/if}
 					{#if showsTier && info}
 						{#key info.provider + ":" + info.id}<TierOptions inline label={t("속도")} api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}

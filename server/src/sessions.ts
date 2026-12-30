@@ -4568,7 +4568,7 @@ export class SessionManager {
 			if (this.live.get(id) !== chat) throw badRequest("Tool is not available in this session");
 			if (!this.bridgeToolNames(id).includes(name)) throw this.bridgeUnavailable(id, name);
 			// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
-			const result = await tool.execute(toolCallId, params, signal, name === DELEGATE_TOOL ? (partial) => bridgeDone.progress(partial.details?.model) : undefined);
+			const result = await tool.execute(toolCallId, params, signal, name === DELEGATE_TOOL ? (partial) => bridgeDone.progress(partial.details?.model, partial.details?.thinking) : undefined);
 			// a delegate's model, turns and token usage go onto the CLI's card of the call (session totals read them there)
 			if (name === DELEGATE_TOOL) details = result.details;
 			signal.throwIfAborted();
@@ -4825,7 +4825,7 @@ export class SessionManager {
 	 * `delegate`: a one-off subagent run. The subagent is a bare Agent that is never stored, so it is no session and shows in no list;
 	 * only its final text goes back to the parent. Limits are enforced here and reported as conflicts, never dropped silently.
 	 */
-	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | null; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void) {
+	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | null; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string, thinking: ThinkingLevel) => void) {
 		const rec = this.store.get(sessionId);
 		if (!rec) throw notFound("session");
 		let requestedThinking: ThinkingLevel | undefined;
@@ -4988,7 +4988,7 @@ export class SessionManager {
 		});
 		const report = (activity = "") => {
 			const active = agent.state.model;
-			progress(activity ? `${def.name}: ${activity}` : "", `${active.provider}/${active.id}`);
+			progress(activity ? `${def.name}: ${activity}` : "", `${active.provider}/${active.id}`, agent.state.thinkingLevel);
 		};
 		const toolHolds = new Map<string, () => void>();
 		agent.subscribe((e) => {
@@ -5050,8 +5050,8 @@ export class SessionManager {
 								systemPrompt = delegatePrompt(fbModel);
 								const [head, ...rest] = agent.state.messages;
 								if (head?.role === "system") agent.state.messages = [{ ...head, content: systemPrompt } as AgentMessage, ...rest];
-								report();
 								agent.state.thinkingLevel = callThinkingLevel(fb.thinkingLevel ?? this.subagentThinking(rec, requestedThinking, def.thinking, fb.provider, fb.model), fbModel);
+								report();
 								await agent.continue();
 							},
 						});

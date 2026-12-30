@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thinkingLabel } from "../../lib/thinking";
 	import { CATALOG_ID_MAX } from "@shared/catalog-id";
 	import { catalogIdError, catalogIdHint } from "../../lib/catalog-id";
 	import { untrack } from "svelte";
@@ -304,7 +305,7 @@
 									{#if r.enabled && r.overridden}<Badge size="sm" tone="warn">{t("프로젝트 역할이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet sub()}
-									{@const summary = r.description || [r.thinking, r.maxTurns > 0 && t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
+									{@const summary = r.description || [thinkingLabel(r.thinking), r.maxTurns > 0 && t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
 									<span data-tip={summary}>{summary}</span>
 								{/snippet}
 								{#snippet trail()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}

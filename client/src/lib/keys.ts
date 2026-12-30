@@ -333,7 +333,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "cycleThinking",
     label: msg("추론 강도 순환"),
-    hint: msg("minimal → … → max, 끝에서 처음으로 돌아갑니다"),
+    hint: msg("Minimal → … → Max, 끝에서 처음으로 돌아갑니다"),
     default: "Shift+Tab",
   },
   {

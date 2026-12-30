@@ -38,6 +38,8 @@ function fake(tag = 'latest', version = tag === 'latest' ? '0.13.0' : '0.12.8-ca
 	};
 	const state = {
 		tag: oldSha, tip: newSha, release, stable: '0.12.8', ancestry: 'ahead',
+		tags: new Map<string, string>(),
+		warnings: [] as string[],
 		onCall: (_op: string, _n: number, _after: boolean) => {},
 	};
 	const log: string[] = [];
@@ -52,8 +54,19 @@ function fake(tag = 'latest', version = tag === 'latest' ? '0.13.0' : '0.12.8-ca
 		return { data };
 	}
 	const git = {
-		getRef: ({ ref }: any) => call(ref, () => ({ object: { type: 'commit', sha: ref.startsWith('heads/') ? state.tip : state.tag } })),
+		getRef: ({ ref }: any) => call(ref, () => {
+			if (!ref.startsWith('tags/server-build/')) {
+				return { object: { type: 'commit', sha: ref.startsWith('heads/') ? state.tip : state.tag } };
+			}
+			const sha = state.tags.get(`refs/${ref}`);
+			if (!sha) throw Object.assign(new Error('Not Found'), { status: 404 });
+			return { object: { type: 'commit', sha } };
+		}),
 		updateRef: ({ sha }: any) => call('tag', () => { state.tag = sha; }),
+		createRef: ({ ref, sha }: any) => call('buildtag', () => {
+			if (state.tags.has(ref)) throw new Error('Reference already exists');
+			state.tags.set(ref, sha);
+		}),
 	};
 	const repos = {
 		getReleaseByTag: (args: any) => call('read:' + args.tag, () => args.tag === tag ? release : { body: `Version: ${state.stable}` }),
@@ -78,13 +91,14 @@ function fake(tag = 'latest', version = tag === 'latest' ? '0.13.0' : '0.12.8-ca
 		}),
 	};
 	const actions = { getWorkflowRun: () => call('workflow', () => ({ head_sha: oldSha, run_number: 483 })) };
-	const run = () => publish({ github: { rest: { repos, git, actions } }, core: { notice() {} }, tag, version, context,
+	const run = () => publish({ github: { rest: { repos, git, actions } }, tag, version, context,
+		core: { notice() {}, warning: (message: string) => { state.warnings.push(message); } },
 		read: (path: string) => candidate.get(path.replace(/^release-assets\//, '')) });
-	const snapshot = () => structuredClone({ release, tag: state.tag });
+	const snapshot = () => structuredClone({ release, tag: state.tag, builds: [...state.tags] });
 	return { run, state, snapshot, candidate, context, log, content };
 }
 
-const writes = (log: string[]) => log.filter(op => ['upload', 'rename', 'tag', 'metadata', 'delete'].includes(op));
+const writes = (log: string[]) => log.filter(op => ['upload', 'rename', 'tag', 'metadata', 'delete', 'buildtag'].includes(op));
 
 for (const tag of ['latest', 'canary']) {
 	test(`${tag}: preserve all eight public URLs; verify before deleting; retry without writes`, async () => {
@@ -138,6 +152,92 @@ describe('fail closed before writing', () => {
 			expect(writes(f.log)).toEqual([]);
 		}
 	});
+});
+
+const builds = (name: string) => `refs/tags/server-build/${name}`;
+
+for (const [tag, version, oldVersion] of [['canary', '0.12.8-canary.484', '0.12.8-canary.483'], ['latest', '0.13.0', '0.12.8']] as const) {
+	test(`${tag}: immutable build tags for the previous and new release commit after the commit point`, async () => {
+		const f = fake(tag, version);
+		await f.run();
+		// Stable has no CI build number, so it must never publish one.
+		const expected = tag === 'canary' ? [[builds(oldVersion), oldSha], [builds(version), newSha]] : [];
+		expect([...f.state.tags]).toEqual(expected);
+		expect(f.state.warnings).toEqual([]);
+		expect(f.log.filter(op => op === 'buildtag')).toHaveLength(expected.length);
+		for (const [ref] of expected) {
+			expect(f.log.indexOf(ref.slice(5))).toBeGreaterThan(f.log.lastIndexOf('metadata'));
+			expect(f.log.indexOf(ref.slice(5))).toBeGreaterThan(f.log.lastIndexOf('read:' + tag));
+		}
+		// The release tag itself is still the only ref that ever moves.
+		expect(f.log.filter(op => op === 'tag')).toHaveLength(1);
+	});
+}
+
+test('canary: rerun verifies existing build tags and creates none', async () => {
+	const f = fake('canary');
+	await f.run();
+	f.log.length = 0;
+	await f.run();
+	expect(f.state.warnings).toEqual([]);
+	expect(f.state.tags.size).toBe(2);
+	expect(writes(f.log)).toEqual([]);
+	expect(f.log).toContain(builds('0.12.8-canary.484').slice(5));
+});
+
+test('canary: create only the missing tag and keep an existing one untouched', async () => {
+	const f = fake('canary');
+	f.state.tags.set(builds('0.12.8-canary.483'), oldSha);
+	await f.run();
+	expect(f.state.warnings).toEqual([]);
+	expect(f.log.filter(op => op === 'buildtag')).toHaveLength(1);
+	expect(f.state.tags.get(builds('0.12.8-canary.483'))).toBe(oldSha);
+	expect(f.state.tags.get(builds('0.12.8-canary.484'))).toBe(newSha);
+});
+
+test('canary: a conflicting build tag warns, is never overwritten, and does not roll back', async () => {
+	const f = fake('canary');
+	const external = '3'.repeat(40);
+	f.state.tags.set(builds('0.12.8-canary.483'), external);
+	await f.run();
+	expect(f.state.tags.get(builds('0.12.8-canary.483'))).toBe(external);
+	expect(f.state.tags.get(builds('0.12.8-canary.484'))).toBe(newSha);
+	expect(f.state.warnings.join()).toContain(builds('0.12.8-canary.483'));
+	expect(f.state.tag).toBe(newSha);
+	expect(f.state.release.assets).toHaveLength(8);
+	expect(f.log).toContain('delete');
+});
+
+test('canary: a lost createRef response warns but keeps the published release', async () => {
+	const f = fake('canary');
+	f.state.onCall = (op, _n, after) => { if (op === 'buildtag' && after) throw new Error('injected'); };
+	await f.run();
+	expect(f.state.warnings.join()).toContain('Could not verify build tags');
+	expect(f.state.warnings.join()).toContain(builds('0.12.8-canary.484'));
+	expect(f.state.release.body).toContain(`Commit: ${newSha}`);
+	expect(f.state.tag).toBe(newSha);
+	expect(f.state.release.assets).toHaveLength(8);
+	expect(f.state.release.assets.some(a => a.name.startsWith('rolling-'))).toBe(false);
+});
+
+test('canary: an unexpected tag read error warns instead of overwriting', async () => {
+	const f = fake('canary');
+	f.state.onCall = (op, _n, after) => { if (op.startsWith('tags/server-build/') && !after) throw new Error('injected'); };
+	await f.run();
+	expect(f.state.warnings.join()).toContain('Could not verify build tags');
+	expect(f.log.filter(op => op === 'buildtag')).toEqual([]);
+	expect(f.state.tags.size).toBe(0);
+	expect(f.state.release.assets).toHaveLength(8);
+	expect(f.state.tag).toBe(newSha);
+});
+
+test('canary: no build tags before the commit point', async () => {
+	const f = fake('canary');
+	f.state.onCall = (op, n, after) => { if (op === 'metadata' && n === 1 && after) throw new Error('injected'); };
+	await expect(f.run()).rejects.toThrow('restored: injected');
+	expect(f.state.tags.size).toBe(0);
+	expect(f.log.filter(op => op === 'buildtag')).toEqual([]);
+	expect(f.state.warnings).toEqual([]);
 });
 
 test('tip advances during staging: discard only staged uploads', async () => {

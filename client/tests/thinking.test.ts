@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { availableThinkingLevels, clampThinkingLevel, createSerialQueue, startingThinkingLevel } from "../src/lib/thinking";
-import type { ModelInfo } from "../src/lib/types";
+import { availableThinkingLevels, clampThinkingLevel, createSerialQueue, startingThinkingLevel, thinkingLabel } from "../src/lib/thinking";
+import { THINKING_LEVELS, type ModelInfo } from "../src/lib/types";
 
 const deepseekFlash: ModelInfo = {
   provider: "openrouter",
@@ -107,4 +107,10 @@ describe("thinking level helpers", () => {
     expect(await p3).toBe(3);
     expect(trace).toEqual(["start-1", "end-1", "start-2", "start-3"]);
   });
+});
+
+test("thinking labels use display casing without changing IDs or unknown values", () => {
+  expect(THINKING_LEVELS.map(thinkingLabel)).toEqual(["Off", "Minimal", "Low", "Medium", "High", "XHigh", "Max"]);
+  expect(thinkingLabel(undefined)).toBe("");
+  expect(thinkingLabel("custom")).toBe("custom");
 });

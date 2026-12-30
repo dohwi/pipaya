@@ -1986,7 +1986,9 @@ describe("each account's models", () => {
 		try {
 			// what the CLI does not offer on a model cannot be saved: a strength on "small", a missing one, fast on "small"
 			expect((await put({ small: { defaultThinkingLevel: "high" } })).status).toBe(400);
-			expect((await put({ big: { defaultThinkingLevel: "medium" } })).status).toBe(400);
+			const rejected = await put({ big: { defaultThinkingLevel: "medium" } });
+			expect(rejected.status).toBe(400);
+			expect(JSON.stringify(rejected.json.error)).toContain("must be one of Low, High, Max");
 			expect((await put({ small: { defaultServiceTier: "priority" } })).status).toBe(400);
 			expect((await put({ big: { defaultServiceTier: "flex" } })).status).toBe(400);
 			expect((await put({ big: { name: "x".repeat(81) } })).status).toBe(400);

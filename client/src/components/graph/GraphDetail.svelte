@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thinkingLabel } from "../../lib/thinking";
 	import { app } from "../../lib/store.svelte";
 	import { localeTag, t } from "../../lib/i18n";
 	import { compact, duration, fullTime, tilde } from "../../lib/format";
@@ -349,7 +350,7 @@
 						<dt>{t("최대 출력")}</dt>
 						<dd><span class="mono">{compact(modelInfo.maxTokens)}</span></dd>
 						<dt>{t("추론")}</dt>
-						<dd>{#if modelInfo.thinkingLevels.length}<span class="mono">{modelInfo.thinkingLevels.join(" · ")}</span>{:else}{t("지원 안 함")}{/if}</dd>
+						<dd>{#if modelInfo.thinkingLevels.length}<span class="mono">{modelInfo.thinkingLevels.map(thinkingLabel).join(" · ")}</span>{:else}{t("지원 안 함")}{/if}</dd>
 						<dt>{t("이미지 입력")}</dt>
 						<dd>{modelInfo.vision ? t("지원") : t("지원 안 함")}</dd>
 						{#if !modelInfo.configured || !modelInfo.available}

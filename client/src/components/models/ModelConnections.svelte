@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thinkingLabel } from "../../lib/thinking";
 	import { untrack } from "svelte";
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
@@ -375,7 +376,7 @@
 					{:else if saved && shownInfo && !shownInfo.reasoning}
 						{t("이 모델은 추론을 지원하지 않아 추론 강도는 쓰이지 않습니다.")}
 					{:else if saved?.thinkingLevel}
-						{t("새 대화는 추론 강도 {level}로 시작합니다.", { level: saved.thinkingLevel })}
+						{t("새 대화는 추론 강도 {level}로 시작합니다.", { level: thinkingLabel(saved.thinkingLevel) })}
 					{:else if saved}
 						{t("추론 강도를 지정하지 않아 새 대화는 이 기기의 마지막 설정으로 시작합니다.")}
 					{/if}

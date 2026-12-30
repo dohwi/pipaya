@@ -13,7 +13,7 @@
 	import { getPane, paneModels } from "../../lib/pane";
 	import { settingsLink } from "../../lib/settings-link";
 	import { clip, duration, fullTime } from "../../lib/format";
-	import { delegateModelName, delegateModelRef, modelRefHintOf } from "../../lib/model-name";
+	import { delegateModelName, delegateModelRef, delegateThinking, modelRefHintOf } from "../../lib/model-name";
 	import { baseName, formatFileLine, splitFilePath } from "../../lib/files";
 	import { highlightCode, highlightLines, languageFromPath, onHighlightReady } from "../../lib/code-highlight";
 	import { computeLineDiff, lineCount } from "../../lib/line-diff";
@@ -222,6 +222,7 @@
 
 	const delegateTurns = $derived(name === "delegate" && typeof run.details?.turns === "number" ? (run.details.turns as number) : null);
 	const delegateRef = $derived(name === "delegate" ? delegateModelRef(run.details, args.model) : name === "subagent" ? str(args.model) : "");
+	const effort = $derived(name === "delegate" ? delegateThinking(run.details) : "");
 	const delegateHint = $derived(name === "delegate" ? modelRefHintOf(delegateRef) : "");
 	const delegateModel = $derived(name === "delegate" ? delegateModelName(paneModels(pane), delegateRef, failed, run.details) : delegateRef);
 	const summary = $derived(toolSummary(name, args, delegateModel));
@@ -576,6 +577,7 @@
 									<span class="delegate-model stat-range">
 										<RoleModelLogo model={delegateRef} />
 										<span class="jlabel" data-tip={delegateHint || delegateModel}>{delegateModel}</span>
+										{#if effort}<span>· {effort}</span>{/if}
 									</span>
 								{/if}
 								{#if delegateTurns != null}<span class="stat-range">{t("{n}턴", { n: delegateTurns })}</span>{/if}

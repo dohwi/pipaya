@@ -4,6 +4,7 @@ import { isTerminalId } from "../terminal";
 import { bareModelId } from "../model-name";
 import { isAcpProvider } from "../agent-family";
 import type { ThinkingLevel } from "../types";
+import { thinkingLabel } from "../thinking";
 import { LocalizedError, t } from "../i18n";
 
 /** What `sdk.panes` hands to extensions. Plain JSON only: nothing here may leak a token or a store object. */
@@ -197,7 +198,7 @@ export function paneAdapter(app: typeof AppStore): PaneAdapter {
       const target = model === undefined ? app.models.find(m => m.provider === s.provider && m.id === s.model) : app.models.find(m => m.provider === provider && m.id === model && m.configured && m.available !== false);
       if (model !== undefined && !target) fail(t("사용할 수 없는 모델입니다: {model}", { model: `${provider}/${model}` }));
       if (thinkingLevel !== undefined && target?.thinkingLevels && !target.thinkingLevels.includes(thinkingLevel as ThinkingLevel))
-        fail(t("이 모델이 지원하지 않는 추론 강도입니다: {level}", { level: thinkingLevel }));
+        fail(t("이 모델이 지원하지 않는 추론 강도입니다: {level}", { level: thinkingLabel(thinkingLevel) }));
       if (title !== undefined) await app.rename(id, title);
       const model_ = provider === undefined ? {} : { provider, model };
       if (provider !== undefined || thinkingLevel !== undefined) {

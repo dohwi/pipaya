@@ -373,7 +373,9 @@ describe("reasoning strengths of a custom model", () => {
 		const provider = "lv-messages", path = `/configuration/providers/${provider}`;
 		const save = (id: string, extra = {}) => api("PUT", path, { ...reasoning({ id, catalogId: null, ...extra }), api: "anthropic-messages" });
 		for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
-			expect((await save(id, { defaultThinkingLevel: "off" })).status).toBe(400);
+			const rejected = await save(id, { defaultThinkingLevel: "off" });
+			expect(rejected.status).toBe(400);
+			expect(JSON.stringify(rejected.body.error)).toContain("must be one of Low, Medium, High, XHigh, Max");
 			const saved = await save(id, { defaultThinkingLevel: "xhigh" });
 			expect(saved.status).toBe(200);
 			expect(saved.body.models[0].thinkingSource.levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
