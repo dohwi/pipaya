@@ -6,7 +6,7 @@ import { errorText } from "./api";
 import { dirSessions, workDir, type DirBlock } from "./nav";
 import { asWorkdir } from "./sidebar-model";
 import { workdirKey } from "./workdir-path";
-import type { PaletteSpec } from "./store-model";
+import type { PaletteAction, PaletteSpec } from "./store-model";
 
 /** Opening an existing working tree is navigation, not a move of the current conversation. */
 export function worktreeOpener(serverId: string, dirs: readonly DirBlock[]) {
@@ -101,28 +101,31 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 	if (list.length < 2) return browse();
 	const branch = current && (link.repos[current.path]?.branch ?? current.branch);
 	const here = current && [branch, tilde(current.path, home)].filter(Boolean).join(" · ");
+	const actions: PaletteAction[] = [{ label: t("다른 폴더 선택"), icon: "folder", run: browse }];
+	if (current) actions.push({ label: t("현재 폴더 찾기"), icon: "target", hint: here, revealCurrent: true });
+	if (moved) {
+		actions.push({ label: t("홈으로 복귀"), icon: "undo", hint: tilde(original.path, home), run: () => {
+			if (app.links[link.id] === link) move(original.path);
+		} });
+		if (canMoveHome !== false) actions.push({
+			label: t("홈으로 지정"), icon: "pin", run: () => confirmHome(),
+			hint: `${t("현재 폴더를 대화 홈으로 변경")} · ${t("서버 소유자만 변경할 수 있습니다")}`,
+		});
+	}
 	spec = {
 		title,
 		empty: msg("선택할 폴더가 없습니다"),
-		action: { label: t("다른 폴더 선택"), icon: "folder", run: browse },
-		items: [
-			...(moved ? [
-				{ id: current.path, title: t("현재 작업 폴더"), sub: here, current: true },
-				{ id: original.path, title: t("홈으로 복귀"), sub: tilde(original.path, home) },
-			] : []),
-			...list.filter(w => !moved || (!w.current && !w.home)).map((w) => ({
-				id: w.path,
-				title: w.branch ?? w.path.split(/[\\/]/).filter(Boolean).pop() ?? w.path,
-				sub: tilde(w.path, home),
-				tag: w.home ? t("대화 홈") : undefined,
-				current: w.current,
-			})),
-			...(moved && canMoveHome !== false ? [{ id: "__home__", title: t("현재 폴더를 대화 홈으로 변경"), sub: t("서버 소유자만 변경할 수 있습니다") }] : []),
-		],
+		actions,
+		items: list.filter(w => !moved || !w.home).map(w => ({
+			id: w.path,
+			title: (w.current ? branch : w.branch) ?? w.path.split(/[\\/]/).filter(Boolean).pop() ?? w.path,
+			sub: tilde(w.path, home),
+			tag: w.home ? t("대화 홈") : undefined,
+			current: w.current,
+		})),
 		onpick: (it) => {
 			if (app.links[link.id] !== link || it.current) return;
-			if (it.id !== "__home__") return move(it.id);
-			if (moved) confirmHome();
+			move(it.id);
 		},
 	};
 	app.palette = spec;

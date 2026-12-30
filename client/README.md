@@ -70,6 +70,7 @@ Follows the Material profile. Values live in one place, the `:root` tokens in `s
 - `src/lib/chat.svelte.ts`: folds REST history and SSE events into one transcript
 - `src/lib/api.ts`: typed REST client; event streams and terminal sockets open with a one-time ticket (`streamCredential`)
 - `src/lib/i18n.ts`, `src/lib/locales/`: UI language, English dictionary, language packs
+- `src/lib/ko-error.ts`: Korean display text for recognized errors. Keep status codes, paths and unrecognized details intact; never translate persisted logs.
 - `src/components/`, one folder per role:
   - `ui/`: building blocks that know nothing of the app (Button, Modal, Notice, Select, …; they do not import the store)
   - `shell/`: the frame: Header, TabBar, Pane, GroupView, Sidebar and its rows (`shell/sidebar/`), Palette, first-run screens

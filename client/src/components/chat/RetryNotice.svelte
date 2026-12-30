@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { localizeError } from "../../lib/ko-error";
 	import { modelDisplayName, providerDisplayName } from "../../lib/model-name";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
@@ -44,7 +45,7 @@
 			{/if}
 		</div>
 		{#if !retrying.offline}<div class="detail">{who ? t("모델 응답 없음: {who}", { who }) : t("모델 응답 없음")}</div>{/if}
-		{#if retrying.reason}<div class="reason">{retrying.reason}</div>{/if}
+		{#if retrying.reason}<div class="reason">{localizeError(retrying.reason)}</div>{/if}
 		{#snippet action()}
 			<span class="acts">
 				<Button size="sm" onclick={() => app.abort(pane.id)}>{t("중지")}</Button>

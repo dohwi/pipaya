@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { localizeError } from "../../lib/ko-error";
 	import AssetPreview from "../AssetPreview.svelte";
 	import DOMPurify from "dompurify";
 	import { onDestroy, onMount, tick, untrack } from "svelte";
@@ -60,7 +61,7 @@
 							: t("변경 묶음을 되돌렸습니다");
 				app.toast(msg, "ok", sessionId ?? undefined);
 			} else {
-				app.toast(`${t("변경 묶음 작업을 처리하지 못했습니다")}: ${res.error}`, "error", sessionId ?? undefined);
+				app.toast(`${t("변경 묶음 작업을 처리하지 못했습니다")}: ${localizeError(res.error)}`, "error", sessionId ?? undefined);
 			}
 		} finally {
 			hunkBusyIndex = null;
@@ -558,7 +559,7 @@
 				finishEdit();
 				app.toast(t("저장했습니다"), "ok", sessionId ?? undefined);
 			} else {
-				app.toast(`${t("저장하지 못했습니다")}: ${res.error}`, "error", sessionId ?? undefined);
+				app.toast(`${t("저장하지 못했습니다")}: ${localizeError(res.error)}`, "error", sessionId ?? undefined);
 			}
 		} finally {
 			editSaving = false;

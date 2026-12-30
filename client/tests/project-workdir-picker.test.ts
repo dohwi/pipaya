@@ -11,7 +11,7 @@ afterAll(() => setLang("en"));
 describe("buildProjectWorkdirItems", () => {
 	const dirLabel = (p: string) => p.split("/").filter(Boolean).at(-1) ?? p;
 
-	test("marks automatic first folder as current and omits reset when no explicit workdir is set", () => {
+	test("marks automatic first folder as current and lists folders only", () => {
 		const res = buildProjectWorkdirItems({
 			proj: { id: "p1", name: "Work", dirs: ["/home/u/a", "/home/u/b"] },
 			visibleDirs: [dir("/home/u/a"), dir("/home/u/b")],
@@ -24,13 +24,12 @@ describe("buildProjectWorkdirItems", () => {
 		expect(res.items.map((i) => ({ id: i.id, current: !!i.current }))).toEqual([
 			{ id: "d:/home/u/a", current: true },
 			{ id: "d:/home/u/b", current: false },
-			{ id: "__browse__", current: false },
 		]);
 		expect(res.items[0]?.sub).toContain("~/a");
 		expect(res.items[1]?.sub).toBe("~/b");
 	});
 
-	test("marks explicit member workdir as current and offers reset to automatic default", () => {
+	test("marks explicit member workdir as current ahead of other folders", () => {
 		const res = buildProjectWorkdirItems({
 			proj: { id: "p1", name: "Work", dirs: ["/home/u/a", "/home/u/b"], workdir: "/home/u/b" },
 			visibleDirs: [dir("/home/u/a"), dir("/home/u/b")],
@@ -41,12 +40,9 @@ describe("buildProjectWorkdirItems", () => {
 		expect(res.home).toBe("/home/u/b");
 		expect(res.autoHome).toBe("/home/u/a");
 		expect(res.items.map((i) => ({ id: i.id, current: !!i.current }))).toEqual([
-			{ id: "d:/home/u/a", current: false },
 			{ id: "d:/home/u/b", current: true },
-			{ id: "__browse__", current: false },
-			{ id: "__reset__", current: false },
+			{ id: "d:/home/u/a", current: false },
 		]);
-		expect(res.items[3]?.sub).toBe("~/a");
 	});
 
 	test("lists an external explicit workdir first as current ahead of member folders", () => {
@@ -63,8 +59,6 @@ describe("buildProjectWorkdirItems", () => {
 			{ id: "d:/home/u/mono", current: true },
 			{ id: "d:/home/u/mono/api", current: false },
 			{ id: "d:/home/u/mono/web", current: false },
-			{ id: "__browse__", current: false },
-			{ id: "__reset__", current: false },
 		]);
 	});
 });

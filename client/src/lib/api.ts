@@ -58,6 +58,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	WorkspaceInfo,
 	ThinkingLevel, ServiceTier,
 } from "./types";
+import { localizeError } from "./ko-error";
 import { LocalizedError, msg, t } from "./i18n";
 import { uid } from "./format";
 import type { AccountLimits } from "./account-limits";
@@ -1622,11 +1623,11 @@ export function errorText(e: unknown, fallback?: string): string {
 			const names = roles.map((r) => t(ROLE_LABELS[r.role] ?? r.role));
 			return names.length ? t("이 연결은 {list}에 쓰이고 있어 삭제할 수 없습니다. 먼저 다른 모델로 바꾸세요", { list: names.join(", ") }) : t("이 연결은 다른 설정에 쓰이고 있어 삭제할 수 없습니다. 먼저 다른 모델로 바꾸세요");
 		}
-		return e.message;
+		return localizeError(e.message);
 	}
 	const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
 	if (RAW_NETWORK.test(raw.trim())) return t("서버에 연결할 수 없습니다");
-	return raw || fallback || t("문제가 발생했습니다");
+	return localizeError(raw) || fallback || t("문제가 발생했습니다");
 }
 
 /** Throws if the server is unreachable or rejects the token. `/health` is public, so `/tools` proves the token. */
@@ -1647,11 +1648,11 @@ export function describeConnectError(e: unknown, baseUrl: string): string {
 		if (e.status === 401 || e.status === 403) return t("서버가 토큰을 거부했습니다. 토큰을 다시 확인하세요.");
 		if (e.code === "auth_throttled") return t("잘못된 토큰이 여러 번 들어와 잠시 막혔습니다. 1분 뒤 다시 시도하세요");
 		if (e.status === 0) return t("{url}에 연결할 수 없습니다. 주소와 서버 실행 여부를 확인하세요.", { url: baseUrl });
-		return e.message;
+		return localizeError(e.message);
 	}
 	if ((e as Error)?.name === "AbortError") return t("서버 응답 시간이 초과되었습니다.");
 	if (e instanceof TypeError) return t("{url}에 연결할 수 없습니다. 주소와 서버 실행 여부를 확인하세요.", { url: baseUrl });
-	return (e as Error)?.message || t("연결하지 못했습니다.");
+	return localizeError((e as Error)?.message ?? "") || t("연결하지 못했습니다.");
 }
 
 export interface StableSeedPreview {

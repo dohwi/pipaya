@@ -1,10 +1,11 @@
+import { tilde } from "./format";
 import { msg, t } from "./i18n";
 import type { DirBlock } from "./nav";
 import { manualRoot, projectHomeDir } from "./projects";
 import { buildProjectWorkdirItems } from "./project-workdir-model";
 import { leafName } from "./sidebar-model";
 import { app } from "./store.svelte";
-import type { PaletteSpec } from "./store-model";
+import type { PaletteAction, PaletteSpec } from "./store-model";
 
 /** Set a hand-made project's main working folder and notify the user. */
 export function setManualProjectWorkdir(serverId: string, projectId: string, path: string | null) {
@@ -52,39 +53,47 @@ export function pickProjectWorkdir(serverId: string, projectId: string, visibleD
 		dirLabel: (p) => app.sidebar.dirName(serverId, p) || leafName(p, wsHome),
 	});
 
+	const browse = () => {
+		const latest = app.sidebar.overrides(serverId).projects?.find((p) => p.id === projectId);
+		if (!latest) {
+			app.toast(t("프로젝트를 찾을 수 없습니다"), "error");
+			return;
+		}
+		const curHome = projectHomeDir({
+			root,
+			dirs,
+			repos,
+			manualDirs: latest.dirs,
+			manualWorkdir: latest.workdir,
+			serverRoot,
+		});
+		app.customDirPicker = {
+			serverId,
+			title: t("'{name}'의 기본 작업 폴더", { name: latest.name }),
+			initialPath: curHome,
+			confirmLabel: t("기본 작업 폴더로 지정"),
+			resetLabel: latest.workdir ? t("자동 설정으로") : undefined,
+			onpick: (picked) => setManualProjectWorkdir(serverId, projectId, picked),
+			onback: () => (app.palette = spec),
+			onreset: latest.workdir ? () => setManualProjectWorkdir(serverId, projectId, null) : undefined,
+		};
+	};
+	const actions: PaletteAction[] = [
+		{ label: t("다른 폴더 선택"), icon: "folder", hint: t("서버의 다른 폴더를 찾아서 고릅니다"), run: browse },
+	];
+	if (proj.workdir) actions.push({
+		label: t("자동 설정으로 되돌리기"), icon: "undo", hint: autoHome && autoHome !== "." ? tilde(autoHome, wsHome) : undefined,
+		run: () => setManualProjectWorkdir(serverId, projectId, null),
+	});
 	const spec: PaletteSpec = {
 		title: t("'{name}'의 기본 작업 폴더", { name: proj.name }),
 		empty: msg("선택할 폴더가 없습니다"),
+		actions,
 		items,
 		onpick: (it) => {
 			const latest = app.sidebar.overrides(serverId).projects?.find((p) => p.id === projectId);
 			if (!latest) {
 				app.toast(t("프로젝트를 찾을 수 없습니다"), "error");
-				return;
-			}
-			if (it.id === "__browse__") {
-				const curHome = projectHomeDir({
-					root,
-					dirs,
-					repos,
-					manualDirs: latest.dirs,
-					manualWorkdir: latest.workdir,
-					serverRoot,
-				});
-				app.customDirPicker = {
-					serverId,
-					title: t("'{name}'의 기본 작업 폴더", { name: latest.name }),
-					initialPath: curHome,
-					confirmLabel: t("기본 작업 폴더로 지정"),
-					resetLabel: latest.workdir ? t("자동 설정으로") : undefined,
-					onpick: (picked) => setManualProjectWorkdir(serverId, projectId, picked),
-					onback: () => (app.palette = spec),
-					onreset: latest.workdir ? () => setManualProjectWorkdir(serverId, projectId, null) : undefined,
-				};
-				return;
-			}
-			if (it.id === "__reset__") {
-				setManualProjectWorkdir(serverId, projectId, null);
 				return;
 			}
 			if (it.id.startsWith("d:")) {

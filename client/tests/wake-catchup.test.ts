@@ -3,7 +3,7 @@ import type { Api } from "../src/lib/api";
 import { loadRunes } from "./compile-runes";
 import { setLang } from "../src/lib/i18n";
 
-const { ChatState, formatRunError } = await loadRunes<typeof import("../src/lib/chat.svelte")>("chat.svelte", ["api", "i18n"]);
+const { ChatState, formatRunError } = await loadRunes<typeof import("../src/lib/chat.svelte")>("chat.svelte", ["api", "i18n", "ko-error"]);
 
 const assistant = (text: string, stopReason = "pending") => ({ role: "assistant", content: [{ type: "text", text }], stopReason, timestamp: Date.now() });
 
@@ -183,14 +183,15 @@ describe("catching up after the window was in the background", () => {
 		});
 	});
 
-	test("formatRunError localizes server shutdown / crash messages and preserves provider errors", () => {
+	test("formatRunError localizes server shutdown / crash messages and preserves unknown provider errors", () => {
 		setLang("ko");
 		expect(formatRunError("The run was interrupted because the server shut down.")).toBe("서버가 종료되어 작업이 중단되었습니다.");
 		expect(formatRunError("The run was interrupted because the server stopped unexpectedly.")).toBe("서버가 예기치 않게 멈춰 작업이 중단되었습니다.");
 		expect(formatRunError("Stopped: the same tool call was repeated 6 times in a row.")).toContain("6회 연속");
 		expect(formatRunError("Stopped: the same tool error repeated 5 times in a row.")).toContain("오류가 5회");
 		expect(formatRunError("Stopped: detected a repeating 3-step tool call cycle (3 times in a row).")).toContain("3단계");
-		expect(formatRunError("429 Too Many Requests")).toBe("429 Too Many Requests");
+		expect(formatRunError("429 Too Many Requests")).toContain("429 요청이 너무 많습니다");
+		expect(formatRunError("unknown provider detail")).toBe("unknown provider detail");
 		setLang("en");
 		expect(formatRunError("The run was interrupted because the server shut down.")).toBe("The run was interrupted because the server shut down.");
 	});
