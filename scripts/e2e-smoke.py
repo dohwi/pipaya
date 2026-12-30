@@ -499,6 +499,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
+            # A metric is a padded block even before hover, not a highlight tight against the glyphs.
+            metric = page.locator('.statusline .metrics button[data-icon="gauge"]').first
+            expect(metric).to_be_visible()
+            page.mouse.move(1, 1)
+            expect(metric).to_have_css("padding-inline", "8px")
+            def surface():
+                return metric.evaluate("b => getComputedStyle(b).backgroundColor")
+            rest = surface()
+            assert rest != "rgba(0, 0, 0, 0)"
+            bounds = metric.bounding_box()
+            metric.hover()
+            expect(metric).not_to_have_css("background-color", rest)
+            assert metric.bounding_box() == bounds, "metric moved on hover"
+            page.mouse.move(1, 1)
+
         def folder_menu():
             tree = page.locator('[data-part="workspace-tree"]')
             tree.get_by_role("button", name="파일 뷰어 펼치기").click()

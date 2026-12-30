@@ -207,6 +207,10 @@ def main():
                 row = "interrupt" if f.name == "AssistantMessage.svelte" else "notice-row"
                 if not re.search(rf"\.{row}\s*\{{[^{{}}]*container:\s*notice-actions\s*/\s*inline-size", nc):
                     hits.append((str(f.relative_to(ROOT)), "noticefit", f"Use the shared notice-actions container on .{row}"))
+            if f.name == "StatusItem.svelte":
+                base = re.search(r"\.b\s*\{([^{}]+)\}", nc)
+                if not base or not all(rule in base[1] for rule in ("padding: 4px 8px", "background: var(--bg-group)", "border-radius:")):
+                    hits.append((str(f.relative_to(ROOT)), "footerfit", "Group each metric on a padded badge even before hover"))
             if f.name == "StatusLine.svelte" and re.search(r'\[data-align[^]]*\]\s+\.metrics:not\(:has\(', nc):
                 hits.append((str(f.relative_to(ROOT)), "footerfit", "Collapse empty metrics independently of footer alignment"))
             if f.name == "SendControls.svelte":

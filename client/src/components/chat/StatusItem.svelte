@@ -70,7 +70,7 @@
 		color: inherit;
 		white-space: nowrap;
 		cursor: default;
-		transition: color var(--motion-feedback) var(--ease-std);
+		transition: color var(--motion-feedback) var(--ease-std), background-color var(--motion-feedback) var(--ease-std);
 	}
 	.b[data-icon="dollar"] {
 		gap: 0; /* The narrow dollar stroke leaves extra space inside the SVG. */
@@ -80,7 +80,10 @@
 	}
 	@media (hover: hover) {
 		button.b:hover {
-			background: var(--bg-hover);
+			background-color: var(--bg-active);
+		}
+		button.b:hover:not(.warn, .danger) {
+			color: var(--text);
 		}
 	}
 	button.b:focus-visible {
