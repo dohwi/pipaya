@@ -23,7 +23,7 @@ export interface PeerPulseInput {
 
 export interface PulseVisual {
 	done: boolean;
-	/** Fraction of the curve currently visible (`0..1`). */
+	/** Fraction of the route currently visible (`0..1`). */
 	reach: number;
 	/** Opacity of the violet line stroke (`0..1`). */
 	lineOpacity: number;
@@ -78,7 +78,7 @@ export function recordPulse(list: readonly PeerPulse[], input: PeerPulseInput, n
 	return next;
 }
 
-/** Travel duration in ms for a packet crossing a curve of `lengthPx`, matching delegate speed (clamped 0.6–1.2s). */
+/** Travel duration in ms for a packet crossing a route of `lengthPx`, matching delegate speed (clamped 0.6–1.2s). */
 export function pulseTravelMs(lengthPx: number): number {
 	const raw = (Math.max(0, lengthPx) / SPEED_PX_S) * 1000;
 	return Math.max(TRAVEL_MIN_MS, Math.min(TRAVEL_MAX_MS, raw));
@@ -87,7 +87,7 @@ export function pulseTravelMs(lengthPx: number): number {
 /**
  * Evaluate the visual state of one peer pulse at `now`.
  * - Existing spawn edge: highlights solid violet while the packet crosses (`0.6–1.2s`), flashes the end chevron, then fades back to dashed (`1.2s`, total ≤ 2.4s).
- * - Non-spawn pair (siblings / group send): grows a dashed violet curve (`0.26s`), fires the packet, lingers softly at `0.35` opacity (`3.2s`), then retracts.
+ * - Non-spawn pair (siblings / group send): grows a dashed violet route (`0.26s`), fires the packet, lingers softly at `0.35` opacity (`3.2s`), then retracts.
  * - Reduced motion: skips travel/growth and shows a brief static highlight + end chevron that fades by opacity only.
  */
 export function pulseVisual(pulse: PeerPulse, now: number, lengthPx: number, hasSpawnEdge: boolean, motion: boolean): PulseVisual {

@@ -3231,15 +3231,21 @@ export class SessionManager {
 	}
 
 	/** Live state of every session that is running or waiting on the user (idle sessions are omitted). */
-	activity(): { sessionId: string; running: boolean; pendingQuestions: number }[] {
-		type Row = { sessionId: string; running: boolean; pendingQuestions: number };
+	activity() {
+		type Row = { sessionId: string; running: boolean; runStartedAt?: number; pendingQuestions: number };
 		const out = new Map<string, Row>();
 		const row = (sessionId: string): Row => {
 			let e = out.get(sessionId);
 			if (!e) out.set(sessionId, (e = { sessionId, running: false, pendingQuestions: 0 }));
 			return e;
 		};
-		for (const [sessionId, l] of this.live) if (l.running || l.compacting) row(sessionId).running = true;
+		for (const [sessionId, l] of this.live) {
+			if (!l.running && !l.compacting) continue;
+			const current = row(sessionId);
+			current.running = true;
+			// A standalone compaction may still have the previous run's timestamp.
+			if (l.running && l.runStartedAt > 0 && Number.isFinite(l.runStartedAt)) current.runStartedAt = l.runStartedAt;
+		}
 		for (const r of this.questions?.list() ?? []) row(r.sessionId).pendingQuestions++;
 		return [...out.values()];
 	}

@@ -172,12 +172,14 @@
 							<span class="nm">{d.name ?? platformName(d.platform)}</span>
 							{#if mine(d)}<Badge variant="outline" size="sm">{t("이 기기")}</Badge>{/if}
 						</span>
-						<span class="sub">{[
-							platform === (d.name ?? platformName(d.platform)) ? "" : platform,
-							d.live ? t("접속 중") : d.lastSeen ? t("마지막 접속 {ago}", { ago: livePast(d.lastSeen) }) : t("기록 없음"),
-							d.push ? t("모바일 푸시") : "",
-							d.enabled ? "" : t("알림 꺼짐"),
-						].filter(Boolean).join(" · ")}</span>
+						<span class="sub facts-row">
+							{#if platform && platform !== (d.name ?? platformName(d.platform))}<span>{platform}</span>{/if}
+							<span>{[
+								d.live ? t("접속 중") : d.lastSeen ? t("마지막 접속 {ago}", { ago: livePast(d.lastSeen) }) : t("기록 없음"),
+								d.push ? t("모바일 푸시") : "",
+								d.enabled ? "" : t("알림 꺼짐"),
+							].filter(Boolean).join(" · ")}</span>
+						</span>
 					</div>
 					<ConfirmButton size="sm" confirmLabel={t("정말 해지")} disabled={busy === d.id} onconfirm={() => remove(d)}>{t("해지")}</ConfirmButton>
 				</li>
@@ -336,12 +338,11 @@
 	}
 	/* only the name ellipsizes; the "이 기기" badge beside it stays whole */
 	.nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	.facts-row { display: flex; flex-wrap: wrap; gap: 0 12px; overflow-wrap: anywhere; text-wrap: pretty; }
+	.inline .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.sub {
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		color: var(--text-faint);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 </style>

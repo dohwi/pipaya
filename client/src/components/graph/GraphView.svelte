@@ -5,21 +5,23 @@
 	import { fontSpecOf, measureTextWidth, onFontsLoaded, type FontSpec } from "../../lib/text-measure";
 	import { app } from "../../lib/store.svelte";
 	import { localeTag, t } from "../../lib/i18n";
-	import { hostOf, pastLabel } from "../../lib/format";
-	import { visibleClock } from "../../lib/visible-clock";
+	import { clock as elapsedClock, hostOf, pastLabel } from "../../lib/format";
+	import { onSecond, visibleClock } from "../../lib/visible-clock";
 	import { livePast } from "../../lib/minute-clock.svelte";
 	import { sessionTitle } from "../../lib/session-title";
 	import { BRAND_LABEL } from "../../lib/brand";
 	import { activityOf } from "../../lib/activity";
 	import { formatCombo, isMac } from "../../lib/keys";
-	import { toolSummary } from "../../lib/tools";
+	import { toolIcon, toolLabel, toolSummary } from "../../lib/tools";
+	import ToolStack from "../chat/ToolStack.svelte";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
-	import { GRAPH_PINS_KEY, moveGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
+	import { GRAPH_PINS_KEY, moveGraphPin, resetGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
 	import { MIN_ZOOM, isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import { frameGraph } from "./graph-framing";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
+	import PinMark from "../ui/PinMark.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import ModelLogo from "../models/ModelLogo.svelte";
@@ -61,7 +63,7 @@
 				host: hostOf(s.baseUrl),
 				online: !!link?.online,
 				sessions: d?.sessions ?? [],
-				activity: (id: string) => (d ? activityOf(d, id) : "idle"),
+				activity: (id: string) => (d ? activityOf(d, id, s.id) : "idle"),
 				queued: (id: string) => d?.queued[id]?.length ?? 0,
 				runs: graphRuns.runs[s.id] ?? null,
 				// the names the owner gave models and connections (the ids when none)
@@ -218,29 +220,30 @@
 		return whenSamplesCache;
 	}
 
-	function maxWhenWidth(prefix: string, f: FontSet | null): number {
-		const key = `${localeTag()}|${f?.when.font ?? "dom"}|${prefix}`;
+	/** Server/group and last activity share the trailing column, never the same line. Reserve the wider
+	 * label even during a run so finishing or ticking over to another minute cannot resize the graph. */
+	function trailingWidth(source: string, f: FontSet | null): number {
+		const key = `${localeTag()}|${f?.when.font ?? "dom"}|${source}`;
 		const hit = whenWidthCache.get(key);
 		if (hit !== undefined) return hit;
-		let wWhen = 0;
-		const samples = whenSamples();
+		let width = 0;
 		if (f) {
-			for (const x of samples) {
-				const w = measureTextWidth(prefix ? `${prefix} · ${x}` : x, f.when) ?? 0;
-				if (w > wWhen) wWhen = w;
-			}
+			width = measureTextWidth(source, f.when) ?? 0;
+			for (const x of whenSamples()) width = Math.max(width, measureTextWidth(x, f.meta) ?? 0);
 		} else if (measure) {
 			const when = measure.querySelector<HTMLElement>(".when");
-			if (when) {
-				for (const x of samples) {
-					when.textContent = prefix ? `${prefix} · ${x}` : x;
-					const w = when.getBoundingClientRect().width;
-					if (w > wWhen) wWhen = w;
+			const age = measure.querySelector<HTMLElement>(".age");
+			if (when && age) {
+				when.textContent = source;
+				width = when.getBoundingClientRect().width;
+				for (const x of whenSamples()) {
+					age.textContent = x;
+					width = Math.max(width, age.getBoundingClientRect().width);
 				}
 			}
 		}
-		cacheWidth(whenWidthCache, key, wWhen);
-		return wWhen;
+		cacheWidth(whenWidthCache, key, width);
+		return width;
 	}
 
 	function widthOf(c: Card): number {
@@ -286,23 +289,22 @@
 		cacheWidth(widthCache, key, w);
 		return w;
 	}
-	/** A chat: its name with the time beside it, its title below (what it is doing while it works is live text: it never widens a column). */
+	/** The name and title use the same left column. The live activity line never widens a card. */
 	function chatWidth(c: Card): number {
 		const s = c.session!;
 		const srv = multiServer ? (serverNames.get(c.server) ?? c.server) : "";
 		const grp = c.group ? `@${c.group}` : "";
-		const prefix = [grp, srv].filter(Boolean).join(" · ");
+		const source = [grp, srv].filter(Boolean).join(" · ");
 		const name = c.label;
 		const title = s.name ? sessionTitle(s.title) : "";
 		const f = fonts;
 		if (f) {
 			const nmW = measureTextWidth(name, f.nm) ?? 0;
 			const tlW = measureTextWidth(title, f.title) ?? 0;
-			const wWhen = maxWhenWidth(prefix, f);
-			const line = Math.max(nmW + 12 + wWhen, tlW);
+			const line = Math.max(nmW, tlW) + 12 + trailingWidth(source, f);
 			return Math.ceil(line) + 24 + 12 + 32 + 2; // mark + gap + padding + border
 		}
-		const key = `session|${prefix}|${name}|${title}`;
+		const key = `session|${localeTag()}|${source}|${name}|${title}`;
 		const hit = widthCache.get(key);
 		if (hit !== undefined) return hit;
 		const nm = measure!.querySelector<HTMLElement>('[data-kind="session"]');
@@ -310,9 +312,7 @@
 		if (!nm || !tl) return 0;
 		nm.textContent = name;
 		tl.textContent = title;
-		// room for the widest of the forms its time takes as it ages (pastLabel), so the column does not twitch over time
-		const wWhen = maxWhenWidth(prefix, null);
-		const line = Math.max(nm.getBoundingClientRect().width + 12 + wWhen, tl.getBoundingClientRect().width);
+		const line = Math.max(nm.getBoundingClientRect().width, tl.getBoundingClientRect().width) + 12 + trailingWidth(source, null);
 		const w = Math.ceil(line) + 24 + 12 + 32 + 2; // mark + gap + padding + border
 		cacheWidth(widthCache, key, w);
 		return w;
@@ -334,7 +334,8 @@
 				extra: 0,
 			};
 		}
-		if (c.kind === "model") return { parts: [n(modelSource(c)), n(t("대화 {n}개", { n: c.count }))], extra: 0 };
+		// Reserve the maximum count even at rest so starting a run never widens the column.
+		if (c.kind === "model") return { parts: [n(modelSource(c)), n(t("대화 {n}개", { n: c.count })), n(t("실행 중 {n}", { n: c.count }))], extra: 0 };
 		if (c.kind !== "subagent") return { parts: [], extra: 0 };
 		const m = c.model;
 		// a running call is told on the live line below (who called it, on what model), so the facts line keeps to the role
@@ -366,10 +367,16 @@
 			ready = true;
 		});
 	});
+	// Each link's first real list replaces placeholders that have no activity. Rank again then, not on every stream update.
+	let previousLayoutKey = "";
+	const layoutKey = $derived(JSON.stringify([viewW, viewH, activeOnly, showPastRoles,
+		app.servers.map(s => [s.id, !!app.links[s.id]?.listed]),
+	]));
 	const graph: Graph = $derived.by(() => {
 		void fontGen;
 		if (!ready) return EMPTY_GRAPH;
-		return fitGraph(servers, { widths: widthOf, pins, activeOnly, showPastRoles }, viewW, viewH);
+		const previous = previousLayoutKey === layoutKey ? prev ?? undefined : undefined;
+		return fitGraph(servers, { widths: widthOf, pins, activeOnly, showPastRoles, previous }, viewW, viewH);
 	});
 	/** Every subagent card across open sessions (including finished ones hidden on canvas), for detail modals and hidden counts. */
 	const allRoles = $derived(allRoleCards(servers));
@@ -389,6 +396,7 @@
 	let view = $state({ k: 1, x: 24, y: 24 });
 	// Snap only at rest so text stays crisp without stepping through a glide.
 	let viewMoving = $state(false);
+	const zoomedOut = $derived(view.k < 0.68);
 	const viewX = $derived(viewMoving ? view.x : Math.round(view.x));
 	const viewY = $derived(viewMoving ? view.y : Math.round(view.y));
 	let wheelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -589,6 +597,7 @@
 				else if (s.x !== c.x || s.y !== c.y || s.h !== c.h) needsTick = true;
 			}
 			for (const id of shown.keys()) if (!g.cards.has(id) && !ghostCardIds?.has(id)) shown.delete(id);
+			previousLayoutKey = layoutKey;
 			prev = g;
 			if (needsTick || now < growUntil) kick();
 		});
@@ -668,7 +677,7 @@
 					const spawnEdge = spawnByPair.get(pairKey(p.from, p.to));
 					const ga = spawnEdge ? (graph.cards.get(spawnEdge.from) ?? ca) : ca;
 					const gb = spawnEdge ? (graph.cards.get(spawnEdge.to) ?? cb) : cb;
-					return { lengthPx: edgeLength(ga, gb, "curve"), hasSpawnEdge: !!spawnEdge };
+					return { lengthPx: edgeLength(ga, gb, "direct"), hasSpawnEdge: !!spawnEdge };
 				},
 				motion,
 			);
@@ -887,7 +896,7 @@
 			coast = null;
 			syncViewMotion();
 		}
-		if (e.button !== 0 || (e.target as HTMLElement).closest(".panel, .empty")) return;
+		if (e.button !== 0 || (e.target as HTMLElement).closest(".panel, .empty, .restore-pin")) return;
 		clearTimeout(menuTimer);
 		samples.length = 0;
 		if (settingsOpen) settingsOpen = false;
@@ -1012,6 +1021,11 @@
 		// a click opens the chat per `prefs.graphClick` (Ctrl/⌘ + click does the opposite); other cards open details
 		openCard(c, goKey(e));
 	}
+	function restoreCard(id: string) {
+		pins = resetGraphPin(id, pins);
+		selected = id;
+		viewEl?.closest("section")?.focus({ preventScroll: true });
+	}
 	function arrange() {
 		pins = {};
 		writeGraphPins(pins);
@@ -1030,7 +1044,10 @@
 		}
 		if (target?.closest("input, textarea, button, summary")) return;
 		const c = selected ? graph.cards.get(selected) : undefined;
-		if (c?.session && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+		if (c && pins[c.id] && e.key === "Home") {
+			e.preventDefault();
+			restoreCard(c.id);
+		} else if (c?.session && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
 			const r = viewEl?.querySelector(".card.sel")?.getBoundingClientRect();
 			if (r) {
 				e.preventDefault();
@@ -1140,21 +1157,13 @@
 		}
 		return undefined;
 	};
-	const toolNow = (c: Card) => app.links[c.server]?.data.tool[c.session!.id];
-	const summary = $derived.by(() => {
-		const up = servers.filter((v) => v.online).length;
-		let chats = 0, runningRoles = 0;
-		for (const c of graph.cards.values()) {
-			if (c.kind === "session") chats++;
-			if (c.kind === "subagent") runningRoles += c.running ?? 0;
-		}
-		return [
-			...(activeOnly ? [t("진행 중만 표시")] : []),
-			...(multiServer || up !== servers.length ? [t("서버 {n}개", { n: up === servers.length ? servers.length : `${up}/${servers.length}` })] : []),
-			t("대화 {n}개", { n: chats }),
-			...(runningRoles > 0 ? [t("서브에이전트 {n}개 실행 중", { n: runningRoles })] : []),
-		].join(" · ");
+	// A single visible-window timer. This value never participates in graph layout or the 30s quiet-card pass.
+	let runNow = $state(Date.now());
+	const ticking = $derived.by(() => {
+		for (const c of graph.cards.values()) if (c.activity === "working" && c.session && app.links[c.server]?.data.runStartedAt[c.session.id]) return true;
+		return false;
 	});
+	$effect(() => ticking ? onSecond(value => { runNow = value; }) : undefined);
 	/** On a chat card: what a click does, and the modifier that performs the opposite action. */
 	const openHint = $derived(
 		detached ? t("더블클릭으로 이동 · Shift + 더블클릭으로 새 창") : app.prefs.graphClick === "open"
@@ -1170,6 +1179,7 @@
 				? ([[t("더블클릭"), t("대화로 이동")], [t("Shift + 더블클릭"), t("새 창")]] as [string, string][])
 				: ([[t("클릭"), open ? t("대화로 이동") : t("빠른 보기")], [t("{key} + 클릭", { key: mod }), open ? t("빠른 보기") : t("대화로 이동")]] as [string, string][])),
 			[t("카드 끌기"), t("위치 옮기기")],
+			["Home", t("선택한 카드를 제자리로")],
 			["← ↑ ↓ →", t("카드 선택")],
 			["Enter", t("선택한 카드 열기")],
 			["F", t("전체 보기")],
@@ -1193,10 +1203,7 @@
 	<header class="head">
 		<!-- the app header's extension parts (Header.svelte drops them while this view covers it), so each mounts once -->
 		{#if !detached}<ExtensionMount slot="header.start" />{/if}
-		<div class="ttl">
-			<span class="t">{t("그래프 뷰")}</span>
-			<span class="sub" data-tip={summary}>{summary}</span>
-		</div>
+		<div class="ttl">{t("그래프 뷰")}</div>
 		{#if !detached}
 			<NavbarItems />
 			<ExtensionMount slot="header.end" />
@@ -1204,7 +1211,7 @@
 				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} tip onclick={popOut} />
 			{/if}
 		{/if}
-		<IconButton icon="settings" label={t("그래프 설정")} tip class={{ on: settingsOpen }} aria-expanded={settingsOpen} onclick={() => (settingsOpen = !settingsOpen)} />
+		<IconButton icon="settings" label={t("그래프 설정")} tip class={{ on: settingsOpen || activeOnly }} aria-expanded={settingsOpen} onclick={() => (settingsOpen = !settingsOpen)} />
 		{#if !detached || !osDrawsClose()}
 			<IconButton icon="x" label={t("그래프 뷰 닫기")} title={t("그래프 뷰 닫기") + (detached ? "" : keyHint)} onclick={() => detached ? closeGraphWindow() : app.toggleGraph(false)} />
 		{/if}
@@ -1236,7 +1243,7 @@
 		style:background-size="{24 * view.k}px {24 * view.k}px"
 		style:background-position="{viewX}px {viewY}px"
 	>
-		<div class="world" class:compact={graph.compact} style:transform="translate({viewX}px, {viewY}px) scale({view.k})">
+		<div class="world" class:compact={graph.compact} class:zoomedOut style:transform="translate({viewX}px, {viewY}px) scale({view.k})">
 			<svg class="edges" aria-hidden="true">
 				<defs>
 				</defs>
@@ -1250,7 +1257,7 @@
 						{@const b = at(cb)}
 						{@const on = !focus || (focus.has(e.from) && focus.has(e.to))}
 						{@const call = e.kind === "delegate"}
-						{@const edgeStyle = call || e.kind === "spawn" || (ca.kind === "server" && cb.kind === "provider") ? "curve" : "elbow"}
+						{@const edgeStyle = call || e.kind === "spawn" || (ca.kind === "server" && cb.kind === "provider") ? "direct" : "elbow"}
 						{@const d = edgePath(a, b, r, edgeStyle)}
 						{@const full = r >= 1 && !ghost}
 						{@const isQuiet = e.kind === "spawn" ? faded(e.to) : faded(e.from) || faded(e.to)}
@@ -1297,10 +1304,10 @@
 								{@const gb = spawnEdge ? (graph.cards.get(spawnEdge.to) ?? cb) : cb}
 								{@const a = at(ga)}
 								{@const b = at(gb)}
-								{@const v = pulseVisual(p, clock, edgeLength(ga, gb, "curve"), hasSpawn, motion)}
+								{@const v = pulseVisual(p, clock, edgeLength(ga, gb, "direct"), hasSpawn, motion)}
 								{#if !v.done && v.reach > 0 && v.lineOpacity > 0.005}
 									{@const on = !focus || (focus.has(p.from) && focus.has(p.to))}
-									{@const d = edgePath(a, b, v.reach, "curve")}
+									{@const d = edgePath(a, b, v.reach, "direct")}
 									<g class="e-peer" class:solid={v.solid} class:ephemeral={!hasSpawn} class:dim={!on}>
 										<path class="base" {d} style:opacity={v.lineOpacity} />
 										{#if v.tipOpacity > 0.01 && v.reach >= 0.99}
@@ -1312,9 +1319,9 @@
 											{@const tHead = reversed ? 1 - v.packetT : v.packetT}
 											{@const tTail = reversed ? Math.min(1, 1 - v.packetT + 0.045) : Math.max(0, v.packetT - 0.045)}
 											{@const tTail2 = reversed ? Math.min(1, 1 - v.packetT + 0.095) : Math.max(0, v.packetT - 0.095)}
-											{@const pHead = edgePoint(a, b, tHead, "curve")}
-											{@const pTail = edgePoint(a, b, tTail, "curve")}
-											{@const pTail2 = edgePoint(a, b, tTail2, "curve")}
+											{@const pHead = edgePoint(a, b, tHead, "direct")}
+											{@const pTail = edgePoint(a, b, tTail, "direct")}
+											{@const pTail2 = edgePoint(a, b, tTail2, "direct")}
 											<g class="spark" style:opacity={fade}>
 												<circle class="tail2" cx={pTail2.x} cy={pTail2.y} r="3.6" />
 												<circle class="tail" cx={pTail.x} cy={pTail.y} r="4.5" />
@@ -1351,12 +1358,22 @@
 					style:height="{p.h}px"
 					style:transform="translate({p.x - c.w / 2}px, {p.y - p.h / 2}px)"
 				>
+					<span class="lead">
+						{#if c.kind === "server"}<Icon name="server" />
+						{:else if c.kind === "provider"}<Icon name="plug" />
+						{:else if c.kind === "model"}<ModelLogo conn={linkOf(c)?.conn} icon={iconOf(c.server, c.provider, c.label, c.servers)} provider={c.provider} model={c.label} size={24} colored />
+						{:else if c.kind === "subagent"}<Icon name="bot" />
+						{:else}<AgentBadge id={c.session!.id} server={c.server} state={c.activity} size={24} />{/if}
+						{#if !ghost && pins[c.id]}
+							{@const restore = t("{name} 카드를 제자리로", { name: c.name })}
+							<PinMark label={restore} />
+							<button class="restore-pin" aria-label={restore} data-tip={restore} onclick={() => restoreCard(c.id)}></button>
+						{/if}
+					</span>
 					{#if c.kind === "server"}
-						<span class="lead"><Icon name="server" /></span>
 						<span class="nm fl" data-tip={c.label}>{@render flow(c.label)}</span>
 						<span class="meta"><span class="give fl mid" data-tip={c.host}>{@render flow(c.host ?? "", true)}</span><i>·</i>{#if c.online}<span>{t("대화 {n}개", { n: c.count })}</span>{:else}<em class="bad">{t("연결 안 됨")}</em>{/if}</span>
 					{:else if c.kind === "provider"}
-						<span class="lead"><Icon name="plug" /></span>
 						<span class="nm fl" data-tip={c.name !== c.label && !isAcpProvider(c.label) ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
 						{#if graph.compact}
 							{@const counts = metaOf(c).parts.map((p) => p.text).join("·")}
@@ -1365,15 +1382,17 @@
 							<span class="meta">{#if c.servers && c.servers.length > 1}<span>{t("서버 {n}개", { n: c.servers.length })}</span><i>·</i>{/if}<span>{t("모델 {n}개", { n: c.children.length })}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
 						{/if}
 					{:else if c.kind === "model"}
-						<span class="lead"><ModelLogo conn={linkOf(c)?.conn} icon={iconOf(c.server, c.provider, c.label, c.servers)} provider={c.provider} model={c.label} size={24} colored /></span>
 						{@const hint = modelRefHint(c.provider, c.label)}
 						{#if c.name === c.label}<span class="nm mono fl mid" data-tip={c.name}>{@render flow(c.name, true)}</span>
 						{:else}<span class="nm fl" data-tip={hint ? `${c.name} · ${hint}` : c.account ? `${c.name} · ${c.account}` : c.name}>{@render flow(c.name)}</span>{/if}
-						<span class="meta"><span class="give fl">{@render flow(modelSource(c))}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
+						<span class="meta model-load">
+							<span class="give fl">{@render flow(modelSource(c))}</span><i>·</i>
+							<span>{t("대화 {n}개", { n: c.count })}</span><i>·</i>
+							<span class:computing={!!c.workingCount}>{t("실행 중 {n}", { n: c.workingCount ?? 0 })}</span>
+						</span>
 					{:else if c.kind === "subagent"}
 						{@const m = c.model}
 						{@const ref = m ? splitModelRef(m.model) : null}
-						<span class="lead"><Icon name="bot" /></span>
 						<span class="nm fl mid" data-tip={c.label}>{@render flow(c.label, true)}</span>
 						<span class="meta">
 							{#if m}
@@ -1390,35 +1409,53 @@
 							<!-- who runs it now (the card says on what model): the newest caller's handle in the working colour -->
 							{@const k = c.calls[0]!}
 							<span class="doing" in:glowFade={{ delay: 120 }} data-tip={c.calls.map((x) => x.who).join("\n")}>
-								<Icon name="bolt" /><b class="by fl">{@render flow(k.who)}</b>
+								<Icon name="fork" /><b class="by fl">{@render flow(k.who)}</b>
 								<span class="what">{t("실행 중")}</span>
 								{#if c.calls.length > 1}<span class="q" data-tip={t("실행 중 {n}", { n: c.calls.length })}>{t("외 {n}", { n: c.calls.length - 1 })}</span>{/if}
 							</span>
 						{/if}
 					{:else}
 						{@const s = c.session!}
-						{@const tool = toolNow(c)}
+						{@const calls = ghost ? undefined : app.links[c.server]?.data.tool[s.id]}
+						{@const started = !ghost && c.activity === "working" && app.links[c.server]?.data.running[s.id] ? app.links[c.server]?.data.runStartedAt[s.id] : undefined}
 						{@const busy = c.activity === "working" || c.activity === "asking"}
-						<span class="lead"><AgentBadge id={s.id} server={c.server} state={c.activity} size={24} /></span>
 						<span class="nm fl" class:alone={!s.name} class:who={!!s.name} data-tip={c.label}>{@render flow(c.label)}</span>
 						{@const separate = inWindow(c.server, s.id)}
-						{#if separate || !busy || multiServer || c.group}
-							<span class="when">
+						{@const showSource = separate || multiServer || !!c.group}
+						{#if showSource}
+							<span class="when" class:alone={!s.name && busy}>
 								{#if separate}<span class="separate" role="img" aria-label={t("세션 창으로 이동")} data-tip={t("세션 창으로 이동")}><Icon name="pop-out" /></span>{/if}
-								{#if c.group}<span class="grp" data-tip={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv" data-tip={serverNames.get(c.server)}>{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
+								{#if c.group}<span class="grp" data-tip={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}
+								{#if c.group && multiServer}<i>·</i>{/if}
+								{#if multiServer}<span class="srv" data-tip={serverNames.get(c.server)}>{serverNames.get(c.server) ?? c.server}</span>{/if}
 							</span>
 						{/if}
-						{#if s.name}<span class="title fl" data-tip={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>{/if}
+						{#if s.name}<span class="title fl" class:dated={!busy} data-tip={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>{/if}
+						{#if !busy}<span class="age" class:alone={!s.name && !showSource}>{livePast(s.updatedAt, { time: false })}</span>{/if}
 						{#if busy}
 							<span class="doing" class:ask={c.activity === "asking"} in:glowFade={{ delay: 120 }}>
 								{#if c.activity === "asking"}
 									<Icon name="alert" /><span class="what">{t("답을 기다립니다")}</span>
-								{:else if tool}
-									<Icon name="bolt" /><b>{tool.name}</b><span class="what fl">{@render flow(toolSummary(tool.name, tool.args))}</span>
+								{:else if app.links[c.server]?.data.compacting[s.id]}
+									<Icon name="list" /><span class="what">{t("압축 중")}</span>
+								{:else if zoomedOut}
+									<Icon name="bolt" /><span class="what">{t("실행 중")}</span>
+								{:else if calls && calls.length}
+									{@const first = calls[0]!}
+									{@const label = toolLabel(first.name, first.args)}
+									{@const summary = calls.length > 1 ? t("도구 {n}개 실행 중", { n: calls.length }) : toolSummary(first.name, first.args) || label}
+									<span class="marks" aria-hidden="true">
+										<ToolStack {calls} fallback={toolIcon(first.name, first.args)} source={{ serverId: c.server, cwd: s.cwd }} />
+									</span>
+									<span class="what fl" data-tip={calls.length > 1 ? calls.map(call => toolLabel(call.name, call.args)).join(" · ") : label}>{@render flow(summary)}</span>
 								{:else}
 									<Icon name="brain" /><span class="what">{t("생각 중")}</span>
 								{/if}
 								{#if c.queued}<span class="q" data-tip={t("전달 대기 중인 메시지")}><Icon name="list" />{c.queued}</span>{/if}
+								{#if started}
+									{@const value = elapsedClock(runNow - started)}
+									<span class="elapsed" aria-label={t("이번 실행 경과 시간 {v}", { v: value })} data-tip={t("이번 실행 경과 시간")}>{value}</span>
+								{/if}
 							</span>
 						{/if}
 					{/if}
@@ -1514,6 +1551,7 @@
 		<span class="meta mono" data-mono-meta></span>
 		<span class="title"></span>
 		<span class="when"></span>
+		<span class="age"></span>
 	</div>
 </section>
 <RowMenu bind:this={windowMenu} bind:open={menuCard} />
@@ -1567,30 +1605,14 @@
 		min-width: 0;
 		flex: 1;
 		margin-right: 8px;
-		/* the summary sits beside the title, wrapping under it only when the header is too narrow */
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		column-gap: 8px;
-	}
-	.ttl > .sub {
-		max-width: 100%;
-	}
-	.ttl .t {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-size: var(--fs-md);
 		font-weight: 600;
 		line-height: 20px;
 	}
 	.separate { display: inline-flex; color: var(--text); }
-	.ttl .sub {
-		font-size: var(--fs-xs);
-		font-variant-numeric: tabular-nums;
-		line-height: 16px;
-		color: var(--text-faint);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
 	/* The shared 38px IconButton (19px glyph). It follows the header's 4px gap, also right after the extension items. */
 	.head :global(.iconbtn:last-child) {
 		margin-right: -9.5px; /* the 19px glyph's right edge lands on the 16px gutter (DESIGN.md 5) */
@@ -1801,7 +1823,7 @@
 		display: grid;
 		grid-template-columns: 24px minmax(0, 1fr) auto;
 		grid-template-rows: 20px 20px;
-		grid-auto-rows: 40px;
+		grid-auto-rows: 24px;
 		gap: 0 12px;
 		align-content: start;
 		align-items: center;
@@ -1818,7 +1840,6 @@
 	.compact .card {
 		padding: 7px 8px; /* 8px vertical frame including the hairline, matching the compact graph heights */
 		column-gap: 8px;
-		grid-auto-rows: 32px;
 	}
 	.compact .meta i {
 		margin: 0 4px;
@@ -1897,7 +1918,9 @@
 	.card.ghost {
 		pointer-events: none;
 	}
+	.computing { color: var(--info); }
 	.lead {
+		position: relative;
 		grid-row: 1 / 3;
 		display: grid;
 		place-items: center;
@@ -1905,6 +1928,22 @@
 		height: 24px;
 		font-size: 24px;
 		color: var(--text-dim);
+	}
+	.lead :global(.pinmark.k-pin) {
+		scale: 1.5;
+		background: var(--bg);
+		border-radius: 50%;
+	}
+	.restore-pin {
+		position: absolute;
+		inset: -4px;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		cursor: pointer;
+	}
+	.restore-pin:focus-visible { outline: 2px solid var(--text-dim); }
+	@media (hover: hover) {
+		.restore-pin:hover { outline: 1px solid var(--border-strong); }
 	}
 	.server.down .lead {
 		color: var(--danger);
@@ -1981,37 +2020,48 @@
 		color: var(--text-dim);
 	}
 
-	/* No handle: centre the one title and its time beside the mark. Long group names yield to the title. */
-	.card .nm.alone,
-	.card .alone + .when {
-		grid-row: 1 / 3;
-	}
+	/* Centre a lone title or label; align paired metadata with the two text rows. */
+	.card .alone { grid-row: 1 / 3; }
 	.card.session {
 		grid-template-columns: 24px minmax(0, 1fr) fit-content(45%);
 	}
-	.card .when {
+	.when, .age {
+		grid-column: 3;
+		justify-self: end;
+		min-width: 0;
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		white-space: nowrap;
+	}
+	.card .when { max-width: 100%; }
+	.when {
+		grid-row: 1;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		color: var(--text-dim);
+		font-weight: 500;
+	}
+	.when i {
+		font-style: normal;
+		opacity: 0.6;
+	}
+	.when .srv, .when .grp {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.when {
-		grid-column: 3;
-		grid-row: 1;
-		font-size: var(--fs-xs);
-		line-height: 16px;
+	/* A long group yields to a short server name; two long labels still share the space. */
+	.when .grp ~ .srv {
+		flex-shrink: 0;
+		max-width: 60%;
+	}
+	.age {
+		grid-row: 2;
 		color: var(--text-faint);
-		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
 	}
-	.when i {
-		margin: 0 4px;
-		font-style: normal;
-		opacity: 0.6;
-	}
-	.when .srv,
-	.when .grp {
-		color: var(--text-dim);
-		font-weight: 500;
-	}
+	.title.dated { grid-column: 2; }
 	/* a chat's `@name` takes its badge's state colour, as the handle does in the sidebar, the tabs and the strip (Handle) */
 	.working .nm.who {
 		color: var(--info);
@@ -2036,44 +2086,40 @@
 		line-height: 20px;
 		color: var(--text-dim);
 	}
+	/* The activity mark starts at the name, not under the agent logo. */
 	.doing {
-		grid-column: 1 / 4;
+		grid-column: 2 / 4;
 		grid-row: 3;
 		align-self: end;
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 4px;
 		min-width: 0;
-		height: 28px;
-		padding: 0 8px;
-		border-radius: var(--radius-sm);
-		background: var(--bg-set);
-		font-family: var(--mono);
-		font-size: var(--fs-2xs);
+		height: 20px;
+		font-size: var(--fs-xs);
 		line-height: 16px;
-		color: var(--text-faint);
-	}
-	.doing > :global(.ic) {
-		flex: none;
-		font-size: 14px;
-		color: var(--info);
-		animation: pulse var(--anim-working-duration) var(--anim-working-ease) infinite;
-	}
-	.doing.ask > :global(.ic) {
-		color: var(--warn);
-	}
-	.doing b {
-		flex: none;
-		font-weight: 600;
 		color: var(--text-dim);
 	}
-	/* a running role's caller: a chat at work, so its handle reads in the working colour */
+	.doing > :global(.ic), .doing .marks {
+		flex: none;
+		font-size: 16px;
+	}
+	.doing .marks { display: flex; }
+	.doing.ask > :global(.ic) { color: var(--warn); }
+	.doing .elapsed, .doing .q {
+		flex: none;
+		margin-left: auto;
+		padding-left: 4px; /* 8px separation from the activity, including the row gap */
+	}
+	.doing .elapsed {
+		color: var(--text-faint);
+		font-variant-numeric: tabular-nums;
+	}
+	.doing .q + .elapsed { margin-left: 0; }
 	.doing b.by {
-		flex: 0 1 auto;
 		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		flex: 0 1 auto;
+		font-weight: 600;
 		color: var(--info);
 	}
 	.doing b.by + .what {
@@ -2087,8 +2133,6 @@
 		white-space: nowrap;
 	}
 	.doing .q {
-		margin-left: auto;
-		flex: none;
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
@@ -2098,6 +2142,31 @@
 	.doing .q :global(.ic) {
 		font-size: 12px;
 		color: var(--text-faint);
+	}
+	/* Only simplify the ink: zoom never changes card bounds, hit targets or routing. */
+	.zoomedOut .card .when,
+	.zoomedOut .card .age,
+	.zoomedOut .card .title,
+	.zoomedOut .card:not(.model):not(.down) .meta,
+	.zoomedOut .model-load > .give,
+	.zoomedOut .model-load > i:first-of-type { display: none; }
+	.zoomedOut .card .nm {
+		grid-column: 2 / 4;
+		font-size: var(--fs-lg);
+	}
+	.zoomedOut .card:not(.model):not(.down) .nm { grid-row: 1 / 3; }
+	.zoomedOut .doing, .zoomedOut .meta {
+		font-size: var(--fs-lg);
+		color: var(--text-dim);
+	}
+	.zoomedOut .doing { line-height: 20px; }
+	.zoomedOut .meta i { margin: 0 4px; }
+	.zoomedOut .card:not(.working):not(.asking):not(.sel) {
+		border-color: color-mix(in srgb, var(--border-strong), var(--text-faint) 24%);
+	}
+	.zoomedOut .edges .e-tree:not(.live):not(.held) .base {
+		stroke-width: 1.75;
+		opacity: 0.6;
 	}
 	@keyframes pulse {
 		50% {
@@ -2350,7 +2419,8 @@
 	.measure .nm,
 	.measure .meta,
 	.measure .title,
-	.measure .when {
+	.measure .when,
+	.measure .age {
 		display: block;
 		width: max-content;
 		overflow: visible;
@@ -2370,8 +2440,7 @@
 				linear-gradient(color-mix(in srgb, var(--ring) 70%, var(--border-strong)), color-mix(in srgb, var(--ring) 70%, var(--border-strong))) border-box;
 		}
 		.card.asking,
-		.run .lead,
-		.doing > :global(.ic) {
+		.run .lead {
 			animation: none;
 		}
 	}
@@ -2388,14 +2457,10 @@
 			linear-gradient(color-mix(in srgb, var(--ring) 70%, var(--border-strong)), color-mix(in srgb, var(--ring) 70%, var(--border-strong))) border-box;
 	}
 	:global(html[data-reduced-motion="true"]) .card.asking,
-	:global(html[data-reduced-motion="true"]) .run .lead,
-	:global(html[data-reduced-motion="true"]) .doing > :global(.ic) {
+	:global(html[data-reduced-motion="true"]) .run .lead {
 		animation: none;
 	}
 	/* touch: the 44px hit box fills the 4px gap edge to edge (height stays 44px) without covering a neighbour */
-	@media (max-width: 360px) {
-		.ttl .sub { font-size: var(--fs-2xs); }
-	}
 	@media (pointer: coarse) {
 		.lopt { min-height: 36px; }
 		.keys {

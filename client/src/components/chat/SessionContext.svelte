@@ -202,9 +202,9 @@
 						</div>
 						{/if}
 					{:else}
-						<EmptyState tone="dashed" compact>{t("적용된 지침 파일이 없습니다.")}</EmptyState>
+						<EmptyState tone="dashed" compact alignStart>{t("적용된 지침 파일이 없습니다.")}</EmptyState>
 					{/each}
-					{#if data.instructions.length && !partCount(part)}<EmptyState tone="dashed" compact>{t("이 범위에 적용된 지침 파일이 없습니다.")}</EmptyState>{/if}
+					{#if data.instructions.length && !partCount(part)}<EmptyState tone="dashed" compact alignStart>{t("이 범위에 적용된 지침 파일이 없습니다.")}</EmptyState>{/if}
 				</section>
 				<div class="rest">
 					<h2 class="part">{t("시스템 정의")}</h2>

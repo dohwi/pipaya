@@ -6,7 +6,7 @@ import { workDir } from "./nav";
 import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
 import { cliFaults, settingsProblems, type CliFault, type SettingsProblem } from "./settings-problems";
-import { emptyLinkData, type LinkData } from "./server-link-model";
+import { emptyLinkData, reportedRunStart, type LinkData } from "./server-link-model";
 import { LONG_AWAY_MS } from "./store/wake";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
@@ -591,11 +591,17 @@ export class ServerLink {
 	}
 
 	private applyActivity(activity: ActivityInfo): void {
-		const { running, awaiting, unread, failed } = activityMaps(activity);
+		const { running, runStartedAt, awaiting, unread, failed } = activityMaps(activity);
 		const d = this.data;
 		// Written one field at a time: a whole new object re-renders every badge that reads the lists.
 		if (!sameMap(d.running, running)) d.running = running;
 		for (const id of Object.keys(d.compacting)) if (!running[id]) delete d.compacting[id];
+		// A gap in the stream may cover a new run or a standalone compaction. Never carry a stale clock across it.
+		for (const id of Object.keys(d.tool)) {
+			// A start event's publication time can be slightly later than its run's snapshot timestamp.
+			if (!running[id] || (runStartedAt[id] ?? 0) > (d.runStartedAt[id] ?? 0)) delete d.tool[id];
+		}
+		if (!sameMap(d.runStartedAt, runStartedAt)) d.runStartedAt = runStartedAt;
 		if (!sameMap(d.awaiting, awaiting)) d.awaiting = awaiting;
 		if (!sameMap(d.unread, unread)) d.unread = unread;
 		if (!sameMap(d.failed, failed)) d.failed = failed;
@@ -1137,15 +1143,19 @@ export class ServerLink {
 
 function activityMaps(activity: ActivityInfo | null) {
 	const running: Record<string, boolean> = {};
+	const runStartedAt: Record<string, number> = {};
 	const awaiting: Record<string, number> = {};
 	const unread: Record<string, boolean> = {};
 	const failed: Record<string, boolean> = {};
 	for (const a of activity?.sessions ?? []) {
 		if (a.running) running[a.sessionId] = true;
 		if (a.pendingQuestions) awaiting[a.sessionId] = a.pendingQuestions;
+		// Absent on a server from before the field: the elapsed time of that run then stays unknown.
+		const at = reportedRunStart(a);
+		if (at !== undefined && a.running) runStartedAt[a.sessionId] = at;
 	}
 	for (const u of activity?.unread ?? []) (u.kind === "failed" ? failed : unread)[u.sessionId] = true;
-	return { running, awaiting, unread, failed };
+	return { running, runStartedAt, awaiting, unread, failed };
 }
 
 /** Two of these maps say the same thing (so writing one over the other would only re-render what reads it). */

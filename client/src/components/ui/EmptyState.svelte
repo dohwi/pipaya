@@ -15,18 +15,20 @@
 		loading = false,
 		tone = "card",
 		compact = false,
+		alignStart = false,
 		as = "div",
 		children,
 	}: {
 		loading?: boolean;
 		tone?: "card" | "plain" | "dashed";
 		compact?: boolean;
+		alignStart?: boolean;
 		as?: "div" | "p" | "li";
 		children?: Snippet;
 	} = $props();
 </script>
 
-<svelte:element this={as} class="es {tone}" class:compact role={loading ? "status" : undefined}>
+<svelte:element this={as} class="es {tone}" class:compact class:start={alignStart} role={loading ? "status" : undefined}>
 	{#if loading}{t("불러오는 중…")}{:else}{@render children?.()}{/if}
 </svelte:element>
 
@@ -36,6 +38,7 @@
 	.card { padding: 16px 12px; background: var(--item-bg, var(--bg-side)); border: 1px solid var(--item-border, var(--border)); border-radius: var(--radius-sm); }
 	.plain { padding: 24px 12px; text-align: center; }
 	.dashed { padding: 16px; border: 1px dashed var(--border); border-radius: var(--radius); text-align: center; }
+	.dashed.start { padding-inline: 12px; text-align: start; }
 	.compact { padding-block: 12px; }
 	li.es { list-style: none; }
 </style>

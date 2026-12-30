@@ -139,6 +139,7 @@ export const ActivityInfo = Type.Object({
 		Type.Object({
 			sessionId: Type.String(),
 			running: Type.Boolean(),
+			runStartedAt: Type.Optional(Type.Integer({ description: "Current run start, Unix ms; absent for standalone compaction" })),
 			pendingQuestions: Type.Integer({ description: "questions waiting for the user's answer" }),
 		}),
 		{ description: "Only sessions that are running or waiting on the user" },

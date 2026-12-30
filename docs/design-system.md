@@ -179,6 +179,17 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   model it moved off (not running, last call over an hour ago, a newer card of the same role exists; its dialog row adds when it was
   last used), and every card of an offline server. Such a card is at 80% and a line touching it at 70%; hovering or keyboard-selecting it, or
   a card it belongs with, brings it back. An online server card never fades. A chat without a name shows its title once, centred beside its mark.
+  The graph header names the view; aggregate activity belongs to Work status. A working chat or role adds one unboxed
+  20px line, 4px below its identity. Show the current tool or up to three distinct overlapping ToolStack marks with the
+  concurrent call count. Start the activity icon or stack at the name's left edge, with 4px to its label. Graph stacks
+  use 12px circles at a 10px step. The clock stays at the trailing edge, after any queue count. On phones, centre the
+  focused chat column when it is the only one in focus. Waiting for an answer replaces tool marks and elapsed time.
+  On resting chat cards, right-align the server and group opposite the handle and the last activity time opposite
+  the title. Reserve the wider of these labels while busy too, so a run ending does not move the column.
+  A model's running count is its own working chats, not delegate calls. The elapsed clock belongs on the live row only, outside width measurement. At overview zoom,
+  prioritise names, live state and model load over secondary metadata without changing card bounds. A pin on a moved card's
+  mark restores just that card; Home does the same for the keyboard selection.
+  Graph lines use horizontal and vertical runs with small rounded turns. Packets follow the same paths.
   Graph lines keep five distinct roles: active compute (`working`) runs solid `--ok` with sparks (`asking` paths stay calm solid `--text-dim`
   without sparks so user-blocked chats never read as computing), subagent calls run `--info` (resting callers' delegate hairlines hide until
   hovered), parent→child lineage stays quiet dashed `--text-faint`, and transient peer-to-peer handoffs pulse briefly in `--peer` (violet,
@@ -390,7 +401,7 @@ with `tmp`-style scripts that measure each pane's own box, not the window (a spl
 
 ### Things that sit on the conversation column (or on the composer's text line)
 
-- **Toasts and notices** start their text at 16 (a compact session strip too), full width.
+- **Top toasts** (including session panes) centre the icon and message together in the card, keeping wrapped lines left-aligned and the close target fixed. Actions, repeat counts and session notices keep their leading layout.
 - **Split panes**: a neutral border marks the active pane; the accent marks the drop destination; a completed pane keeps its green title. Dividers have a 12px hit area centred on the gutter. The centred 4px grip on pane and side dividers scales with its own span (`--split-grip-length`), capped at half the segment. At a T junction, the continuous divider owns the intersection.
 - **Terminal**: the screen's text and the key bar's first key start at 16, like the tab label above.
   Its scrollbar is the app's 8px one in `--border-strong` (not xterm's 14px). What floats over the screen stays inside `.view`, above the key bar: the 36px jump-to-bottom button as in a conversation (bottom 12, every screen size) and the connection note (top 12, one wording for the whole outage; a first connection is named only after 400ms). While the connection is lost the helper keys are dimmed and send nothing. An ended shell normally closes its own tab; when that event is late or lost, a strip in the key bar's place says so and offers "터미널 닫기", never a box over the last output.
@@ -414,7 +425,7 @@ with `tmp`-style scripts that measure each pane's own box, not the window (a spl
 
 ### Strips, banners and cards that are not a column
 
-Every full-width strip (toasts, session notices, version notice, the connection banner "서버에 다시 연결하는 중…" / "토큰 거부") has **16px** side padding, so a wrapped line keeps its
+Full-width banners (version notice, the connection banner "서버에 다시 연결하는 중…" / "토큰 거부") have **16px** side padding, so a wrapped line keeps its
 distance from the edge (the banner had 12). A centred card (update card, confirmations, link card) is judged on being **centred** (left == right within 1.5px) and on its full-width
 rows (switch row, progress bar) ending at the dialog gutter. Image and file strips in the composer scroll sideways when they overflow; they never change the box width.
 Dark and light are checked the same way (the theme must be confirmed from `data-theme` on every measurement, an unconfirmed theme is not counted).
