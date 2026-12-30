@@ -48,7 +48,7 @@
 </script>
 
 <div class="menu vfade" use:composerPopup={{ anchor: "caret", want: 300 }} in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
-<div class="scroller" id={listId} role="listbox" aria-label={t(label)} bind:this={listEl} use:verticalFade>
+<div class="scroller" class:models={!!items[0]?.model} id={listId} role="listbox" aria-label={t(label)} bind:this={listEl} use:verticalFade>
 	{#each items as item, i (item.id)}
 		{#if item.group && item.group !== items[i - 1]?.group}
 			<div class="head" class:first={i === 0} role="presentation">{t(item.group)}</div>
@@ -66,7 +66,7 @@
 						<Icon name={item.icon ?? "terminal"} />
 					{/if}
 				</span>
-				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
+				<span class:mono={!item.model} class="n {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}
 			</button>
@@ -291,6 +291,29 @@
 		padding: 12px 15px; /* on the composer text line, like .head */
 		font-size: var(--fs-sm);
 		color: var(--text-faint);
+	}
+	.models .glyph {
+		display: grid;
+		place-items: center;
+		width: 14px;
+		height: 14px;
+	}
+	/* Share the longest visible model name across groups, leaving room for the connection. */
+	@container (width > 640px) {
+		.models {
+			display: grid;
+			grid-template-columns: calc(var(--composer-line, 16px) + 22px) fit-content(38%) minmax(0, 1fr) auto;
+		}
+		.models :is(.head, .row, .cmd) { grid-column: 1 / -1; }
+		.models :is(.row, .cmd) {
+			display: grid;
+			grid-template-columns: subgrid;
+			column-gap: 0;
+		}
+		.models .glyph { margin: 0; }
+		.models .n { width: auto; }
+		.models .d { padding-left: 16px; }
+		.models .current { padding-left: 12px; }
 	}
 	@media (max-width: 640px) {
 		.d {

@@ -56,13 +56,13 @@ export function popupEdge(boxTop: number, anchorTop: number, anchor: keyof typeo
 /** Place a popup in layout px, with offsets relative to the box's padding box (its `position: absolute` origin). */
 export function placePopup({ boxTop, boxBottom, anchorTop, anchorBottom, clipTop, clipBottom, anchor, want }: PopupQuery): PopupSpot {
 	const edge = popupEdge(boxTop, anchorTop, anchor);
-	const above = edge - GAP - (clipTop + GAP);
-	const below = clipBottom - GAP - (anchorBottom + GAP);
+	const above = Math.floor(edge) - GAP - (clipTop + GAP);
+	const below = clipBottom - GAP - (Math.ceil(anchorBottom) + GAP);
 	if (above < Math.min(want || WANT_CAP, WANT_CAP) && below > above) {
 		// The floor is a minimum the popup may keep and then scroll in; `below` is the room it actually has.
-		return { side: "below", top: anchorBottom + GAP - boxTop - BORDER, maxHeight: Math.max(MIN_HEIGHT, below) };
+		return { side: "below", top: Math.ceil(anchorBottom) + GAP - boxTop - BORDER, maxHeight: Math.max(MIN_HEIGHT, below) };
 	}
-	return { side: "above", bottom: boxBottom - edge + GAP - BORDER, maxHeight: Math.max(MIN_HEIGHT, above) };
+	return { side: "above", bottom: boxBottom - Math.floor(edge) + GAP - BORDER, maxHeight: Math.max(MIN_HEIGHT, above) };
 }
 
 /** The vertical edges a popup hangs from. */
@@ -127,10 +127,11 @@ export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) 
 			// an unmeasured popup asks for its own content height, which is in the box's layout px like `offsetWidth`
 			want: opts.want || node.scrollHeight,
 		});
+		// Snap the absolute edge, not the offset: the box itself can start on a half pixel.
 		// Offsets stay in the box's layout px: a UI zoom scales them with the popup, as it does the box.
 		const room = `${Math.round(spot.maxHeight)}px`;
-		const bottom = spot.side === "above" ? `${Math.round(spot.bottom ?? 0)}px` : "auto";
-		const top = spot.side === "below" ? `${Math.round(spot.top ?? 0)}px` : "auto";
+		const bottom = spot.side === "above" ? `${spot.bottom ?? 0}px` : "auto";
+		const top = spot.side === "below" ? `${spot.top ?? 0}px` : "auto";
 		// Written only when they change: our own resize must not feed the observer that scheduled this pass.
 		if (node.style.getPropertyValue("--popup-room") !== room) node.style.setProperty("--popup-room", room);
 		// each popup keeps its own cap (e.g. the slash menu's 40dvh) through --popup-cap
