@@ -2257,6 +2257,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             if not row.is_visible():
                 sidebar.locator('.dirfold[aria-expanded="false"]').first.click()
             row.click(button="right")
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with ctx.expect_page() as popup:
                 page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
@@ -2264,7 +2265,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
             expect(active).to_have_attribute("data-tab", original)
             tab = page.locator(f'[data-tab="{sid}"]')
+            expect(page.get_by_role("menu")).to_have_count(0)
             tab.click(button="right")
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_have_count(0)
             page.get_by_role("menuitem", name="세션 창으로 이동").click()
@@ -2272,13 +2275,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.get_by_role("menu")).to_have_count(0)
             row.hover()
             row.locator(".more").hover()
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with chat.expect_event("close"):
                 page.get_by_role("menuitem", name="메인 창으로 가져오기").click()
             expect(active).to_have_attribute("data-tab", sid)
             # Detaching an already active session transfers the draft, not a second writable copy.
             composer().fill("before detach")
+            expect(page.get_by_role("menu")).to_have_count(0)
             tab.click(button="right")
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with ctx.expect_page() as opened:
                 page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
