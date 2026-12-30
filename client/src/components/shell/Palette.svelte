@@ -216,7 +216,7 @@
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div class="scrim modal-scrim" style:z-index="var(--z-scrim-1)" onpointerdown={pressScrim} onclick={dismissScrim} in:fadeIn out:fadeOut></div>
 	<!-- Esc, Tab kept inside, focus back to the opener, app shortcuts muted: the same layer every modal uses -->
-	<div class="pal sheet" data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
+	<div class="pal sheet" class:work-status={workStatus} data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
 		<div class="head" use:sheetPull={{ onclose: close }}>
 			<span class="ttl">{spec.title}</span>
 			{#if chatPalette}
@@ -259,7 +259,7 @@
 				</Button>
 			{/if}
 		</div>
-		<div class="listwrap vfade">
+		<div class="listwrap vfade" class:work={workStatus}>
 		<div class="list" id="{uid}-list" bind:this={listEl} use:verticalFade role="listbox" aria-label={spec.title}>
 			{#if workStatus}
 				{#each groups as group (group.value)}
@@ -331,6 +331,7 @@
 						{#if it.chat?.handle}<Handle text={it.chat.handle} state={activity(it)} />{/if}
 						<span class="t">{it.title}</span>
 						{#if workStatus && it.current}<span class="cur"><Icon name="check" /></span>{/if}
+						{#if it.chat?.modelName}<span class="model-name" data-tip={it.chat.modelName}>{it.chat.modelName}</span>{/if}
 					</span>
 				{:else}<span class="t">{it.title}</span>{/if}
 				{#if it.sub || it.when}<span class="s" data-tip={it.sub}>{#if it.sub}<span class="mono">{it.sub}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} data-tip={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
@@ -364,6 +365,9 @@
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-panel);
 		overflow: hidden;
+	}
+	@media (min-width: 641px) {
+		.pal.work-status { max-width: 600px; }
 	}
 	.head {
 		flex: none;
@@ -493,6 +497,7 @@
 		line-height: 16px;
 		color: var(--text-faint);
 	}
+	.listwrap.work + .feedback { margin-top: 8px; }
 	/* Give the ghost button its own gutter, so the label aligns with the field. */
 	.feedback:has(:global(button)) {
 		margin-inline-end: 4px;
@@ -524,6 +529,19 @@
 		text-align: left;
 		color: var(--text);
 		border-radius: var(--radius-sm);
+	}
+	.listwrap.work { container-type: inline-size; }
+	/* Keep the scrollbar in the outer 8px, leaving the row's own 8px for the timestamp. */
+	.work .list:has(> .bucket) { padding-inline-end: 0; }
+	.work .bucket { width: min(100%, 100cqi - 16px); }
+	@supports selector(::-webkit-scrollbar) {
+		.work .list { scrollbar-width: auto; scrollbar-color: auto; }
+		.work .list::-webkit-scrollbar { width: 8px; }
+		.work .list::-webkit-scrollbar-thumb {
+			background: var(--border-strong) padding-box;
+			border: 1px solid transparent;
+			border-radius: var(--radius-sm);
+		}
 	}
 	.it:focus-visible {
 		outline-offset: -2px;
@@ -576,7 +594,7 @@
 	.main > .s {
 		max-width: 100%;
 	}
-	/* whole-pixel lines: 20 + 1 + 16 + the row's 16px padding = 53px rows (the body's 1.55 gave 55.73) */
+	/* Work rows: 20px title + 16px metadata + 16px padding. */
 	.t {
 		font-size: var(--fs-md);
 		line-height: 20px;
@@ -626,8 +644,21 @@
 		align-items: center;
 	}
 	.task .main { display: contents; }
-	.task .name { grid-column: 2; grid-row: 1; }
+	.task .name { grid-area: 1 / 2 / 2 / -1; --handle-max: 32%; }
+	.task .hit:has(> :global(.badge)) .name { grid-column-end: 3; }
+	.model-name {
+		flex: none;
+		max-width: 36%;
+		margin-inline-start: auto;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--text-dim);
+		font-size: var(--fs-xs);
+		line-height: 16px;
+	}
 	.task .hit > :global(.agent), .task .hit > :global(.badge), .task .cur { margin-top: 0; }
+	.task .hit > :global(.agent) { grid-area: 1 / 1 / 3 / 2; }
 	.task .hit > :global(.badge) { grid-area: 1 / 3; justify-self: end; }
 	.task .s {
 		grid-area: 2 / 2 / 3 / -1;

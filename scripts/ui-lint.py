@@ -25,8 +25,8 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
-  rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
+  rowfit    session branch / parent label shrink together; work-status logos span both lines
   draftfit  folded Send must keep its space so typing never reflows the composer toolbar
   footerfit empty metrics must not push a lone setup button to the edge
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
@@ -211,6 +211,10 @@ def main():
                     if re.search(r"\b(?:display|position|(?:min-|max-)?(?:width|inline-size)|flex(?:-basis)?|padding[\w-]*|margin[\w-]*)\s*:", m[1]):
                         line_no = offset + nc[:m.start()].count("\n") + 1
                         hits.append((f"{f.relative_to(ROOT)}:{line_no}", "draftfit", "Fade Send without resizing its slot"))
+            if f.name == "Palette.svelte":
+                logo = re.search(r"\.task\s+\.hit\s*>\s*:global\(\.agent\)\s*\{([^}]*)\}", nc)
+                if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.workdir\s*\{([^{}]*)\}", nc):
                     if re.search(r"(?:^|;)\s*(?:min-)?width\s*:", m[1]):
