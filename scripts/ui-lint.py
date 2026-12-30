@@ -339,6 +339,10 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "picker", "Keep the model picker compact with one model per row"))
         if f.name == "ModelPickerModal.svelte" and re.search(r"(?<![-\w])height:\s*[^;]*(?:--sheet-max|--modal-max-h)", text):
             hits.append((str(f.relative_to(ROOT)), "picker", "Fit the model list up to the shared height cap"))
+        if f.name == "ModelField.svelte":
+            level = re.search(r'<Select\s+[^>]*\banchor=\{quick\?\.el', text)
+            if level and not re.search(r'\bcenterMenu\b', level[0]):
+                hits.append((str(f.relative_to(ROOT)), "picker", "Center the reasoning menu on its tag"))
         if f.name == "Settings.svelte" and "serverPicker" in text:
             scope = re.search(r'<Select\s+[^>]*\boptions=\{serverOptions\}', text)
             if scope and not all(re.search(rf'\b{prop}\b', scope[0]) for prop in ("centered", "centerMenu")):
