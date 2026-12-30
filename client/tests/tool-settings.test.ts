@@ -67,3 +67,16 @@ test("model mentions put favorites first, distinguish duplicate names and reject
 	expect(rows("flash")).toEqual(["$[proxy/vendor/flash]", "$[api/vendor/flash]"]);
 	expect(rows("API")).toEqual(["$[api/vendor/flash]"]);
 });
+
+test("unsupported CLI models can be mentioned but never become delegate targets", () => {
+	const codex = { provider: "acp-codex", id: "codex-2/gpt-6.3-astra", name: "6.3 Astra", configured: true, available: true } as ModelInfo;
+	const copilot = { ...codex, provider: "acp-copilot", id: "copilot-5/auto", name: "Auto", cliDelegate: false };
+	const models = [codex, copilot, { ...codex, configured: false }, { ...copilot, available: false }];
+	const rows = modelRows("", models, [], ["acp-copilot\0copilot-5/auto"], undefined, true);
+	expect(rows.map(r => [r.id, r.badge])).toEqual([
+		["$[acp-copilot/copilot-5/auto]", "위임 미지원"],
+		["$[acp-codex/codex-2/gpt-6.3-astra]", "위임 미지원"],
+	]);
+	expect(modelRows("codex", models, [], [], undefined, false).map(r => r.id)).toEqual([rows[1].id]);
+	expect(models.some(m => usableDelegateModel(m, []))).toBe(false);
+});
