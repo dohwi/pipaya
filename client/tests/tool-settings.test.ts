@@ -1,6 +1,6 @@
 import { modelRows } from "../src/lib/model-mentions";
 import { describe, expect, test } from "bun:test";
-import type { ModelInfo } from "../src/lib/types";
+import type { DelegatePolicy, ModelInfo } from "../src/lib/types";
 import { groupTools, roleModelPreview, usableDelegateModel } from "../src/lib/tool-settings";
 
 describe("settings tool groups", () => {
@@ -79,4 +79,23 @@ test("unsupported CLI models can be mentioned but never become delegate targets"
 	]);
 	expect(modelRows("codex", models, [], [], undefined, false).map(r => r.id)).toEqual([rows[1].id]);
 	expect(models.some(m => usableDelegateModel(m, []))).toBe(false);
+});
+
+test("mentions sort within favorites and regular models by eligibility, provider, model and account", () => {
+	const api = { provider: "api", id: "10", name: "Flash 10", configured: true } as ModelInfo;
+	const models = [
+		{ ...api, provider: "acp-codex", id: "cli/auto" },
+		{ ...api, id: "1", name: "Flash 1" },
+		{ ...api, provider: "proxy", name: "Alpha" }, api,
+		{ ...api, id: "b", name: "Flash 2", account: "Z" },
+		{ ...api, id: "c", name: "Flash 2", account: "A" },
+		{ ...api, provider: "acp-copilot", id: "cli/auto" },
+		{ ...api, id: "fav" },
+	];
+	const policy: DelegatePolicy = { roles: "any", policy: "allowlist", models: ["api/10", "api/b", "api/c", "proxy/10", "api/fav"], maxConcurrent: 1, maxCalls: 1, maxTurns: 1 };
+	const ids = () => modelRows("", models, [], ["acp-copilot\0cli/auto", "api\0fav"], policy, true).map(r => r.id);
+	const expected = ["api/fav", "acp-copilot/cli/auto", "api/c", "api/b", "api/10", "proxy/10", "api/1", "acp-codex/cli/auto"].map(ref => `$[${ref}]`);
+	expect(ids()).toEqual(expected);
+	models.reverse();
+	expect(ids()).toEqual(expected);
 });
