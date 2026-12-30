@@ -65,7 +65,10 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   28px tall, 12px labels and 8px horizontal padding per cell (file preview/source). Focus rings sit inside the
   cell (`outline-offset: -2px`). In narrow settings rows allow extra lines instead of cutting a label at the frame; keep the controls the same height within a bar.
   - **One of a few is `Segmented`** (`fill` for a mode or a setting, `cards` for a card choice). A list of many is a
-    picker (`PickerOption`).
+    picker (`PickerOption`). In single-select lists, dropdowns, extension radio dialogs and single-answer choices,
+    use `.choice-inset` (a persistent active fill and an inset hairline) instead of a trailing check or spacer.
+    Keep the current value distinct from the keyboard cursor, including in the command palette. Keep checkboxes
+    for multiple selections, and preserve marks on colour swatches and completion indicators.
   - **Ordered choices use `Segmented scale size="sm"`** in the picker, model settings and short scale questions.
     Use the full line, quiet unselected labels and the same edges for every row. Colour selected strength labels
     by `data-level` and paid speeds with `--warn`. Dense rows can borrow width from shorter labels, then wrap.
@@ -84,7 +87,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
     under the control only for a costly choice.
     Display reasoning levels with `thinkingLabel` (Off, Minimal, Low, Medium, High, XHigh, Max). Keep the lowercase IDs for values and `data-level`.
     The composer's model button carries the same options as tags, including Auto after thinking when speed is supported. Speed tags use the same soft fill as thinking (Auto gray, standard accent, flex green, paid speeds amber); a tag opens its own short menu (or the picker with that option focused).
-    Center the reasoning menu on its tag within viewport limits. Center each label across the full row, keeping the check on the right.
+    Center the reasoning and speed menus on their tags within viewport limits. Center each label across the full row; keep explanatory notes start-aligned.
     In the composer, reserve room for all active controls first. As the model button runs out of room, hide the account, chevron, speed and then thinking shortcuts. Omit the logo when it would crowd the model name. Hidden options remain available in the model picker. Keep the model picker and the stop button reachable.
     At composer widths up to 420px the running actions share one touch target with two circles overlapping horizontally by 10px (8px for 32px circles). The primary sits in front and the secondary highlights on press. A tap follows the configured primary action. Holding the bolt queues directly; holding a primary list opens the chooser instead of interrupting. Keep the secondary action available to screen readers and show its full button on keyboard focus.
 - **A state worth emphasizing is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made

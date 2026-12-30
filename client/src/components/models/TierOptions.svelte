@@ -64,7 +64,7 @@
 <!-- Even without extra catalog speeds, standard explicitly disables acceleration; keep the Auto tag usable. -->
 {#if onchange && (lookup || proxy || value)}
 	{#if cell}
-		<Select cell size="sm" prefix={t("속도")} {label} {disabled} value={selected}
+		<Select cell centerMenu size="sm" prefix={t("속도")} {label} {disabled} value={selected}
 			options={options.map(({ id, tone, ...option }) => ({ ...option, value: id, color: !disabled && id === selected && tone ? `var(--${tone})` : undefined }))}
 			note={hint} {autoopen} {anchor} {onclose}
 			onchange={id => onchange?.(id === "auto" ? null : id)} />

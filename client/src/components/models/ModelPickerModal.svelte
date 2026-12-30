@@ -349,8 +349,6 @@
 		{#if allowUnset}
 			<PickerOption selected={!sel} onclick={unset}>
 				{#snippet name()}{unsetLabel ?? t("지정 안 함")}{/snippet}
-				<!-- the star's width, so this row's check lines up with the model rows' -->
-				{#snippet trailing()}{#if onfav}<span class="favslot" aria-hidden="true"></span>{/if}{/snippet}
 			</PickerOption>
 		{/if}
 		{#if starred.length}
@@ -435,11 +433,6 @@
 			padding-inline: 8px;
 			color: var(--text);
 		}
-	}
-	.favslot {
-		flex: none;
-		width: 34px;
-		height: 34px;
 	}
 	.fav {
 		flex: none;

@@ -61,7 +61,7 @@
       {#if r.kind === "select"}
         <div class="options" role="radiogroup" aria-label={r.title}>
           {#each r.options as option (option.value)}
-            <label class:on={picked === option.value}>
+            <label class:choice-inset={picked === option.value}>
               <input type="radio" name="extension-dialog" value={option.value} bind:group={picked} onkeydown={enter} />
               <span class="label">{option.label}</span>
               {#if option.description}<span class="desc">{option.description}</span>{/if}
@@ -89,9 +89,8 @@
   .options { display: flex; flex-direction: column; gap: 4px; max-height: min(calc(var(--dvh) * 0.50), 360px); overflow-x: hidden; overflow-y: auto; }
   /* The rows of a picker (PickerOption): the native radio stays (arrow keys, group semantics) but is drawn as the row itself;
      no frame of their own, the chosen row fills (--bg-active), the one under the pointer tints (--bg-hover) */
-  .options label { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 0; padding: 8px 12px; border-radius: var(--radius); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-std); }
-  @media (hover: hover) { .options label:not(.on):hover { background: var(--bg-hover); } }
-  .options label.on { background: var(--bg-active); }
+  .options label { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 0; padding: 8px 12px; border-radius: var(--radius-sm); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-std); }
+  @media (hover: hover) { .options label:not(.choice-inset):hover { background: var(--bg-hover); } }
   .options label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
   .options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   .options .label { line-height: 24px; }
