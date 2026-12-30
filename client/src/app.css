@@ -625,6 +625,16 @@ input[type="range"]:focus-visible {
 }
 
 /* ---------- shared bits ---------- */
+/* Persistent single choice. Paint inside the row so neither the hit area nor the label moves. */
+.choice-inset,
+.btn.choice-inset:not(:disabled) {
+	background-color: color-mix(in srgb, var(--bg-active) 97%, var(--text));
+	box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+@media (forced-colors: active) {
+	.choice-inset { outline: 1px solid Highlight; outline-offset: -1px; }
+}
+
 .btn {
 	display: inline-flex;
 	align-items: center;
@@ -648,7 +658,7 @@ input[type="range"]:focus-visible {
 	white-space: nowrap;
 }
 @media (hover: hover) {
-	.btn:hover:not(:disabled, [aria-disabled="true"]) {
+	.btn:hover:not(:disabled, [aria-disabled="true"], .choice-inset) {
 		background: var(--bg-hover);
 	}
 }

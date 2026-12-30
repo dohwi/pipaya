@@ -114,8 +114,6 @@
 			<PickerOption selected={value === null} onclick={() => onpick(null)}>
 				{#snippet name()}{t("수동 입력")}{/snippet}
 				{#snippet meta()}<span class="wrap">{t("OpenRouter 정보 없이 한도와 기능을 직접 정합니다")}</span>{/snippet}
-				<!-- the globe's width, so this row's check lines up with the model rows' -->
-				{#snippet trailing()}<span class="webslot" aria-hidden="true"></span>{/snippet}
 			</PickerOption>
 		{:else if !rows.length && !showSuggested}
 			<div class="empty" role="status">
@@ -205,13 +203,10 @@
 		height: 14px;
 	}
 	/* the row's link to openrouter.ai: revealed on hover like the model picker's star, always shown on touch */
-	.webslot,
 	.web {
 		flex: none;
 		width: 36px;
 		height: 36px;
-	}
-	.web {
 		display: grid;
 		place-items: center;
 		border-radius: 50%;

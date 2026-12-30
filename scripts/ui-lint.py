@@ -339,6 +339,11 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "picker", "Keep the model picker compact with one model per row"))
         if f.name == "ModelPickerModal.svelte" and re.search(r"(?<![-\w])height:\s*[^;]*(?:--sheet-max|--modal-max-h)", text):
             hits.append((str(f.relative_to(ROOT)), "picker", "Fit the model list up to the shared height cap"))
+        if f.name in {"Select.svelte", "PickerOption.svelte", "Palette.svelte", "ExtensionDialog.svelte", "QuestionReply.svelte"}:
+            if "choice-inset" not in text:
+                hits.append((str(f.relative_to(ROOT)), "picker", "Mark the current single choice with the shared inset fill"))
+            if f.name in {"Select.svelte", "PickerOption.svelte", "Palette.svelte"} and re.search(r'<Icon\s+name="check"', text):
+                hits.append((str(f.relative_to(ROOT)), "picker", "Do not reserve a check column for the current choice"))
         if f.name == "ModelField.svelte":
             level = re.search(r'<Select\s+[^>]*\banchor=\{quick\?\.el', text)
             if level and not re.search(r'\bcenterMenu\b', level[0]):

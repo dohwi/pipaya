@@ -296,6 +296,8 @@
 	<div
 		class="it"
 		class:on={i === index}
+		class:choice-inset={it.current}
+		aria-current={it.current || undefined}
 		class:dim={it.dim}
 		class:talk={!!it.chat}
 		class:task={workStatus}
@@ -330,7 +332,6 @@
 					<span class="name">
 						{#if it.chat?.handle}<Handle text={it.chat.handle} state={activity(it)} />{/if}
 						<span class="t">{it.title}</span>
-						{#if workStatus && it.current}<span class="cur"><Icon name="check" /></span>{/if}
 						{#if it.chat?.modelName}<span class="model-name" data-tip={it.chat.modelName}>{it.chat.modelName}</span>{/if}
 					</span>
 				{:else}<span class="t">{it.title}</span>{/if}
@@ -339,7 +340,6 @@
 			<!-- under a status heading the state is said already; a tag there is only for what the heading leaves out -->
 			{#if target(it)}<Badge tone="warn" size="sm">{target(it)?.reason === "limit" ? t("사용 한도") : t("일시적 오류")}</Badge>
 			{:else if it.tag && !(workStatus && it.status !== "idle")}<Badge tone={it.chat ? ACTIVITY_TONE[activity(it)] : "neutral"} variant="outline" size="sm">{it.tag}</Badge>{/if}
-			{#if it.current && !workStatus}<span class="cur"><Icon name="check" /></span>{/if}
 		</div>
 
 	</div>
@@ -382,8 +382,7 @@
 		line-height: 20px; /* whole pixels: 1.55 made the head 20.14 and the list under it sat on a fraction */
 		font-weight: 600;
 	}
-	.sw :global(svg),
-	.cur :global(svg) {
+	.sw :global(svg) {
 		width: 16px;
 		height: 16px;
 		stroke-width: 2;
@@ -547,7 +546,7 @@
 		outline-offset: -2px;
 	}
 	.it.on {
-		background: var(--bg-active);
+		background: var(--bg-press);
 	}
 	.it.dim .t {
 		color: var(--text-dim);
@@ -616,17 +615,11 @@
 	.s .mono { overflow: hidden; text-overflow: ellipsis; }
 	.s time { flex: none; }
 	.s .mono + time::before { content: " · "; white-space: pre; }
-	.cur {
-		flex: none;
-		display: grid;
-		color: var(--text-dim);
-	}
 	/* phone: a chat's place, model and time wrap under its title instead of being cut; the marks stay on the title's line */
 	@media (max-width: 640px) {
 		.talk .hit { align-items: flex-start; }
 		.talk .hit > :global(.agent) { margin-top: 2px; /* off-scale: 16px logo centred on the 20px title line */ }
 		.talk .hit > :global(.badge) { margin-top: 1px; /* off-scale: 18px badge centred on the 20px title line */ }
-		.talk .cur { margin-top: 2px; /* off-scale: 16px check centred on the 20px title line */ }
 		.talk .s {
 			display: block;
 			width: 100%;
@@ -657,7 +650,7 @@
 		font-size: var(--fs-xs);
 		line-height: 16px;
 	}
-	.task .hit > :global(.agent), .task .hit > :global(.badge), .task .cur { margin-top: 0; }
+	.task .hit > :global(.agent), .task .hit > :global(.badge) { margin-top: 0; }
 	.task .hit > :global(.agent) { grid-area: 1 / 1 / 3 / 2; }
 	.task .hit > :global(.badge) { grid-area: 1 / 3; justify-self: end; }
 	.task .s {

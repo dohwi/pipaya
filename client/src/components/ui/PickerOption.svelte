@@ -1,9 +1,8 @@
 <script lang="ts">
 	import type { Snippet } from "svelte";
-	import Icon from "./Icon.svelte";
 
 	/**
-	 * One row of a PickerModal list: name, a muted meta line, a check when selected, and an optional trailing control
+	 * One row of a PickerModal list: name, a muted meta line, and an optional trailing control
 	 * (a star) that reveals on hover. `disabled` rows stay focusable-looking but dimmed and are skipped by the arrows.
 	 */
 	let {
@@ -26,13 +25,13 @@
 		lead?: Snippet;
 		name: Snippet;
 		meta?: Snippet;
-		/** flush-right tags (between the text and the check), so every row ends on the same line */
+		/** flush-right tags, so every row ends on the same line */
 		aside?: Snippet;
 		trailing?: Snippet;
 	} = $props();
 </script>
 
-<div class="pk-row" class:sel={selected}>
+<div class="pk-row" class:sel={selected} class:choice-inset={selected}>
 	<button type="button" class="pk-opt wide" data-tip={tip} class:has-aside={!!aside} class:dim={disabled} aria-pressed={selected} aria-disabled={disabled} onclick={() => !disabled && onclick()}>
 		{#if lead}<span class="lead">{@render lead()}</span>{/if}
 		<span class="main">
@@ -42,7 +41,6 @@
 		{#if aside}<span class="aside">{@render aside()}</span>{/if}
 	</button>
 	{@render trailing?.()}
-	<span class="check" class:on={selected} aria-hidden="true" onclick={() => !disabled && onclick()}><Icon name="check" /></span>
 </div>
 
 <style>
@@ -50,7 +48,7 @@
 		display: flex;
 		align-items: center;
 		padding: 0 12px;
-		border-radius: var(--radius);
+		border-radius: var(--radius-sm);
 		transition: background-color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
@@ -58,10 +56,7 @@
 			background: var(--bg-hover);
 		}
 	}
-	.pk-row.sel {
-		background: var(--bg-active);
-	}
-	/* pressing the row tints the whole line (trailing controls and check included); switch off .wide's inner tint */
+	/* pressing the row tints the whole line (trailing controls included); switch off .wide's inner tint */
 	.pk-row:has(.pk-opt:is(:active, :global([data-touch-press])):not(:disabled):not([aria-disabled="true"])) {
 		background: var(--bg-press);
 	}
@@ -76,11 +71,11 @@
 		gap: 8px;
 		padding: 8px 0;
 		min-height: 44px;
-		border-radius: var(--radius);
+		border-radius: var(--radius-sm);
 		text-align: left;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	/* The keyboard highlight follows the same bounds as the selection, including the check and actions. */
+	/* The keyboard highlight follows the same bounds as the selection, including trailing actions. */
 	.pk-row:has(.pk-opt:focus-visible) {
 		outline: 2px solid var(--accent);
 		outline-offset: -2px;
@@ -156,29 +151,5 @@
 			grid-area: aside;
 			margin-top: 4px;
 		}
-	}
-	/* the check sits on the far-right edge (12px padding) and pops in on selection */
-	.check {
-		display: grid;
-		place-items: center;
-		width: 20px;
-		height: 20px;
-		margin-left: 8px;
-		flex: none;
-		opacity: 0;
-		scale: 0.9;
-		transition:
-			opacity var(--motion-fast) var(--ease-std),
-			scale var(--motion-fast) var(--ease);
-	}
-	.check.on {
-		opacity: 1;
-		scale: 1;
-	}
-	.check :global(svg) {
-		width: 16px;
-		height: 16px;
-		stroke: var(--text);
-		stroke-width: 2.2;
 	}
 </style>

@@ -2457,6 +2457,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 lang.tap()
                 menu = pp.get_by_role("listbox").last
                 expect(menu).to_be_in_viewport(ratio=1)
+                chosen = menu.locator('[role="option"][aria-selected="true"]')
+                expect(chosen).to_have_count(1)
+                expect(chosen.locator("svg")).to_have_count(0)
+                assert "inset" in chosen.evaluate("e => getComputedStyle(e).boxShadow")
                 frame = menu.locator("..")
                 frame.evaluate("e => Promise.allSettled(e.getAnimations().map(a => a.finished))")
                 anchor, popup = lang.bounding_box(), frame.bounding_box()
@@ -2855,6 +2859,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.unroute(endpoint, refused)
             big.click()
             expect(big).to_have_attribute("aria-pressed", "true")
+            assert "inset" in big.evaluate("e => getComputedStyle(e.closest('.pk-row')).boxShadow")
             picker.get_by_role("button", name="닫기", exact=True).last.click()
             expect(trigger).to_contain_text("Big 1")
             assert api.call("GET", f"/sessions/{cli}")["model"] == "demo/big"

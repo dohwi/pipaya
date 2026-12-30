@@ -168,13 +168,12 @@
 		<div class="opts" class:described class:multi={cur.multiple} class:three={cols === 3} style:--cols={cols} role={cur.multiple ? "group" : undefined} aria-label={cur.multiple ? cur.question : undefined}>
 			{#each options as o (o)}
 				{@const on = cur.multiple ? picks.includes(o) : !!items && answers[tab] === o}
-				<Button class={["opt", "wide", on && "picked", cur.recommended === o && "rec"]} aria-pressed={cur.multiple || items ? on : undefined} onclick={() => (cur.multiple ? toggle(o) : reply(o))}>
+				<Button class={["opt", "wide", on && (cur.multiple ? "picked" : "choice-inset"), cur.recommended === o && "rec"]} aria-pressed={cur.multiple || items ? on : undefined} onclick={() => (cur.multiple ? toggle(o) : reply(o))}>
 					{#if cur.multiple}<span class="box" class:on aria-hidden="true">{#if on}<Icon name="check" />{/if}</span>{/if}
 					<span class="txt">
 						<span class="lab">{#if cur.recommended === o}<span class="rec-mark" data-tip={t("추천")} role="img" aria-label={t("추천")}><Icon name="sparkles" /></span>&#8288;{/if}{o}</span>
 						{#if descOf(o)}<span class="desc">{descOf(o)}</span>{/if}
 					</span>
-					{#if !cur.multiple && on}<Icon name="check" />{/if}
 				</Button>
 			{/each}
 		</div>
@@ -391,7 +390,7 @@
 		text-align: start;
 	}
 	.opts.described :global(.btn.opt) { align-items: flex-start; }
-	.described .box, .described :global(.btn.opt > svg:last-child) {
+	.described .box {
 		margin-top: 2px; /* centre a 16px check on the first 20px line, not the description */
 	}
 	.described .txt { flex: 1; }
@@ -458,16 +457,14 @@
 		stroke: none;
 	}
 
-	/* The sparkle is a suggestion, the green border and check are the user’s choice. */
+	/* Multiple picks keep their leading checkbox; a single choice stays centered. */
+	.opts :global(.btn.opt.choice-inset) {
+		border-color: transparent;
+		font-weight: 600;
+	}
 	.opts :global(.btn.opt.picked) {
 		border-color: var(--ok);
 		background: color-mix(in srgb, var(--ok) 9%, var(--bg));
-	}
-	.opts :global(.btn.opt > svg:last-child) {
-		flex: none;
-		width: 16px;
-		height: 16px;
-		color: var(--ok);
 	}
 
 	/* the free answer: the field with the send arrow inside its right end, as in the composer */
