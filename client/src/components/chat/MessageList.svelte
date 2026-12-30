@@ -550,7 +550,7 @@
 							{@const full = `${change.from} → ${change.to}`}
 							<div class="cont workdir" role="group" aria-label={`${parts.join(peer)} · ${full}`} data-tip={`${full} · ${fullTime(change.at)}`}>
 								<span class="change-summary">
-									<span class="cl">
+									<span class="cl" class:returning={change.back && !change.home}>
 										<Icon name={change.home ? "folder" : change.back ? "reply" : "fork"} />
 										<span>{parts[0]}{#if peer}<span class="peer"><TokenText text={peer} mentionSessionId={change.peerId} sessionId={chat.id} /></span>{parts[1]}{/if}</span>
 									</span>
@@ -777,16 +777,42 @@
 		align-items: center;
 		gap: 4px;
 	}
+	/* The marker still needs to stand apart from tool activity when the paths wrap. */
+	.workdir::before,
+	.workdir::after {
+		min-width: 12px;
+		background: color-mix(in srgb, var(--info) 32%, transparent);
+	}
 	.change-summary {
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		flex-wrap: wrap;
-		gap: 4px 8px;
+		gap: 4px 12px;
 		min-width: 0;
+		padding: 8px 12px;
+		border-radius: var(--radius-sm);
+		background: var(--info-soft);
+		color: var(--text);
+		font-size: var(--fs-xs);
+		line-height: 20px;
 	}
-	.workdir .cl { text-align: center; word-break: keep-all; }
-	.peer { display: inline-flex; max-width: 12em; vertical-align: middle; }
+	.workdir .cl {
+		min-width: 0;
+		font-weight: 600;
+		text-align: center;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+	}
+	.workdir .cl > :global(svg) {
+		width: 16px;
+		height: 16px;
+		color: var(--info);
+	}
+	.returning > :global(svg) {
+		translate: 0 -1px; /* the reply hook's ink sits 1px below the label at 16px */
+	}
+	.peer { display: inline-flex; max-width: min(12em, 100%); vertical-align: middle; }
 	.peer :global(.tok) { top: 0; font-size: inherit; }
 	.paths {
 		display: flex;
@@ -799,6 +825,13 @@
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
+	}
+	.paths > :global(svg) {
+		translate: 0 1px; /* centre the arrow on lowercase mono folder names */
+	}
+	.paths bdi:last-child {
+		color: var(--text);
+		font-weight: 600;
 	}
 	.paths :global(svg),
 	.cl :global(svg) {
