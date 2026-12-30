@@ -135,8 +135,6 @@ export class WorkspaceViewerStore {
 	private recentDiffs = new Map<string, WorkspaceDiffData>();
 	private serverDiff: WorkspaceDiffData | null = null;
 	private liveTurnPaths = new Set<string>();
-	private latestTurnKey: string | null = null;
-	private dismissedTurnKey: string | null = null;
 	private dirStates = new Map<string, { openFiles: string[]; expandedDirs: Record<string, boolean> }>();
 	private syncTimer: ReturnType<typeof setTimeout> | null = null;
 	private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -278,15 +276,12 @@ export class WorkspaceViewerStore {
 			this.fileError = null;
 			this.recentDiffs.clear();
 			this.liveTurnPaths.clear();
-			this.latestTurnKey = null;
-			this.dismissedTurnKey = null;
 			this.seq.file++;
 			this.seq.diff++;
 		} else if (sessionChanged) {
 			// Same workDir, different session: keep open file tabs & expanded folders intact, re-sync that session's recent edits.
 			this.sessionId = sessionId;
 			this.liveTurnPaths.clear();
-			this.dismissedTurnKey = null;
 		}
 		this.syncRecentChanges();
 	}
@@ -297,13 +292,6 @@ export class WorkspaceViewerStore {
 		const chat = sid ? this.getChat?.(sid) : null;
 		const contentFor = (p: string) => (this.fileData?.path === p && !this.fileData.binary ? this.fileData.content : undefined);
 		const derived = deriveLatestTurnEdits(chat, this.workDir, contentFor);
-		this.latestTurnKey = derived.turnKey;
-
-		if (derived.turnKey && derived.turnKey === this.dismissedTurnKey && this.liveTurnPaths.size === 0) {
-			this.changes = [];
-			this.recentDiffs.clear();
-			return;
-		}
 
 		const nextChanges = [...derived.changes];
 		const seen = new Set(nextChanges.map((c) => c.path));
@@ -327,14 +315,6 @@ export class WorkspaceViewerStore {
 		if (cur && !hasServerGitDiff && this.recentDiffs.has(cur)) {
 			this.diffData = this.recentDiffs.get(cur) ?? null;
 		}
-	}
-
-	/** Acknowledge/clear the current list of recent changes until a newer edit arrives. */
-	clearChanges() {
-		this.dismissedTurnKey = this.latestTurnKey;
-		this.liveTurnPaths.clear();
-		this.changes = [];
-		this.recentDiffs.clear();
 	}
 
 	/** Open a file in the TabBar for the current workDir and focus it. */

@@ -3211,7 +3211,6 @@ export const en: Record<string, string> = {
 	"{n}줄": "{n} lines",
 	"이 파일에 코멘트": "Comment on this file",
 	"선택한 줄에 코멘트": "Comment on selected lines",
-	"변경 목록 비우기": "Clear change list",
 	"변경 파일 검색…": "Search changes…",
 	"검색어 지우기": "Clear search",
 	"삭제됨": "Deleted",
