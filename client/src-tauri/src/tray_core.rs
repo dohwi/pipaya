@@ -41,6 +41,11 @@ pub fn tint(rgba: &[u8], [r, g, b]: [u8; 3]) -> Vec<u8> {
     rgba.chunks_exact(4).flat_map(|p| [r, g, b, p[3]]).collect()
 }
 
+/// Windows taskbar shortcuts can replay the login arguments. Only a cold start should stay hidden there.
+pub fn reopen_on_launch(windows: bool, background: bool) -> bool {
+    windows || !background
+}
+
 /// Whether closing the main window only hides it. A hidden window needs a way back: the tray icon, or the Dock on macOS.
 pub fn hides_on_close(quitting: bool, tray_shown: bool, dock: bool) -> bool {
     !quitting && (tray_shown || dock)
@@ -129,6 +134,14 @@ pub fn pick_size(sizes: &[u32], slot: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbar_relaunch_opens_even_with_login_arguments() {
+        assert!(reopen_on_launch(true, true));
+        assert!(reopen_on_launch(true, false));
+        assert!(!reopen_on_launch(false, true));
+        assert!(reopen_on_launch(false, false));
+    }
 
     const ALL: [&str; 5] = ["idle", "working", "done", "failed", "asking"];
 
