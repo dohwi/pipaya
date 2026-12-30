@@ -143,6 +143,8 @@ A stored package that no longer validates (e.g. a removed permission) is kept ra
 }
 ```
 
+The device accent owns primary actions, links, upload and extension progress, and file, mention and split drop targets, even with a theme installed. `--primary` and its variants are not package theme tokens. `--accent` still styles focus and other neutral emphasis, and `--info` is the information/working colour (keep it blue). Check custom surfaces with all device presets in both themes, not just with the theme's `--accent`.
+
 Reapplied on light/dark switch; later extensions in the list win on the same token. No selectors, `url()` or `var()`; for anything else use `ui-style` (see `trusted-ui.md`). Allowed tokens (`THEME_TOKENS` in `schema.ts`):
 
 - Colors (hex `#rgb #rgba #rrggbb #rrggbbaa` or numeric `rgb()/rgba()`):

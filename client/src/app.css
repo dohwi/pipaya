@@ -151,7 +151,7 @@
 	unicode-range: U+1100-11FF, U+3000-303F, U+3130-318F, U+4E00-9FFF, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF;
 }
 
-/* ---------- design tokens (design tokens: monochrome, accent by contrast, not hue) ---------- */
+/* ---------- design tokens ---------- */
 :root {
 	--font-ko: "Wanted Sans", "CJK Fallback";
 	--font: "Manrope", var(--font-ko), -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
@@ -338,13 +338,13 @@
 	--mark-mention-self: #7dd3fc; /* sky-300: cool accent so tagging the current chat stands apart from neutral @mentions (7.7:1+ on --user-bg tint) */
 	--mark-mention-closed: #a1a1aa; /* zinc-400: softer muted chip for closed sessions so finished workers remain clickable without competing with live ones */
 	--preset-blue: #5aa9ff;
-	--custom-info-dark: var(--preset-blue);
-	--custom-info-light: var(--preset-blue);
 	--preset-teal: #3dcec9;
 	--preset-green: #86d36b;
 	--preset-violet: #bb9dff;
 	--preset-rose: #f99aca;
 	--preset-mono: #e4e4e7;
+	--primary-fg: #101012;
+	--primary-shade: #fff;
 	--info: var(--preset-blue);
 	--pinned: #ffffff; /* the pinned mark: white on dark, black on light; no status hue, so it is never read as one */
 	--ok: #3ecf8e;
@@ -428,6 +428,8 @@
 	--preset-violet: #6439bd;
 	--preset-rose: #a32565;
 	--preset-mono: #18181b;
+	--primary-fg: #fff;
+	--primary-shade: #000;
 	--info: var(--preset-blue);
 	--pinned: #000000;
 	--ok: #0b6e47;
@@ -451,20 +453,25 @@
 	--scrim: rgba(10, 12, 18, 0.4);
 }
 
-/* Activity and links follow the device preset. --accent is the neutral button pair. */
-:root[data-accent-color^="#"] { --info: var(--custom-info-light); }
-:root[data-theme="dark"][data-accent-color^="#"] { --info: var(--custom-info-dark); }
-:root[data-accent-color="teal"] { --info: var(--preset-teal); }
-:root[data-accent-color="green"] { --info: var(--preset-green); }
-:root[data-accent-color="violet"] { --info: var(--preset-violet); }
-:root[data-accent-color="rose"] { --info: var(--preset-rose); }
-:root[data-accent-color="mono"] { --info: var(--preset-mono); }
-:root[data-accent-color]:not([data-accent-color="blue"]) {
-	--info-soft: color-mix(in srgb, var(--info) 10%, transparent);
+/* Device colour for actions and interactive highlights. Keep status blue (--info) and neutral focus (--accent) independent. */
+:root {
+	--custom-primary-light: var(--preset-blue);
+	--custom-primary-dark: var(--preset-blue);
+	--primary: var(--preset-blue);
+	--primary-hover: color-mix(in srgb, var(--primary) 90%, var(--primary-shade));
+	--primary-press: color-mix(in srgb, var(--primary) 80%, var(--primary-shade));
+	--primary-soft: color-mix(in srgb, var(--primary) 10%, transparent);
 }
-:root[data-theme="dark"][data-accent-color]:not([data-accent-color="blue"]) {
-	--info-soft: color-mix(in srgb, var(--info) 16%, transparent);
+:root[data-theme="dark"] {
+	--primary-soft: color-mix(in srgb, var(--primary) 16%, transparent);
 }
+:root[data-accent-color^="#"] { --primary: var(--custom-primary-light); }
+:root[data-theme="dark"][data-accent-color^="#"] { --primary: var(--custom-primary-dark); }
+:root[data-accent-color="teal"] { --primary: var(--preset-teal); }
+:root[data-accent-color="green"] { --primary: var(--preset-green); }
+:root[data-accent-color="violet"] { --primary: var(--preset-violet); }
+:root[data-accent-color="rose"] { --primary: var(--preset-rose); }
+:root[data-accent-color="mono"] { --primary: var(--preset-mono); }
 
 /* ---------- reset ---------- */
 *,
@@ -670,14 +677,16 @@ input[type="range"]:focus-visible {
 	font-size: var(--fs-sm);
 	line-height: 20px;
 }
-.btn.primary {
-	background: var(--accent);
-	border-color: var(--accent);
-	color: var(--accent-fg);
+.btn.primary,
+.iconbtn.primary:enabled {
+	background: var(--primary);
+	border-color: var(--primary);
+	color: var(--primary-fg);
 }
 @media (hover: hover) {
-	.btn.primary:hover:not(:disabled) {
-		background: var(--accent-hover);
+	.btn.primary:hover:not(:disabled),
+	.iconbtn.primary:enabled:hover {
+		background: var(--primary-hover);
 	}
 }
 /* An update to take: green like the "new version" chip next to it (the one colour for updates across the app) */
@@ -799,7 +808,7 @@ input[type="range"]:focus-visible {
 	height: 16px;
 }
 @media (hover: hover) {
-	.iconbtn:hover:not(:disabled, [aria-disabled="true"]) {
+	.iconbtn:hover:not(.primary, :disabled, [aria-disabled="true"]) {
 		background: var(--bg-hover);
 		color: var(--text);
 	}
@@ -1311,8 +1320,8 @@ summary:is(:active, [data-touch-press]):not([aria-disabled="true"]),
 		background-color: var(--bg-hover);
 	}
 }
-.btn.primary:is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
-	background: color-mix(in srgb, var(--accent) 78%, var(--accent-fg));
+:is(.btn, .iconbtn).primary:is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
+	background: var(--primary-press);
 }
 .btn.update:is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
 	background: color-mix(in srgb, var(--ok) 75%, #000);
@@ -1322,7 +1331,7 @@ summary:is(:active, [data-touch-press]):not([aria-disabled="true"]),
 }
 /* Keep a tint when motion is disabled. Buttons with their own solid fill keep their contrast. */
 .btn:not(.primary, .update, .danger, .danger-text):is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]),
-.iconbtn:is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
+.iconbtn:not(.primary):is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
 	background-color: var(--bg-press);
 }
 .iconbtn:is(:disabled, [aria-disabled="true"]) {
@@ -1549,9 +1558,6 @@ summary:is(:active, [data-touch-press]):not([aria-disabled="true"]),
 	z-index: -1;
 	animation: ripple var(--motion-slow) var(--ease-std) both;
 }
-.btn.primary .ripple {
-	background: var(--accent-fg);
-}
 @keyframes ripple {
 	0% {
 		opacity: 0.22;
@@ -1771,12 +1777,12 @@ dialog[data-closing]::backdrop {
 }
 
 /*
- * Working glow: the outline of a box breathes softly in the thinking colour (--lv) while the agent works. Only the
+ * Working glow: a steady blue tint independent of the chosen accent or thinking level. Only the
  * border: no blurred halo outside the box (a decorative glow read as dated and bled over neighbours).
  * Used on the user's prompt bubble and the composer box. --glow-base is the resting border colour.
  */
 .glow-working {
-	--glow: var(--lv, var(--text-dim));
+	--glow: var(--info);
 	--glow-base: var(--border);
 }
 /* extra specificity so it wins over the scoped `.bubble` / `.box` border rules; a steady tinted border, no looping animation */

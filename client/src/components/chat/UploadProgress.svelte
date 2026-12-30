@@ -86,17 +86,17 @@
 	.fill {
 		height: 100%;
 		border-radius: inherit;
-		background: var(--info);
+		background: var(--primary);
 		transition: width var(--motion-fast) linear;
 	}
 	/* An unknown total is not 100%, even when the moving cue is disabled. */
 	.indeterminate {
-		background: repeating-linear-gradient(115deg, var(--info) 0 4px, transparent 4px 8px);
+		background: repeating-linear-gradient(115deg, var(--primary) 0 4px, transparent 4px 8px);
 	}
 	@media (prefers-reduced-motion: no-preference) {
 		:global(html:not([data-reduced-motion="true"])) .indeterminate {
 			width: 40%;
-			background: var(--info);
+			background: var(--primary);
 			animation: slide 1.4s ease-in-out infinite alternate;
 		}
 	}

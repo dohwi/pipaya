@@ -17,7 +17,8 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   shadow    box-shadow: var(--shadow | --shadow-soft | --shadow-sm | --shadow-up) or a literal elevation: hybrid zero-shadow, the only
             elevation is var(--shadow-overlay) on a light non-modal overlay (a hairline `inset 0 0 0 1px` ring is not elevation)
   quiet-ui  neutral routine feedback and controls
-  info-ring a blue information outline used as selection or focus instead of a neutral control state
+  activity  working status stays blue regardless of the device accent
+  info-ring an information or primary outline used as selection or focus instead of a neutral control state
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (use --motion-* tokens)
@@ -162,6 +163,9 @@ def main():
     defined_tokens = collect_defined_tokens()
     hits, allowed = [], []
     app_css = (SRC / "app.css").read_text(encoding="utf-8")
+    for block in re.findall(r'\[data-accent-color[^{}]*\{([^{}]*)\}', app_css):
+        if re.search(r"--info(?:-soft)?\s*:", block):
+            hits.append(("client/src/app.css", "activity", "Change --primary, not working status blue"))
     for token in ("--font", "--font-input", "--mono"):
         if not re.search(rf"^\s*{token}:\s*[^,;]+,\s*var\(--font-ko\)", app_css, re.M):
             hits.append((f"client/src/app.css ({token})", "hangul", "Use var(--font-ko) after the primary face"))
@@ -212,6 +216,13 @@ def main():
                 marker = re.search(r"\.change-summary\s*\{([^{}]+)\}", nc)
                 if not marker or not all(rule in marker[1] for rule in ("background: var(--info-soft)", "flex-wrap: wrap")):
                     hits.append((str(f.relative_to(ROOT)), "workdir", "Keep folder changes on a distinct surface with room to wrap"))
+            if f.name in QUIET_UI:
+                for selector, rule in re.findall(r"([^{}]+)\{([^{}]*)\}", nc):
+                    if re.search(r"var\(--primary(?:-[a-z]+)?\)", rule) and not (
+                        (f.name == "VoiceRecording.svelte" and selector.strip().startswith(".done")) or
+                        (f.name == "QuestionReply.svelte" and selector.strip().startswith(".go"))
+                    ):
+                        hits.append((str(f.relative_to(ROOT)), "quiet-ui", "Reserve primary for the main action"))
             if f.name == "StatusItem.svelte":
                 base = re.search(r"\.b\s*\{([^{}]+)\}", nc)
                 if not base or not all(rule in base[1] for rule in ("padding: 4px 8px", "background: var(--bg-group)", "border-radius:")):
@@ -246,8 +257,8 @@ def main():
                         hits.append((f"{f.relative_to(ROOT)}:{line_no}", "rowfit", "Let branch and parent labels shrink"))
             for i, line in enumerate(nc.split("\n")):
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
-                if re.search(r"\boutline(?:-color)?\s*:[^;{}]*var\(--info\)", line) and not re.search(r"\boutline\s*:[^;{}]*\bdashed\b[^;{}]*var\(--info\)", line):
-                    hits.append((where, "info-ring", "Use a neutral control outline; reserve blue for drop targets"))
+                if re.search(r"\boutline(?:-color)?\s*:[^;{}]*var\(--(?:info|primary)\)", line) and not re.search(r"\boutline\s*:[^;{}]*\bdashed\b[^;{}]*var\(--(?:info|primary)\)", line):
+                    hits.append((where, "info-ring", "Use a neutral control outline; reserve dashed primary outlines for drop targets"))
                 if f.name in QUIET_UI and re.search(r"var\(--info(?:-soft)?\)", line):
                     hits.append((where, "quiet-ui", "Keep routine feedback and controls neutral"))
                 for m in VAR_USE.finditer(line):
@@ -328,7 +339,7 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "chat-actions", "Use adjacent sm buttons without local pitch overrides"))
         if f.name == "Segmented.svelte":
             # Inactive or unavailable speed choices must not look selected.
-            for selector in re.findall(r'\.seg\.scale[^{}]*?\[data-tone="(?:text-dim|info|ok|warn)"\][^{}]*?(?=\{)', f.read_text()):
+            for selector in re.findall(r'\.seg\.scale[^{}]*?\[data-tone="(?:text-dim|info|primary|ok|warn)"\][^{}]*?(?=\{)', f.read_text()):
                 if '.on' not in selector or ':not(:disabled)' not in selector:
                     hits.append((str(f.relative_to(ROOT)), "picker", "Colour only enabled, selected speed choices"))
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)

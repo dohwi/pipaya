@@ -381,7 +381,7 @@
 	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; min-height: var(--control-h-sm); align-content: center; }
 	.star { display: inline-flex; align-items: center; gap: 4px; }
 	.star :global(svg) { width: 12px; height: 12px; fill: currentColor; stroke: none; }
-	.page { display: inline-flex; align-items: center; gap: 4px; color: var(--info); text-decoration: none; border-radius: var(--radius-xs); }
+	.page { display: inline-flex; align-items: center; gap: 4px; color: var(--primary); text-decoration: none; border-radius: var(--radius-xs); }
 	@media (hover: hover) { .page:hover { text-decoration: underline; text-underline-offset: 2px; } }
 	.page :global(svg) { width: 12px; height: 12px; }
 	.list :global(.btn svg) { width: 14px; height: 14px; flex: none; stroke-width: 2; }

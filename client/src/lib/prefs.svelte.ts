@@ -114,7 +114,7 @@ export interface FullPreferenceValues extends PreferenceValues {
 
 export class Preferences {
   theme = $state<ThemePref>(readTheme());
-  /** Accent colour of working sessions, links and highlights; `data-accent-color` on the root element asks the CSS for it. */
+  /** Accent colour of primary actions, links and highlights; `data-accent-color` on the root element asks the CSS for it. */
   accentColor = $state<AccentColor>(readAccentColor());
   prefersDark = $state(typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
   soundOn = $state(read<boolean>(K.sound, true));
@@ -266,7 +266,7 @@ export class Preferences {
     const color = this.accentColor;
     root.dataset.accentColor = color;
     for (const theme of ["dark", "light"]) {
-      const key = `--custom-info-${theme}`;
+      const key = `--custom-primary-${theme}`;
       if (isCustomAccent(color)) root.style.setProperty(key, readableAccent(color, theme === "dark"));
       else root.style.removeProperty(key);
     }

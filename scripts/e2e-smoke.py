@@ -3384,6 +3384,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 route.fulfill(response=response, json=view)
 
             pp.route(api_base + "/voice", voice)
+            pp.add_init_script("localStorage.setItem('pipaya.accentColor', JSON.stringify('violet'))")
             pp.add_init_script(f"localStorage.setItem('pipaya.active.smoke', JSON.stringify({json.dumps(sid)}))")
             pp.goto(client_url + "/")
             pane = pp.locator(f'[data-pane="{sid}"]')
@@ -3454,12 +3455,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     return {left, end: [box.right - x, box.bottom - y]};
                 }""")
 
+            # The device colour belongs to the action, not the working indicator.
+            violet, blue = pp.evaluate("""() => ['violet', 'blue'].map(name => {
+                const sample = document.body.appendChild(document.createElement('span'));
+                sample.style.color = `var(--preset-${name})`;
+                const color = getComputedStyle(sample).color;
+                sample.remove();
+                return color;
+            })""")
             for width in (320, 341, 390, 480, 481, 820):
                 pp.set_viewport_size({"width": width, "height": 900})
                 empty = toolbar()
                 editor.fill("ㄴ")
                 expect(bar.locator(".slot:not(.folded) .send")).to_be_visible()
                 typed = toolbar()
+                expect(bar.locator('.send.on')).to_have_css('background-color', violet)
                 editor.fill("")
                 expect(bar.locator(".slot.folded")).to_have_count(1)
                 assert empty == typed == toolbar(), f"composer moved at {width}px: {empty} → {typed}"
@@ -3468,6 +3478,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(stop).to_be_visible()
             editor.fill("일단은 지금")
             expect(bar.locator(".mode.secondary")).to_be_visible()
+            expect(bar.locator('.mode.primary')).to_have_css('background-color', violet)
+            expect(pp.locator('.agent.working').first).to_have_css('color', blue)
+            box = pane.locator('[data-part="composer.box"].glow-working')
+            expect(box).to_have_css('--glow', pp.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--preset-blue').trim()"))
             pp.wait_for_function("bar => !bar.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)", arg=bar.element_handle())
             for width in (320, 341, 362, 390, 420, 421, 480, 362):
                 pp.set_viewport_size({"width": width, "height": 487})

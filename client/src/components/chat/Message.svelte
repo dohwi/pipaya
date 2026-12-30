@@ -25,7 +25,7 @@
 
 	const pane = getPane();
 	const session = $derived(app.sessionAny(pane.id, pane.server));
-	/** The thinking colour of the bubble while the agent works on it: only a model that reasons has one. */
+	/** Expose the thinking level to message bubble extensions for reasoning models. */
 	const level = $derived(app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined);
 </script>
 

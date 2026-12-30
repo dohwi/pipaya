@@ -833,7 +833,7 @@
 		margin-bottom: 0;
 	}
 	.md :global(a) {
-		color: var(--info);
+		color: var(--primary);
 		text-decoration: underline;
 		text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
 		text-underline-offset: 3px;
@@ -1368,7 +1368,7 @@
 		height: 1em;
 		margin-top: calc((1lh - 1em) / 2); /* vertically centred within the current line */
 		border-radius: 2px;
-		background: var(--info);
+		background: var(--primary);
 		animation: caret 1s steps(2, start) infinite;
 	}
 	/* `text-wrap: balance` (app.css) re-splits a heading's lines on every token, so its words jump between lines while it is written */
