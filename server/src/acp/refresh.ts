@@ -10,6 +10,7 @@
  *
  * Each read starts a CLI process, so every interval here is minutes, never seconds.
  */
+import { isRetiredCli } from "../shared/cli-kinds.ts";
 import { type AcpAgentKind, acpProviderId } from "./profiles.ts";
 import type { AcpQuotaReading } from "./quota.ts";
 
@@ -25,8 +26,7 @@ export const AFTER_RUN_MS = 5_000;
 export const MODELS_MS = 3 * 3600_000;
 
 /** No plan counters change after a turn on these CLIs. Copilot's owner-only display hint is read on demand. */
-const withoutWindows = new Set([acpProviderId("copilot"), acpProviderId("opencode"), acpProviderId("pi")]);
-export const reportsQuotaWindows = (provider: string) => !withoutWindows.has(provider);
+export const reportsQuotaWindows = (provider: string) => provider !== acpProviderId("copilot") && !isRetiredCli(provider);
 
 export interface AcpRefreshProfile {
 	agent: AcpAgentKind;

@@ -77,13 +77,15 @@ export function resume() {
 	if (app.serverId) app.openSessions(app.serverId);
 }
 
-function chatPaletteItem(server: string, s: Session, when = s.updatedAt): PaletteItem {
+function chatPaletteItem(server: string, s: Session, list: "findChat" | "workStatus" | "recentChats", when = s.updatedAt): PaletteItem {
+	const handle = s.name ? `@${s.name}` : undefined;
 	const link = app.links[server];
 	const serverName = link ? app.serverLabel(link.server) : "";
 	const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
-	const folder = workDir(s);
+	const folder = s.cwd;
 	const project = app.projectNameOfFolder(server, folder);
 	const relative = relativeToRoot(folder, link?.workspace?.root);
+	const directory = app.sidebar.dirName(server, folder) ?? (relative === "." ? t("서버 기본 폴더") : relative);
 	const statusOf = () => {
 		if (link?.closedSessionById.has(s.id) || (s.closed && !link?.sessionById.has(s.id))) return "closed";
 		return link ? activityOf(link.data, s.id, server) : "idle";
@@ -91,8 +93,9 @@ function chatPaletteItem(server: string, s: Session, when = s.updatedAt): Palett
 	return {
 		id: `${server}:${s.id}`,
 		title: sessionTitle(s.title),
-		sub: [s.name && `@${s.name}`, serverName, project, app.sidebar.dirName(server, folder) ?? (relative === "." ? t("서버 기본 폴더") : relative), model].filter(Boolean).join(" · "),
-		keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
+		chat: list === "findChat" ? undefined : { server, id: s.id, handle, modelName: list === "workStatus" ? model : undefined },
+		sub: [list === "findChat" && handle, serverName, project, directory, list !== "workStatus" && model].filter(Boolean).join(" · "),
+		keywords: [handle, model, s.purpose, folder, workDir(s), s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
 		when,
 		get status() { return statusOf(); },
 		get tag() { const st = statusOf(); return st === "closed" ? t("닫힘") : st !== "idle" ? ACTIVITY_LABEL[st] : s.scheduled ? t("예약 전용") : undefined; },
@@ -106,7 +109,7 @@ export function findChat() {
 	const links = Object.values(app.links);
 	const ids = new Map<string, { server: string; session: Session }>();
 	const rows = () => [...ids.values()].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
-		.map(({ server, session }) => chatPaletteItem(server, session));
+		.map(({ server, session }) => chatPaletteItem(server, session, "findChat"));
 	const put = (server: string, sessions: Session[]) => {
 		for (const session of sessions) ids.set(`${server}:${session.id}`, { server, session });
 	};
@@ -150,7 +153,7 @@ export function showWorkStatus() {
 		empty: msg("열린 대화가 없습니다"),
 		get items() {
 			return [...app.workChats].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
-				.map(({ server, session }) => openChatItem(server, session));
+				.map(({ server, session }) => chatPaletteItem(server, session, "workStatus"));
 		},
 		onpick: (item) => {
 			const target = app.workChats.find(({ server, session }) => `${server}:${session.id}` === item.id);
@@ -159,19 +162,6 @@ export function showWorkStatus() {
 			void app.openAnyOn(target.server, target.session.id, false);
 		},
 	};
-}
-
-/** An open chat's row: the agent's logo and `@name` lead it (so the line under the title leaves the name out). */
-function openChatItem(server: string, s: Session, when = s.updatedAt): PaletteItem {
-	const item = chatPaletteItem(server, s, when);
-	const handle = s.name ? `@${s.name}` : undefined;
-	// defined on the item itself: spreading it would freeze its live status getters
-	item.chat = { server, id: s.id, handle };
-	if (handle) {
-		item.sub = item.sub?.split(" · ").slice(1).join(" · ");
-		item.keywords = `${handle} ${item.keywords ?? ""}`;
-	}
-	return item;
 }
 
 /** MRU is distinct from Back/Forward and ignores terminal panes and background updates. */
@@ -185,7 +175,7 @@ export function showRecentChats() {
 		closeShortcut: "recentChats",
 		title: t("최근 사용 대화"),
 		empty: msg("최근에 본 다른 대화가 없습니다"),
-		items: [...targets.values()].map(({ server, session, at }) => openChatItem(server, session, at)),
+		items: [...targets.values()].map(({ server, session, at }) => chatPaletteItem(server, session, "recentChats", at)),
 		onpick: (item) => {
 			const target = targets.get(item.id);
 			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);

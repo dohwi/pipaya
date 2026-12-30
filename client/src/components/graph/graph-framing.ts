@@ -22,5 +22,7 @@ export function frameGraph(graph: Graph, width: number, height: number, phone: b
 	const scale = k / FIT_MIN;
 	const to = fitView(graph, width / scale, height / scale, { x: 16 / scale, y: 16 / scale }, focus);
 	if (to.k > FIT_MIN) return fitView(graph, width, height, { x: 16, y: 16 }, focus);
-	return { k, x: to.x * scale, y: to.y * scale };
+	// With a single chat column in focus, the graph-edge clamp would leave a sliver of the previous column
+	// and push short cards to the right. Keep the chat centred, without changing the vertical anchoring.
+	return { k, x: width / 2 - x * k, y: to.y * scale };
 }

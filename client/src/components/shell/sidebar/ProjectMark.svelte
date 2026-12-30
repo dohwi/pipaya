@@ -39,7 +39,7 @@
 		const sources = dirs.flatMap<IconSource>((d) => {
 			for (const t of d.tabs) {
 				const s = t.kind === "session" ? t.session : t.kind === "group" ? t.members.map((m) => link.sessionById.get(m.id)).find(Boolean) : undefined;
-				if (s) return [{ session: s.id, dir: workDir(s), repo: Boolean(link.repos?.[d.path]) }];
+				if (s && workDir(s) === d.path) return [{ session: s.id, dir: d.path, repo: Boolean(link.repos?.[d.path]) }];
 			}
 			return [];
 		});

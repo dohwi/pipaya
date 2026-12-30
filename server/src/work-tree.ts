@@ -2,7 +2,7 @@
  * Which working tree a session works in. A session is made in one folder (`cwd`); its agent (the `workdir` tool) or the
  * user (moving it in the sidebar) can move it into another permitted folder, usually a worktree
  * made for one task. The session's `activeDir` then names it: its tools start there (bash runs there, relative paths
- * resolve against it) and the sidebar lists the session under it. AGENTS.md, skills and `cwd` itself stay as made.
+ * resolve against it) while the sidebar, AGENTS.md and skills stay with the home `cwd`.
  * Nothing moves on its own: a tool call that works in another worktree only earns a hint. The one exception is a
  * worktree that is gone, which sends the session home.
  */
@@ -189,7 +189,7 @@ export function stayHint(cwd: string, current: string, touched: string | null, m
 	const own = repoOf(cwd, undefined, metaAllowed);
 	const there = repoOf(dir, undefined, metaAllowed);
 	if (!own || !there || real(there.root) !== real(own.root) || real(there.top) === real(repoOf(current, undefined, metaAllowed)?.top ?? current)) return null;
-	return `[pipaya] That call worked in ${placeText(there.top, metaAllowed)}, but this session still works in ${current}. If the work continues there, call workdir (action move, path ${there.top}) so later calls start there and the user sees the session there.`;
+	return `[pipaya] That call worked in ${placeText(there.top, metaAllowed)}, but this session still works in ${current}. If the work continues there, call workdir (action move, path ${there.top}) so later calls start there and the header shows the working folder.`;
 }
 
 /** The working tree the session moved into is gone (removed with `git worktree remove`, deleted): it goes home. */

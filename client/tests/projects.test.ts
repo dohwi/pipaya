@@ -49,10 +49,9 @@ describe("hand-made projects with nothing to show", () => {
 		expect(placeProjects(placed, blocks)).toBeNull();
 		expect(names(placed, ["/a", "/b"])).toEqual(["/a", "manual:m[0]", "/b"]);
 	});
-	test("projects sharing one borrowed home settle", () => {
-		const blocks = ["m", "k"].map((id) => ({ kind: "project" as const, root: `manual:${id}`, manual: true, dirs: [{ ...dir(`/w-${id}`, id), orderHome: "/h" }] }));
-		const placed = placeProjects(["/a", "/h"], blocks)!;
-		expect(placeProjects(placed, blocks)).toBeNull();
+	test("projects with no prior order settle", () => {
+		const blocks = ["m", "k"].map((id) => ({ kind: "project" as const, root: `manual:${id}`, manual: true, dirs: [dir(`/w-${id}`, id)] }));
+		expect(placeProjects(["/a", "/h"], blocks)).toBeNull();
 	});
 });
 
@@ -190,13 +189,6 @@ describe("hand-made projects", () => {
 		// 4) Subfolder stored in manual project (studio/client) still pulls worktree top into the same project
 		const subOver = { projects: [{ id: "dg", name: "duckgul", dirs: ["/w/duckgul/logo", "/w/duckgul/studio/client"] }] };
 		expect(roots(projectBlocks([dir("/w/duckgul/logo", "s1"), dir("/w/duckgul/studio-wt1", "s2")], duckRepos, subOver))).toEqual([
-			"manual:dg[/w/duckgul/logo,/w/duckgul/studio-wt1]",
-		]);
-
-		// 5) Before /fs/repos responds for the new worktree (repos[wt] === undefined), activeDir->cwd fallback avoids flashing outside
-		const movedSession = { kind: "session", id: "s2", session: { id: "s2", cwd: "/w/duckgul/studio", activeDir: "/w/duckgul/studio-wt1" } } as never;
-		const partialRepos: RepoMap = { "/w/duckgul/logo": null, "/w/duckgul/studio": duckRepos["/w/duckgul/studio"] };
-		expect(roots(projectBlocks([dir("/w/duckgul/logo", "s1"), { path: "/w/duckgul/studio-wt1", tabs: [movedSession] }], partialRepos, over))).toEqual([
 			"manual:dg[/w/duckgul/logo,/w/duckgul/studio-wt1]",
 		]);
 
@@ -363,25 +355,7 @@ describe("hand-made projects", () => {
 		).toEqual(["manual:p1[/r/notes]", "/r/app[/r/app-w1,/r/app-w2]"]);
 	});
 
-	test("automatic git project uses activeDir->cwd fallback before /fs/repos arrives, and stale manual target in joinProject is a safe no-op", () => {
-		const partialRepos: RepoMap = {
-			"/r/app": { root: "/r/app", top: "/r/app", branch: "main", main: true },
-			"/r/app-w1": { root: "/r/app", top: "/r/app-w1", branch: "f1", main: false },
-			"/r/notes": null,
-		};
-		const movedToW2 = { kind: "session", id: "s2", session: { id: "s2", cwd: "/r/app", activeDir: "/r/app-w2" } } as never;
-		// Before /fs/repos answers for /r/app-w2, it still stays inside the automatic git project /r/app
-		expect(roots(projectBlocks([dir("/r/app", "s1"), { path: "/r/app-w2", tabs: [movedToW2] }], partialRepos))).toEqual([
-			"/r/app[/r/app,/r/app-w2]",
-		]);
-		// Moving from a linked worktree inside a manual project does NOT falsely flash inside that manual project before /fs/repos arrives
-		const movedFromWt = { kind: "session", id: "s3", session: { id: "s3", cwd: "/r/app-w1", activeDir: "/r/app-w2" } } as never;
-		const wtOnly = { projects: [{ id: "pWt", name: "WT", dirs: ["/r/notes", "/r/app-w1"] }] };
-		expect(roots(projectBlocks([dir("/r/notes", "n"), dir("/r/app", "s1"), dir("/r/app-w1", "w1"), { path: "/r/app-w2", tabs: [movedFromWt] }], partialRepos, wtOnly))).toEqual([
-			"manual:pWt[/r/notes,/r/app-w1]",
-			"/r/app[/r/app,/r/app-w2]",
-		]);
-
+	test("a stale manual target in joinProject is a safe no-op", () => {
 		// Stale manual target (already dissolved elsewhere) must NEVER strip `path` from its 2-folder source project
 		const src = { projects: [{ id: "p1", name: "P1", dirs: ["/a", "/b"] }], ungrouped: ["/c"] };
 		expect(joinProject(src, "/a", { root: "manual:gone" })).toEqual(src);

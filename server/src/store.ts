@@ -1,3 +1,4 @@
+import type { WorkdirChange } from "./shared/events.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { parseJson } from "./json-column.ts";
 import type { Database, Statement } from "bun:sqlite";
@@ -27,10 +28,7 @@ export interface SessionRecord {
 	/** What this session's agent works on, written by the system model; "" until then. */
 	purpose: string;
 	cwd: string;
-	/**
-	 * Another git worktree of the cwd's repository the agent moved into and works in now (`cd ../app-x`, edits there);
-	 * null while it works in its own. The sidebar lists the session under it. Tools still start in `cwd`.
-	 */
+	/** Working folder override for tools. The sidebar and project instructions follow the home `cwd`. */
 	activeDir?: string | null;
 	provider: string;
 	/** Derived on read, not stored: the current agent CLI display mode. */
@@ -602,6 +600,20 @@ export class SessionStore {
 		return this.get(id);
 	}
 
+	/** Called inside the same commit as active_dir and the two replay events. */
+	recordWorkdirChange(sessionId: string, from: string, to: string, back: boolean): WorkdirChange {
+		const seq = this.nextSeq(sessionId), at = Date.now();
+		const result = this.db.query(`INSERT INTO session_workdir_changes (session_id, seq, from_dir, to_dir, back, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)`).run(sessionId, seq, from, to, Number(back), at);
+		return { id: Number(result.lastInsertRowid), seq, from, to, back, at };
+	}
+
+	workdirChanges(sessionId: string): WorkdirChange[] {
+		const rows = this.db.query(`SELECT id, seq, from_dir AS "from", to_dir AS "to", back, created_at AS "at"
+			FROM session_workdir_changes WHERE session_id = ? ORDER BY id`).all(sessionId) as (Omit<WorkdirChange, "back"> & { back: number })[];
+		return rows.map(row => ({ ...row, back: !!row.back }));
+	}
+
 	touch(id: string): void {
 		this.stmtTouch.run({ id, t: Date.now() });
 	}
@@ -722,10 +734,17 @@ export class SessionStore {
 		this.stmtBumpHistoryRevision.run({ id: sessionId });
 	}
 
+	/** Retrying or recalling reuses message numbers. Keep folder markers before the replacement. */
+	private replacedTail(sessionId: string): void {
+		const seq = this.nextSeq(sessionId);
+		this.db.query("UPDATE session_workdir_changes SET seq = ? WHERE session_id = ? AND seq > ?").run(seq, sessionId, seq);
+		this.stmtBumpHistoryRevision.run({ id: sessionId });
+	}
+
 	deleteLastMessage(sessionId: string): void {
 		this.db.transaction(() => {
 			const res = this.stmtDeleteLastMessage.run({ sid: sessionId });
-			if (res.changes > 0) this.stmtBumpHistoryRevision.run({ id: sessionId });
+			if (res.changes > 0) this.replacedTail(sessionId);
 		})();
 	}
 
@@ -736,7 +755,7 @@ export class SessionStore {
 	deleteMessagesFrom(sessionId: string, fromSeq: number): void {
 		this.db.transaction(() => {
 			const res = this.stmtDeleteMessagesFrom.run({ sid: sessionId, fromSeq });
-			if (res.changes > 0) this.stmtBumpHistoryRevision.run({ id: sessionId });
+			if (res.changes > 0) this.replacedTail(sessionId);
 		})();
 	}
 
@@ -745,6 +764,8 @@ export class SessionStore {
 		const tx = this.db.transaction(() => {
 			this.stmtDeleteMessagesFrom.run({ sid: sessionId, fromSeq });
 			this.stmtDeleteCompactionsFrom.run({ sid: sessionId, fromSeq });
+			// A change exactly at the boundary happened before the first removed prompt.
+			this.db.query("DELETE FROM session_workdir_changes WHERE session_id = ? AND seq > ?").run(sessionId, fromSeq);
 			this.stmtTouch.run({ id: sessionId, t: Date.now() });
 			this.stmtBumpHistoryRevision.run({ id: sessionId });
 		});
@@ -1098,6 +1119,9 @@ export class SessionStore {
 				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo
 				${upToSeq === undefined ? "" : "AND upto_seq >= 0 AND id IN (SELECT MIN(id) FROM session_compactions WHERE session_id = $from GROUP BY upto_seq, created_at, summary)"} ORDER BY id`)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER });
+			this.db.query(`INSERT INTO session_workdir_changes (session_id, seq, from_dir, to_dir, back, created_at)
+				SELECT ?, seq, from_dir, to_dir, back, created_at FROM session_workdir_changes WHERE session_id = ? AND seq <= ? ORDER BY id`)
+				.run(toId, fromId, upToSeq ?? Number.MAX_SAFE_INTEGER);
 			const count = this.db
 				.query(
 					`INSERT INTO messages (session_id, seq, role, data, created_at)

@@ -22,6 +22,7 @@ describe("header workdir", () => {
 	});
 	test("fresh empty session picks the folder", () => {
 		expect(of({ empty: true })).toMatchObject({ kind: "pick", existing: true });
+		expect(of({ empty: true, moved: true })).toMatchObject({ kind: "move", icon: "fork" });
 	});
 	test("existing chat moves without git; fork icon when moved", () => {
 		expect(of({})).toMatchObject({ kind: "move", disabled: false, icon: "folder" });

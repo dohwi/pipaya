@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { transcriptRows } from "../src/lib/transcript-rows";
+import { transcriptRows, workdirNames } from "../src/lib/transcript-rows";
 import type { AssistantItem, ChatItem, UserItem } from "../src/lib/types";
 
 const user = (n: number): UserItem => ({ kind: "user", seq: n, key: `u${n}`, text: "", images: [], ts: n + 1 });
@@ -84,4 +84,27 @@ test("an account switch ends the run even when the model stays the same", () => 
 	const by = (n: number): AssistantItem => ({ ...reply(n), provider: "p", model: "a" });
 	const items: ChatItem[] = [user(0), by(1), { ...user(2), switched: { from: "x", to: "y", reason: "limit" } }, by(3)];
 	expect(derive(items, hide).filter(r => r.unit.kind === "turn" && !r.sameModel).map(r => r.key)).toEqual(["a1", "a3"]);
+});
+
+const move = { id: 1, seq: 2, from: "/home", to: "/work", at: 5, back: false };
+
+test("moves split assistant turns across invisible tool results, not prompt spans", () => {
+	const derive = transcriptRows();
+	const items = [user(0), reply(1), reply(3)];
+	const rows = derive(items, hide, false, [move]);
+	expect(rows.map(r => r.key)).toEqual(["u0", "a1", "wd1", "a3"]);
+	expect(rows[0]?.span).toHaveLength(4);
+	expect(derive(items, hide, false, [move])[2]).toBe(rows[2]);
+});
+
+test("multiple moves between prompts keep their order, the preceding reply keeps its controls", () => {
+	const changes = [move, { ...move, id: 2, back: true, from: move.to, to: move.from }];
+	const derive = transcriptRows();
+	const rows = derive([user(0), reply(1)], hide, false, changes);
+	expect(rows.map(r => r.key)).toEqual(["u0", "a1", "wd1", "wd2"]);
+	expect(rows[1]?.last).toBe(true);
+	expect(derive([user(0), reply(1)], hide, true, changes)[1]?.last).toBe(true);
+	expect(derive([user(0), reply(1), user(2)], hide, false, changes).map(r => r.key)).toEqual(["u0", "a1", "wd1", "wd2", "u2"]);
+	expect(workdirNames("/a/app", "/b/app")).toEqual({ from: "a/app", to: "b/app" });
+	expect(workdirNames("/", "C:\\work\\project")).toEqual({ from: "/", to: "project" });
 });

@@ -94,9 +94,25 @@
 	/** The chat whose folder the second line shows: the group's single shown chat, or the open session. */
 	const targetChat = $derived(group ? (crumb && !("shell" in crumb) ? crumb : null) : term ? null : (s ?? null));
 	const renaming = $derived(!!(target && rename.is(target.id)) || !!(groupTarget && rename.is(groupTarget.id)));
-	const freshSession = $derived(!!s && !group && !!app.chat?.ready && !app.chat.loadError && app.chat.items.length === 0);
+	const freshSession = $derived(!!s && !group && !!app.chat?.ready && !app.chat.loadError && !app.chat.workdirChanges.length && app.chat.items.length === 0);
 	const wherePath = $derived(targetChat && !freshSession ? workDir(targetChat) : s ? (app.memberDir(s.id) ?? workDir(s)) : app.workdirAbs);
 	const moved = $derived(!!targetChat?.activeDir && targetChat.activeDir !== targetChat.cwd);
+	let folderButton = $state<HTMLButtonElement>();
+	const folderChatId = $derived(targetChat?.id);
+	let previousFolder: { server: string | null; id: string; path: string } | undefined;
+	$effect(() => {
+		const current = folderChatId && folderButton ? { server: app.serverId, id: folderChatId, path: wherePath } : undefined;
+		const prior = previousFolder;
+		previousFolder = current;
+		if (!current || !prior || current.server !== prior.server || current.id !== prior.id || current.path === prior.path || app.prefs.isReducedMotion) return;
+		const flash = folderButton?.animate?.([
+			{ backgroundColor: "transparent" },
+			{ backgroundColor: "var(--bg-press)", offset: 0.1 },
+			{ backgroundColor: "var(--bg-press)", offset: 0.55 },
+			{ backgroundColor: "transparent" },
+		], { duration: 2000, easing: "ease-out" });
+		return () => flash?.cancel();
+	});
 	const wd = $derived(
 		headerWorkdir({
 			activeFile: !!activeFile,
@@ -113,7 +129,8 @@
 	);
 	const shownPath = $derived(tilde(wherePath, app.workspace?.home) || t("서버 기본 폴더"));
 	/** Beside the tabs only the folder's own name fits; the tooltip has the whole path. */
-	const shownFolder = $derived(shownPath.split(/[\\/]/).filter(Boolean).pop() ?? shownPath);
+	const branch = $derived(moved ? app.link?.repos[wherePath]?.branch : null);
+	const shownFolder = $derived(branch ?? shownPath.split(/[\\/]/).filter(Boolean).pop() ?? shownPath);
 	const whereLabel = $derived(wherePath || t("서버 기본 폴더"));
 	const whereTitle = $derived.by(() => {
 		const hintText =
@@ -121,7 +138,8 @@
 			: targetChat && app.running[targetChat.id] ? t("실행 중에는 작업 폴더를 옮길 수 없습니다")
 			: app.net !== "online" ? ""
 			: t("작업 폴더 옮기기");
-		return wherePath && hintText ? `${wherePath} — ${hintText}` : wherePath || hintText;
+		const location = [branch, wherePath, moved && targetChat ? t("대화 홈: {path}", { path: targetChat.cwd }) : ""].filter(Boolean).join(" · ");
+		return location && hintText ? `${location} — ${hintText}` : location || hintText;
 	});
 	const canChangeWorkdir = $derived((wd.kind === "pick" || wd.kind === "move") && !wd.disabled);
 	function openWorkdir() {
@@ -169,6 +187,7 @@
 	<button
 		type="button"
 		class="where mono tap"
+		bind:this={folderButton}
 		disabled={wd.disabled}
 		data-tip={whereTitle}
 		aria-label={t("작업 폴더: {path}", { path: whereLabel })}

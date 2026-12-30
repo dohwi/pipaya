@@ -273,7 +273,7 @@
 	function blankDouble(e: MouseEvent) {
 		const el = e.target as HTMLElement;
 		if (!app.serverId || el.closest(".tab, .gbox, .lead, button, input")) return;
-		const p = app.tabDir?.path ?? app.workdirAbs;
+		const p = app.tabWorkdir;
 		if (isScheduledDir(p)) return app.openScheduleNew();
 		void app.openIn(app.serverId, { workdir: p === app.workspace?.root ? "." : p });
 	}

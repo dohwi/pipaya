@@ -40,7 +40,7 @@
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
-	import { dirPaneCount, isScheduledDir, orderWithHomes, tabOf, underOf, workDir, type DirBlock, type Tab } from "../../lib/nav";
+	import { dirPaneCount, isScheduledDir, tabOf, underOf, workDir, type DirBlock, type Tab } from "../../lib/nav";
 	import { dissolveProject, flattenBlocks, isManualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
 	import { dirKey, connectionState, edgeOf, listingAction, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
@@ -347,7 +347,7 @@
 			const members = n.projectLabels.get(dragPath)?.manual?.dirs ?? [];
 			const order = moveProjectBlock(n.blocks, rawDirOrder, dragPath, drop, members);
 			if (order) {
-				const placed = includeClosedMembers(orderWithHomes(order, n.dirs), dragPath, drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
+				const placed = includeClosedMembers(order, dragPath, drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
 				app.sidebar.setDirOrder(sid, placed);
 			}
 			return;
@@ -365,7 +365,7 @@
 			drop,
 		);
 		if (!res) return;
-		if (res.dirOrder) app.sidebar.setDirOrder(sid, orderWithHomes(res.dirOrder, n.dirs));
+		if (res.dirOrder) app.sidebar.setDirOrder(sid, res.dirOrder);
 		if (res.overrides) app.sidebar.setOverrides(sid, res.overrides);
 		if (res.revealRoot) app.sidebar.reveal(projectKey(sid, res.revealRoot));
 		if (res.promotedFrom && res.revealRoot && app.tabProject?.serverId === sid && app.tabProject.root === res.promotedFrom) {
@@ -575,7 +575,7 @@
 	};
 	const detaches = (n: Node, path: string, id: string) => {
 		const at = tabOf(n.dirs, id);
-		return at?.tab.kind === "session" && !!at.tab.under && (at.dir.path === path || workDir(at.tab.session) === path);
+		return at?.tab.kind === "session" && !!at.tab.under && (at.dir.path === path || at.tab.session.cwd === path);
 	};
 	/** Let go on a folder: a split-tab pane steps out of its group, as a tab of its own; a lone conversation moves to work there. */
 	const acceptsOnDir = (n: Node, path: string) => (id: string) => n.current && (!!app.groupOf(id) || detaches(n, path, id) || movesTo(n, id, path));

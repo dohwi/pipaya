@@ -147,7 +147,7 @@
 	});
 
 	const closeLabel = (x: Tab) => (x.kind === "terminal" ? t("터미널 닫기 (셸 종료)") : t("닫기 (/resume 으로 다시 열기)"));
-	const workdir = $derived(path === app.workspace?.root ? "." : path);
+	const workdir = $derived(app.tabWorkdir === app.workspace?.root ? "." : app.tabWorkdir);
 	function newChat() {
 		if (isScheduledDir(path)) {
 			onclose();

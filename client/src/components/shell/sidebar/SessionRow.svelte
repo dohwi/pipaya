@@ -35,7 +35,9 @@
 	const label = $derived(peerLabel(x, extensions.labelOf(x.id)));
 	/** the parent mark ("made by @parent") when another open session made this one (an agent's peer create, or a fork) */
 	const parent = $derived(parentLabel(x, (id) => app.links[n.server.id]?.sessionById.get(id)));
-	const place = $derived(under ? placeMark(workDir(x), n.repos[workDir(x)], n.home) : undefined);
+	const moved = $derived(!!x.activeDir && x.activeDir !== x.cwd);
+	const movedTip = $derived(moved ? t("작업 폴더: {path}", { path: placeMark(workDir(x), n.repos[workDir(x)], n.home).title }) : "");
+	const place = $derived(under && !moved ? placeMark(workDir(x), n.repos[workDir(x)], n.home) : undefined);
 	const from = $derived(under ? place : parent);
 	const foldKey = $derived(kids.length ? nestKey(x.id) : undefined);
 	const folded = $derived(!!foldKey && sb.isFolded(foldKey));
@@ -46,7 +48,7 @@
 	const active = $derived(!app.graphOpen && !workspaceViewer.activeFile && n.current && x.id === app.activeId);
 	const locked = $derived(sendLocked(n.server.id, x.id));
 	const drafting = $derived(!active && hasDraft(x.id, n.server.id));
-	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), place?.title ?? "", drafting ? t("작성 중") : "", locked ? t("입력창 잠김") : ""].filter(Boolean).join(" · "));
+	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled && !moved ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), movedTip || place?.title || "", drafting ? t("작성 중") : "", locked ? t("입력창 잠김") : ""].filter(Boolean).join(" · "));
 	/** Switched-on scheduled tasks of this conversation (kept current for every live server). */
 	const sched = $derived(app.schedules.of(n.server.id, x.id));
 	const schedTip = $derived(sched.next === null ? t("예약 {n}개", { n: sched.count }) : `${t("예약 {n}개", { n: sched.count })} · ${t("다음 실행 {when}", { when: liveNext(sched.next) })}`);
@@ -61,7 +63,8 @@
 			{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
 		</span>
 	</span>
-	{#if drafting || locked || sched.count}<span class="marks">
+	{#if moved || drafting || locked || sched.count}<span class="marks">
+		{#if moved}<span class="workdir" role="img" aria-label={movedTip} data-tip={movedTip}><Icon name="fork" /></span>{/if}
 		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} data-tip={t("작성 중")}><DraftMark /></span>{/if}
 		{#if locked}<span class="lock" role="img" aria-label={t("입력창 잠김")} data-tip={t("입력창 잠김")}><Icon name="lock" /></span>{/if}
 		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} data-tip={schedTip}><Icon name="clock" /></span>{/if}
@@ -87,7 +90,7 @@
 		width: 20px;
 		height: 20px;
 	}
-	.draft {
+	.draft, .workdir {
 		color: var(--text-dim);
 	}
 	.lock, .clock {

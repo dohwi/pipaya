@@ -1,122 +1,136 @@
 import { expect, test } from "bun:test";
 import { includeClosedMembers, moveProjectBlock } from "../src/lib/dir-drop";
+import { pane, splitAt } from "../src/lib/layout";
+import { sidebarDirs, workDir, type BlockOpts } from "../src/lib/nav";
+import { flattenBlocks, projectBlocks, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
 import { findSessionNeighbour } from "../src/lib/store/groups-ops";
-import { orderWithHomes, sidebarDirs } from "../src/lib/nav";
-import { flattenBlocks, projectBlocks, sidebarTree, worktreePlacement, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
-import type { Session } from "../src/lib/types";
+import type { Group, Session } from "../src/lib/types";
 
+// The home checkout, one worktree of it, an unrelated folder and one more repository.
 const home = "/app", wt = "/app-x", other = "/notes";
+const lib = "/lib", libWt = "/lib-wt";
 const repos: RepoMap = {
 	[home]: { root: home, top: home, branch: "main" },
 	[wt]: { root: home, top: wt, branch: "fix/sidebar" },
+	[other]: null,
+	[lib]: { root: lib, top: lib, branch: "main" },
+	[libWt]: { root: lib, top: libWt, branch: "feat/lib" },
 };
-const session = (cwd: string, activeDir: string | null = null) => ({ id: cwd, cwd, activeDir } as Session);
-function view(over: ProjectOverrides = {}, keep: string[] = [], info = repos, activeDir: string | null = wt) {
-	const dirs = sidebarDirs([session(home, activeDir), session(other)], [], [], {
-		dirOrder: [home, other, wt], keep, mayFollowHome: worktreePlacement(info, over, keep),
-	});
-	const blocks = projectBlocks(dirs, info, over);
-	return { blocks, paths: flattenBlocks(blocks).map((d) => d.path) };
+const session = (id: string, cwd: string, activeDir: string | null = null, createdAt = 1) =>
+	({ id, title: id, cwd, activeDir, createdAt }) as unknown as Session;
+const group = (id: string, ...ids: string[]) =>
+	({ id, name: id, layout: ids.slice(1).reduce((l, x) => splitAt(l, ids[0]!, x, "right"), pane(ids[0]!)), createdAt: 1 }) as unknown as Group;
+
+/** Sidebar rows and blocks for `sessions`, with the repository metadata the sidebar would have fetched. */
+function draw(sessions: Session[], groups: Group[] = [], o: BlockOpts = {}, over: ProjectOverrides = {}) {
+	const dirs = sidebarDirs(sessions, groups, [], o);
+	const blocks = projectBlocks(dirs, repos, over);
+	return { dirs, paths: dirs.map((d) => d.path), blocks, flat: flattenBlocks(blocks).map((d) => d.path) };
 }
 
-test("a repeat move keeps the project slot and branch before and after lookup; back restores the plain row", () => {
-	for (const info of [{ [home]: repos[home] }, repos]) {
-		const { blocks, paths } = view({}, [], info);
-		expect(paths).toEqual([wt, other]);
-		expect(blocks[0]).toMatchObject({ kind: "project", root: home });
+test("a conversation whose agent moved into a worktree stays under the folder it was made in; the worktree gets no row", () => {
+	const a = session("a", home, wt, 1);
+	const b = session("b", other, null, 2);
+	for (const s of [a, { ...a, activeDir: null } as Session]) {
+		const { paths, blocks } = draw([s, b]);
+		expect(paths).toEqual([home, other]);
+		expect(blocks.every((x) => x.kind === "dir")).toBe(true);
+		expect(blocks.flatMap((x) => (x.kind === "dir" ? x.dir.tabs.map((t) => t.id) : []))).toEqual(["a", "b"]);
 	}
-	const back = view({}, [], repos, null);
-	expect(back.paths).toEqual([home, other]);
-	expect(back.blocks[0]?.kind).toBe("dir");
+	expect(workDir(a)).toBe(wt);
 });
 
-test("manual home still owns the moved task, without taking over an explicitly placed destination", () => {
-	const project = { id: "work", name: "Work", dirs: [home, "/docs"] };
-	expect(view({ projects: [project] }).blocks[0]).toMatchObject({ root: "manual:work" });
-	const placed = view({ projects: [project, { id: "qa", name: "QA", dirs: [wt, "/qa"] }] });
-	expect(placed.paths).toEqual([other, wt]);
-	expect(placed.blocks[1]).toMatchObject({ root: "manual:qa" });
+test("another repository's worktree is no row either, and the two repositories stay apart", () => {
+	const a = session("a", home, wt, 1);
+	const b = session("b", lib, libWt, 2); // a worktree of /lib
+	const c = session("c", lib, other, 3); // moved into a folder of a different repository
+	expect(draw([a, b, c]).paths).toEqual([home, lib]);
+	const blocks = draw([a, b, c]).blocks;
+	expect(blocks.every((x) => x.kind === "dir")).toBe(true);
+	expect(blocks.flatMap((x) => (x.kind === "dir" ? x.dir.tabs.map((t) => t.id) : []))).toEqual(["a", "b", "c"]);
 });
 
-test("a pinned or separated destination, detached home and inconsistent metadata do not borrow order", () => {
-	expect(view({}, [wt]).paths).toEqual([other, wt]);
-	expect(view({ ungrouped: [home] }).paths).toEqual([other, wt]);
-	const detached = view({ ungrouped: [wt] });
-	expect(detached.paths).toEqual([other, wt]);
-	expect(detached.blocks[1]?.kind).toBe("dir");
-	expect(view({}, [], { ...repos, [wt]: null }).paths).toEqual([other, wt]);
-	expect(view({}, [], { ...repos, [wt]: { root: wt, top: wt, branch: "main" } }).paths).toEqual([other, wt]);
+test("returning to the home folder changes no row, and leaves no leftover worktree folder", () => {
+	const away = draw([session("a", home, wt, 1), session("b", other, null, 2)]);
+	const back = draw([session("a", home, null, 1), session("b", other, null, 2)]);
+	expect(back.paths).toEqual(away.paths);
+	expect(back.flat).toEqual(away.flat);
+	expect(back.paths).not.toContain(wt);
 });
 
-test("a visitor cannot move a resident conversation or an existing project sibling", () => {
-	const options = { dirOrder: [home, other, wt], mayFollowHome: worktreePlacement(repos, {}) };
-	const visitor = session(home, wt);
-	const resident = sidebarDirs([visitor, session(wt), session(other)], [], [], options);
-	expect(resident.map((d) => d.path)).toEqual([other, wt]);
-	const sibling = sidebarDirs([visitor, { ...session(home), id: "second" }, session(other)], [], [], options);
-	expect(sibling.map((d) => d.path)).toEqual([home, other, wt]);
-	expect(flattenBlocks(projectBlocks(sibling, repos)).map((d) => d.path)).toEqual([home, wt, other]);
+test("hand-moving a conversation to another folder still lists it under the folder it was made in", () => {
+	// 작업 폴더 옮기기 sets activeDir; the workspace view follows it, the sidebar row does not.
+	const a = session("a", home, other, 1);
+	const b = session("b", other, null, 2);
+	const { paths, dirs } = draw([a, b]);
+	expect(paths).toEqual([home, other]);
+	expect(dirs.find((d) => d.path === home)!.tabs.map((t) => t.id)).toEqual(["a"]);
+	expect(dirs.find((d) => d.path === other)!.tabs.map((t) => t.id)).toEqual(["b"]);
+	expect(workDir(a)).toBe(other);
+	expect(workDir(b)).toBe(other);
+	const adopted = draw([{ ...a, cwd: other, activeDir: null }, b]);
+	expect(adopted.paths).toEqual([other]);
+	expect(adopted.dirs[0]!.tabs.map(t => t.id)).toEqual(["a", "b"]);
 });
 
-test("dragging a neighbour before a moved project survives a render and the return trip", () => {
-	const visible = flattenBlocks(view().blocks);
-	const dirOrder = orderWithHomes([other, wt], visible);
-	expect(dirOrder).toEqual([other, home, wt]);
-	for (const active of [wt, null]) {
-		const dirs = sidebarDirs([session(home, active), session(other)], [], [], { dirOrder });
-		expect(dirs.map((d) => d.path)).toEqual([other, active ?? home]);
-	}
+test("pinned tabs lead their folder, and a pinned folder stays as an empty row", () => {
+	const a = session("a", home, wt, 1);
+	const b = session("b", home, null, 2);
+	expect(draw([a, b], [], { pinnedTabs: ["a"] }).dirs[0]!.tabs.map((t) => t.id)).toEqual(["a", "b"]);
+	expect(draw([a, b], [], { tabOrder: ["b", "a"] }).dirs[0]!.tabs.map((t) => t.id)).toEqual(["b", "a"]);
+	const kept = draw([session("a", home, wt, 1)], [], { keep: [wt], dirOrder: [home, other] });
+	expect(kept.paths).toEqual([home, wt]);
+	expect(kept.dirs[1]!.tabs).toEqual([]);
+	// Once the conversation is back, the worktree has no row to inherit a place from.
+	expect(draw([session("a", home, null, 1)], [], { dirOrder: [home, wt] }).paths).toEqual([home]);
 });
 
-test("a visible worktree cannot pull its closed home out of an explicitly moved project", () => {
-	const holding = [{ path: wt, orderHome: home, tabs: [] }];
-	const moved = [wt, "manual:work", other, home];
-	expect(orderWithHomes(moved, holding)).toEqual(moved);
-	expect(orderWithHomes([other, wt], holding)).toEqual([other, home, wt]);
+test("a group is placed at the cwd most of its panes were made in, ties at the first pane's", () => {
+	const sessions = [session("a", home, null, 1), session("b", home, null, 2), session("c", other, null, 3), session("d", other, null, 4)];
+	const majority = draw(sessions, [group("g", "a", "b", "c")]);
+	expect(majority.paths).toEqual([home, other]);
+	expect(majority.dirs[0]!.tabs.map((t) => t.id)).toEqual(["g"]);
+	expect(majority.dirs[1]!.tabs.map((t) => t.id)).toEqual(["d"]);
+
+	const tie = draw([session("a", home, null, 1), session("b", other, null, 2)], [group("g", "a", "b")]);
+	expect(tie.paths).toEqual([home]);
+	expect(tie.dirs[0]!.tabs.map((t) => t.id)).toEqual(["g"]);
 });
 
-test("dragging a manual project past a visitor to a sibling checkout survives redraw and return", () => {
-	const sibling = "/app-y";
-	const info = { ...repos, [sibling]: { root: home, top: sibling, branch: "feat/y" } };
-	const members = [other, wt];
-	const over = { projects: [{ id: "work", name: "Work", dirs: members }] };
-	function draw(dirOrder: string[], active: string | null) {
-		const dirs = sidebarDirs([session(other), session(wt, active), session("/end")], [], [], {
-			dirOrder, mayFollowHome: worktreePlacement(info, over),
-		});
-		return { dirs, blocks: projectBlocks(dirs, info, over) };
-	}
-	const { dirs, blocks } = draw([other, wt, sibling, "/end"], sibling);
-	const moved = moveProjectBlock(blocks, dirs.map(d => d.path), "manual:work", { id: `project:${home}`, place: "after" }, members)!;
-	const saved = orderWithHomes(moved, dirs);
-	expect(flattenBlocks(draw(saved, sibling).blocks).map(d => d.path)).toEqual([sibling, other, "/end"]);
-	expect(flattenBlocks(draw(saved, null).blocks).map(d => d.path)).toEqual([other, wt, "/end"]);
+test("closing a conversation follows the rows it is listed in, not its worktree", () => {
+	const { paths, dirs } = draw([session("a", home, wt, 1), session("b", other, null, 2)]);
+	expect(paths).toEqual([home, other]);
+	expect(dirs[0]!.tabs.map((t) => t.id)).toEqual(["a"]);
+	expect(findSessionNeighbour({ id: "a", dirs, group: undefined, lastPane: {}, shows: () => true })).toBe("b");
+	expect(findSessionNeighbour({ id: "b", dirs, group: undefined, lastPane: {}, shows: () => true })).toBe("a");
 });
 
-test("closing a conversation follows the rendered order, including a separated worktree", () => {
-	const dirs = [...flattenBlocks(view({ ungrouped: [wt] }).blocks), dirForLast()];
-	expect(findSessionNeighbour({ id: home, dirs, group: undefined, lastPane: {}, shows: () => true })).toBe("/last");
+test("a manual project keeps its folders and drawn place; no hidden worktree row jumps a drag", () => {
+	const over: ProjectOverrides = { projects: [{ id: "work", name: "Work", dirs: [home, other] }] };
+	const sessions = [session("a", home, wt, 1), session("b", other, null, 2), session("c", "/end", null, 3)];
+	const { dirs, blocks, flat } = draw(sessions, [], {}, over);
+	expect(flat).toEqual([home, other, "/end"]);
+	const moved = moveProjectBlock(blocks, dirs.map((d) => d.path), "manual:work", { id: "dir:/end", place: "after" }, [home, other])!;
+	const redrawn = draw(sessions, [], { dirOrder: moved }, over);
+	expect(redrawn.flat).toEqual(["/end", home, other]);
+	expect(redrawn.blocks[1]).toMatchObject({ kind: "project", root: "manual:work" });
+	// A closed member rejoins next to its visible sibling, still without a worktree placeholder.
+	const saved = includeClosedMembers(redrawn.dirs.map((d) => d.path), "manual:work", "dir:/end", moved, repos, over);
+	expect(saved).not.toContain(wt);
 });
 
-function dirForLast() {
-	return sidebarDirs([session("/last")], [])[0]!;
-}
+test("a scheduled conversation stays out of the folder rows, whatever its workdir", () => {
+	const job = { ...session("job", home, wt, 1), scheduled: true } as Session;
+	expect(draw([job]).paths).toEqual([]);
+	expect(draw([job, session("a", home, wt, 2)]).dirs[0]!.tabs.map((t) => t.id)).toEqual(["a"]);
+});
 
-test("a closed home stays with its visitor when moving either header", () => {
-	const sibling = "/app-y", src = "/src/a";
-	const info = { ...repos, [sibling]: { root: home, top: sibling, branch: "feature" }, [src]: null };
-	function draw(dirOrder: string[]) {
-		const dirs = sidebarDirs([session(home, wt), session(sibling), session(other), session(src)], [], [], {
-			dirOrder, mayFollowHome: worktreePlacement(info, {}),
-		});
-		return { dirs, blocks: sidebarTree(dirs, info) };
-	}
-	function drag(saved: string[], root: string, id: string) {
-		const { dirs, blocks } = draw(saved);
-		const order = moveProjectBlock(blocks, dirs.map(d => d.path), root, { id, place: "after" }, [])!;
-		const result = includeClosedMembers(orderWithHomes(order, dirs), root, id, saved, info, {});
-		return flattenBlocks(draw(result).blocks).map(d => d.path);
-	}
-	expect(drag([home, other, sibling, wt, src], "/src", `project:${home}`)).toEqual([wt, sibling, src, other]);
-	expect(drag([home, sibling, wt, other, src], home, `dir:${other}`)).toEqual([other, wt, sibling, src]);
+test("separate folders of one repository keep their own rows and one project", () => {
+	const sessions = [session("a", home, wt, 1), session("b", wt, null, 2), session("c", other, null, 3)];
+	const { paths, blocks } = draw(sessions);
+	expect(paths).toEqual([home, wt, other]);
+	expect(blocks[0]).toMatchObject({ kind: "project", root: home });
+	expect(blocks[0]!.kind === "project" && blocks[0]!.dirs.map((d) => d.path)).toEqual([home, wt]);
+	// The moved conversation does not travel to /app-x: it is still listed under /app.
+	expect(blocks[0]!.kind === "project" && blocks[0]!.dirs[0]!.tabs.map((t) => t.id)).toEqual(["a"]);
 });

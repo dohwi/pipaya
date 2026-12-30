@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { pair, pane, paneToward, panesOf, setRatio, splitAt, swap, type Layout } from "../src/lib/layout";
 import { adjacentPane, dirPaneCount, needsLook, sessionOrder, sidebarDirs, stepFrom, tabOf } from "../src/lib/nav";
 import { registerRenamePlace, renameNow } from "../src/lib/rename-places";
-import { ACTIONS, DEFAULT_BINDINGS, MAX_KEYS, RENAME_KEY, actionFor, fixedActionFor, buildCombo, chordNext, chordOptions, hasLongerBinding, isNativeTextEditCombo, nextChord, emptyRecording, escapeShouldStop, escapeShouldUnzoom, renameShouldFallThrough, tabComboYieldsFocus, yieldsToNativeTextEdit, OVERLAY_SELECTOR, keyCount, recordKey, recordingCombo, recordingIsEmpty, recordingLabel, undoRecording, type Recording, type TextEditTarget } from "../src/lib/keys";
+import { ACTIONS, DEFAULT_BINDINGS, MAX_KEYS, RENAME_KEY, actionFor, bindingsOutsidePane, fixedActionFor, buildCombo, chordNext, chordOptions, hasLongerBinding, isNativeTextEditCombo, nextChord, emptyRecording, escapeShouldStop, escapeShouldUnzoom, renameShouldFallThrough, tabComboYieldsFocus, yieldsToNativeTextEdit, OVERLAY_SELECTOR, keyCount, recordKey, recordingCombo, recordingIsEmpty, recordingLabel, undoRecording, type Recording, type TextEditTarget } from "../src/lib/keys";
 import type { Group, Session } from "../src/lib/types";
 import { hFadeEdges, wheelToHorizontal } from "../src/lib/h-scroll";
 import { readFileSync } from "node:fs";
@@ -268,6 +268,42 @@ describe("shortcut catalogue", () => {
 		const queue = ACTIONS.find((a) => a.id === "queueMessage")!;
 		expect(queue.default).toBe("Alt+Enter");
 		expect(queue.fixed).toBeUndefined();
+	});
+
+	test("file focus keeps global shortcuts but not conversation actions or their chord prefixes", () => {
+		const all = { ...DEFAULT_BINDINGS, retry: "Mod+Y+R", clearChat: "Alt+R", focusInput: "Mod+L" };
+		const file = bindingsOutsidePane(all, "file");
+		for (const id of ["stop", "renameTab", "queueMessage", "cycleThinking", "clearChat", "followUpSend1", "findInChat", "scrollTop", "splitRight", "zoomPane"] as const) {
+			expect(file[id]).toBe("");
+		}
+		expect(hasLongerBinding("Mod+Y", file)).toBe(false);
+		expect(hasLongerBinding("Mod+Y", all)).toBe(true);
+		expect(actionFor("Mod+D", file)).toBe("closeSession");
+		expect(actionFor("Mod+D", bindingsOutsidePane(all, "tree"))).toBeUndefined();
+		for (const scope of ["split", "tree"] as const) {
+			const visible = bindingsOutsidePane(all, scope);
+			expect(actionFor("Mod+L", visible)).toBe("focusInput");
+			expect(actionFor("F6", visible)).toBe("cyclePane");
+			expect(actionFor("Mod+B+ArrowLeft", visible)).toBe("focusLeft");
+			expect(visible.swapPaneNext).toBe("");
+		}
+		expect(file.focusInput).toBe("");
+		expect(file.cyclePane).toBe("");
+		expect(actionFor("Mod+B+F", file)).toBe("toggleFiles");
+		expect(actionFor("Mod+B+1", file)).toBe("tab1");
+		expect(actionFor("Mod+Comma", file)).toBe("settings");
+	});
+
+	test("find keeps its toggle but menus, rename and search cannot submit or close a chat", () => {
+		const all = { ...DEFAULT_BINDINGS, queueMessage: "Mod+Y+Q" };
+		for (const scope of ["find", "control", "covered"] as const) {
+			const keys = bindingsOutsidePane(all, scope);
+			expect(hasLongerBinding("Mod+Y", keys)).toBe(false);
+			expect(actionFor("Mod+Shift+Enter", keys)).toBeUndefined();
+			expect(actionFor("Mod+D", keys)).toBeUndefined();
+			expect(actionFor("Mod+F", keys)).toBe(scope === "find" ? "findInChat" : undefined);
+			expect(actionFor("Mod+Comma", keys)).toBe("settings");
+		}
 	});
 
 	test("Esc stops the agent only when nothing else is using it", () => {

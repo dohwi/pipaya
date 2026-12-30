@@ -53,16 +53,34 @@ export function writeGraphPins(pins: GraphPins): void {
 	}
 }
 
+/**
+ * The positions this device has now, not the snapshot a graph window took when it opened, so one
+ * card changed here never reverses another window's move, transfer, or deletion. `fallback` answers
+ * only when storage is unavailable.
+ */
+function latestGraphPins(fallback: GraphPins): GraphPins {
+	try {
+		return localStorage.getItem(GRAPH_PINS_KEY) === null ? {} : readGraphPins();
+	} catch {
+		return fallback;
+	}
+}
+
 /** A drag edits one card, not the snapshot taken when the graph window opened. */
 export function moveGraphPin(key: string, pin: GraphPin, fallback: GraphPins): GraphPins {
-	let latest: GraphPins;
-	try {
-		latest = localStorage.getItem(GRAPH_PINS_KEY) === null ? {} : readGraphPins();
-	} catch {
-		latest = fallback;
-	}
-	const next = { ...latest, [key]: pin };
+	const next = { ...latestGraphPins(fallback), [key]: pin };
 	writeGraphPins(next);
+	return next;
+}
+
+/** Restore just this card, including in other graph views in the current window. */
+export function resetGraphPin(key: string, fallback: GraphPins): GraphPins {
+	const latest = latestGraphPins(fallback);
+	if (!Object.hasOwn(latest, key)) return latest;
+	const next = { ...latest };
+	delete next[key];
+	writeGraphPins(next);
+	for (const fn of listeners) fn(key);
 	return next;
 }
 

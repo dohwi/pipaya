@@ -8,7 +8,7 @@ export const SETTINGS_LINK_TARGETS = [
 	"general", "display", "input", "notifications", "advanced", "terminal", "footer", "limits", "keys", "backup",
 	// server and models
 	"info", "devices", "models", "defaults", "compaction", "system-model", "fallback-model", "image-model",
-	"api", "pisdk", "acp", "acp:agy", "acp:claude", "acp:codex", "acp:copilot", "acp:opencode", "acp:pi",
+	"api", "pisdk", "acp", "acp:agy", "acp:claude", "acp:codex", "acp:copilot",
 	// agent and workflow
 	"tools", "delegate", "guard", "mcp", "sessions", "workdir", "system-prompt", "notification-policy", "retention",
 	"templates", "voice", "schedules", "srvext",

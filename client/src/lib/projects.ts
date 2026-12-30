@@ -3,7 +3,7 @@
  * listed together under one header. sidebarTree also keeps single checkouts and groups non-repository siblings
  * by parent after the server resolves their repository status (POST /fs/repos).
  */
-import { dirSessions, tabPanes, type DirBlock } from "./nav";
+import { tabPanes, type DirBlock } from "./nav";
 import { tilde } from "./format";
 import { leafName, shortName } from "./sidebar-model";
 import { cleanManualProjects, isManualRoot, manualRoot, type ManualProject, type ProjectOverrides } from "@shared/sidebar-projects";
@@ -40,19 +40,6 @@ export function isMainCheckout(path: string, root: string, repos: RepoMap): bool
 export function isMainRepoFolder(info: RepoInfo | null | undefined): boolean {
 	if (!info) return false;
 	return info.main !== undefined ? info.main : info.top === info.root;
-}
-
-/**
- * Fallback while `/fs/repos` has not answered for a newly moved worktree yet: if a session inside `d` moved here via
- * `workdir move` (`activeDir === d.path`), return its home folder's repository root when known.
- */
-export function homeRepoRootOfDir(d: DirBlock, repos: RepoMap): string | null {
-	for (const s of dirSessions(d)) {
-		if (typeof s.activeDir !== "string" || s.activeDir !== d.path || typeof s.cwd !== "string" || !s.cwd) continue;
-		const root = repos[s.cwd]?.root;
-		if (root) return root;
-	}
-	return null;
 }
 
 /** Return to the last live pane in a project. A regrouped tab can move to another folder, and
@@ -105,33 +92,6 @@ export function projectHomeDir(o: {
 	return bare && dirs[0] ? (repos[dirs[0].path]?.top ?? dirs[0].path) : display;
 }
 
-/**
- * Fallback while `/fs/repos` has not answered for a newly moved worktree yet: if a session inside `d` moved here via
- * `workdir move` (`activeDir === d.path`), inherit its home folder's hand-made project so the worktree never flashes
- * outside the project before repo metadata arrives.
- */
-function homeManualOfDir(
-	d: DirBlock,
-	manualOf: ReadonlyMap<string, ManualProject>,
-	ownerOfRepo: (repoRoot: string) => ManualProject | null,
-	repos: RepoMap,
-): { project: ManualProject; anchor: string } | null {
-	for (const s of dirSessions(d)) {
-		if (typeof s.activeDir !== "string" || s.activeDir !== d.path || typeof s.cwd !== "string" || !s.cwd) continue;
-		const cwdInfo = repos[s.cwd];
-		if (cwdInfo) {
-			const owned = ownerOfRepo(cwdInfo.root);
-			if (owned) return { project: owned, anchor: s.cwd };
-			continue;
-		}
-		if (cwdInfo === undefined) {
-			const direct = manualOf.get(s.cwd);
-			if (direct) return { project: direct, anchor: s.cwd };
-		}
-	}
-	return null;
-}
-
 function manualOwners(repos: RepoMap, over: ProjectOverrides) {
 	const cleaned = cleanManualProjects(over.projects ?? []);
 	const manualOf = new Map<string, ManualProject>();
@@ -159,25 +119,6 @@ function manualOwners(repos: RepoMap, over: ProjectOverrides) {
 	return { manualOf, ownerOfRepo };
 }
 
-/** A returning worktree can have a stale saved slot. When it replaces its home row,
- * borrow the home slot without changing saved order or explicit project membership. */
-export function worktreePlacement(repos: RepoMap, over: ProjectOverrides, pinned: readonly string[] = []) {
-	const detached = new Set(over.ungrouped);
-	const { manualOf, ownerOfRepo } = manualOwners(repos, over);
-	const fixed = new Set([...pinned, ...detached, ...manualOf.keys()]);
-	return (home: string, path: string) => {
-		if (fixed.has(path) || detached.has(home)) return false;
-		const from = repos[home];
-		const to = repos[path];
-		if (from === null || to === null || (from && to && from.root !== to.root)) return false;
-		// A manually placed checkout may belong to a different block than its repository.
-		// Don't let a sibling borrow that project's rank and undo a header drag on redraw.
-		const project = manualOf.get(home);
-		const root = from?.root ?? to?.root;
-		return !project || !root || ownerOfRepo(root)?.id === project.id;
-	};
-}
-
 /**
  * Group `dirs` (already in sidebar order) into projects, in this order of precedence:
  *  1. a project the user made (`over.projects`, at least two stored folders): its explicit folders plus any linked
@@ -185,51 +126,20 @@ export function worktreePlacement(repos: RepoMap, over: ProjectOverrides, pinned
  *     `over.ungrouped`). Placing only a linked worktree in a manual project never hijacks the main checkout or sibling
  *     worktrees. A hand-made project keeps its header even when only one of its folders is currently visible.
  *  2. the git repository of the folder, unless the user took the folder out (`over.ungrouped`); the main checkout leads.
- *     A lone moved worktree keeps the repository header so the home name is still visible.
  *  3. otherwise the folder alone.
  * A project takes the place of its first folder.
  */
 export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}): SidebarBlock[] {
 	const { manualOf, ownerOfRepo } = manualOwners(repos, over);
 	const out = new Set(over.ungrouped ?? []);
-	const resolvedManual = new Map<string, { project: ManualProject; anchor: string | null } | null>();
-	const manualFor = (d: DirBlock): { project: ManualProject; anchor: string | null } | null => {
-		if (resolvedManual.has(d.path)) return resolvedManual.get(d.path)!;
-		const direct = manualOf.get(d.path);
-		if (direct) {
-			const hit = { project: direct, anchor: d.path };
-			resolvedManual.set(d.path, hit);
-			return hit;
-		}
-		if (out.has(d.path)) {
-			resolvedManual.set(d.path, null);
-			return null;
-		}
-		const info = repos[d.path];
-		if (info) {
-			const inherited = ownerOfRepo(info.root);
-			const hit = inherited ? { project: inherited, anchor: null } : null;
-			resolvedManual.set(d.path, hit);
-			return hit;
-		}
-		if (info === undefined) {
-			const hit = homeManualOfDir(d, manualOf, ownerOfRepo, repos);
-			resolvedManual.set(d.path, hit);
-			return hit;
-		}
-		resolvedManual.set(d.path, null);
-		return null;
-	};
-	const gitRoot = (d: DirBlock) => {
-		if (manualFor(d) || out.has(d.path)) return null;
-		const info = repos[d.path];
-		if (info) return info.root;
-		if (info === undefined) return homeRepoRootOfDir(d, repos);
-		return null;
+	const gitRoot = (d: DirBlock) => out.has(d.path) ? null : repos[d.path]?.root;
+	const manualFor = (d: DirBlock) => {
+		const root = gitRoot(d);
+		return manualOf.get(d.path) ?? (root ? ownerOfRepo(root) : null);
 	};
 	const byRoot = new Map<string, DirBlock[]>();
 	for (const d of dirs) {
-		const m = manualFor(d)?.project ?? null;
+		const m = manualFor(d);
 		const root = m ? manualRoot(m.id) : gitRoot(d);
 		if (!root) continue;
 		const members = byRoot.get(root);
@@ -239,10 +149,10 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 	const blocks: SidebarBlock[] = [];
 	const placed = new Set<string>();
 	for (const d of dirs) {
-		const m = manualFor(d)?.project ?? null;
+		const m = manualFor(d);
 		const root = m ? manualRoot(m.id) : gitRoot(d);
 		const members = root ? byRoot.get(root)! : null;
-		if (!root || !members || (!m && members.length < 2 && !dirSessions(d).some((s) => s.activeDir === d.path && s.cwd !== d.path))) {
+		if (!root || !members || (!m && members.length < 2)) {
 			blocks.push({ kind: "dir", dir: d });
 			continue;
 		}
@@ -259,16 +169,8 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 			const sortKey = (x: DirBlock, orig: number): [number, number, number] => {
 				const direct = m.dirs.indexOf(x.path);
 				if (direct >= 0) return [direct, 0, orig];
-				const repoRoot = repos[x.path]?.root ?? homeRepoRootOfDir(x, repos);
-				let anchorIdx = repoRoot ? anchorForRoot(repoRoot) : -1;
-				if (anchorIdx < 0) {
-					const homeAnchor = resolvedManual.get(x.path)?.anchor ?? null;
-					if (homeAnchor) {
-						const homeRoot = repos[homeAnchor]?.root ?? null;
-						anchorIdx = homeRoot ? anchorForRoot(homeRoot) : m.dirs.indexOf(homeAnchor);
-						if (anchorIdx < 0) anchorIdx = m.dirs.indexOf(homeAnchor);
-					}
-				}
+				const repoRoot = repos[x.path]?.root;
+				const anchorIdx = repoRoot ? anchorForRoot(repoRoot) : -1;
 				return [anchorIdx >= 0 ? anchorIdx : m.dirs.length, 1, orig];
 			};
 			const keyed = members.map((x, orig) => ({ x, k: sortKey(x, orig) }));
@@ -319,9 +221,9 @@ export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: Pro
 	return tree;
 }
 
-/** Where a block stands in the saved order: the earliest place of its folders (a borrowed home's for a moved worktree). */
+/** Where a block stands in the saved order: the earliest place of its folders. */
 function slotOf(dirs: readonly DirBlock[], rank: ReadonlyMap<string, number>): number {
-	return Math.min(...dirs.map((d) => rank.get(d.orderHome ?? d.path) ?? Number.POSITIVE_INFINITY));
+	return Math.min(...dirs.map((d) => rank.get(d.path) ?? Number.POSITIVE_INFINITY));
 }
 
 const ranksOf = (order: readonly string[]): Map<string, number> => {
@@ -363,7 +265,7 @@ export function placeProjects(order: readonly string[], blocks: readonly Sidebar
 		const cur: readonly string[] = next ?? order;
 		const first = slotOf(b.dirs, ranksOf(cur));
 		if (!Number.isFinite(first)) continue;
-		// Other projects' roots may stand between (two projects can borrow one home): do not trade places forever.
+		// Keep adjacent saved project roots stable.
 		let at = first - 1;
 		while (at >= 0 && isManualRoot(cur[at]!) && cur[at] !== b.root) at--;
 		if (cur[at] === b.root) continue;

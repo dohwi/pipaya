@@ -77,7 +77,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { modelInstructions?
 		skillRoots = provisionSessionProfile({ agent: profile.agent, profileId, configDir,
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
-	const servers = profile.agent === "pi" ? [] : deps.mcpServers().filter(({ name }) => name !== entry?.name);
+	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
 	const agent = new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,

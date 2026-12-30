@@ -17,7 +17,7 @@
 
 	const pane = getPane();
 	const chat = $derived(app.chatOf(pane.id));
-	const emptyChat = $derived(!pane.id || (chat?.ready && !chat.items.length && !chat.hasEarlier && !chat.loadError));
+	const emptyChat = $derived(!pane.id || (chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.items.length && !chat.hasEarlier && !chat.loadError));
 
 	// Live call statistics come from the transcript; server context and billing totals also include compaction.
 	const calls = $derived(
@@ -389,10 +389,11 @@
 {/if}
 
 <style>
-	/* Plain text and icons under the input: no pills. Only the context ring turns amber/red as it fills. Items are StatusItem. */
+	/* StatusItem groups each reading on a quieter surface than the round setup button. */
 	.statusline {
 		display: flex;
 		align-items: center;
+		justify-content: center; /* A lone setup button; populated start-aligned metrics fill the spare width. */
 		column-gap: 8px;
 		min-height: 32px; /* Reserve one 24px item plus the top gap before readings arrive. */
 		padding-top: 8px; /* Composer already provides both horizontal gutters. */
@@ -446,14 +447,11 @@
 		color: var(--text);
 		background: var(--bg-active);
 	}
-	.statusline[data-align="center"] {
-		justify-content: center;
-	}
 	.statusline[data-align="center"] .metrics {
 		flex: 0 1 auto;
 		justify-content: safe center;
 	}
-	.statusline[data-align="center"] .metrics:not(:has(> *)) { display: none; }
+	.statusline .metrics:not(:has(> *)) { display: none; }
 	/* Only the metrics scroll, never the pane. */
 	.metrics {
 		display: flex;

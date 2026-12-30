@@ -17,7 +17,7 @@ import { DEFAULT_DELEGATE_POLICY, DelegatePolicy } from "../src/configuration.ts
 import { buildEnvContext, buildSystemPrompt } from "../src/context.ts";
 import { openDb } from "../src/db.ts";
 import { GoalManager, type GoalHost } from "../src/goals.ts";
-import { buildMcpStdioEnv, formatMcpToolResult, MAX_MCP_IMAGE_RAW_BYTES, MAX_RESULT_CHARS, MAX_TOTAL_MCP_TOOLS, McpManager } from "../src/mcp.ts";
+import { buildMcpStdioEnv, formatMcpToolResult, MAX_MCP_IMAGE_RAW_BYTES, MAX_RESULT_CHARS, McpManager } from "../src/mcp.ts";
 import Value from "typebox/value";
 import { PeerService, type PeerHost } from "../src/peers.ts";
 import { afterTurn, runawayReason, type RunGuardState } from "../src/run-guard.ts";
@@ -144,7 +144,7 @@ describe("1. MCP security & guardrails", () => {
 		expect((other.content[1] as any).text).toContain("audio");
 	});
 
-	test("McpManager enforces MAX_TOTAL_MCP_TOOLS = 128 in deterministic order, reports truncatedTools, and supports inheritEnv", () => {
+	test("McpManager exposes all 160 tools in deterministic order without truncation and supports inheritEnv", () => {
 		// inheritEnv: false (default) strips host tokens; inheritEnv: true keeps host env while STILL stripping PIPAYA_*
 		const fakeEnv = { PATH: "/usr/bin", GITHUB_TOKEN: "ghp_secret", PIPAYA_TOKEN: "tok", pipaya_secret: "tok2" };
 		const filtered = buildMcpStdioEnv({ env: { CUSTOM: "1" } }, fakeEnv);
@@ -172,13 +172,18 @@ describe("1. MCP security & guardrails", () => {
 			(mgr as any).conns.set("a_srv", { status: "ready", tools: makeTools("a_srv", 80), gen: 2 });
 			const defs = mgr.toolDefs();
 			const names = Object.keys(defs);
-			expect(names).toHaveLength(MAX_TOTAL_MCP_TOOLS);
-			expect(MAX_TOTAL_MCP_TOOLS).toBe(128);
+			// No global cap: both servers contribute every tool (80 + 80 = 160)
+			expect(names).toHaveLength(160);
 			expect(names[0]).toBe("mcp_a_srv_t0");
+			expect(names[79]).toBe("mcp_a_srv_t79");
+			expect(names[80]).toBe("mcp_z_srv_t0");
+			// The last tool of the alphabetically later server survives too
+			expect(names[159]).toBe("mcp_z_srv_t79");
+			expect(defs.mcp_z_srv_t79?.description).toContain("[MCP: z_srv] desc 79");
 			expect(names.filter((n) => n.startsWith("mcp_a_srv_"))).toHaveLength(80);
-			expect(names.filter((n) => n.startsWith("mcp_z_srv_"))).toHaveLength(48);
+			expect(names.filter((n) => n.startsWith("mcp_z_srv_"))).toHaveLength(80);
 
-			// Save config rows so info() reports truncatedTools
+			// Save config rows so info() reports the full, untruncated tool count
 			db.query("INSERT INTO settings (key, data) VALUES ('mcp_servers', $d)").run({
 				d: JSON.stringify([
 					{ name: "a_srv", enabled: true, transport: "http", url: "http://127.0.0.1:1" },
@@ -186,14 +191,17 @@ describe("1. MCP security & guardrails", () => {
 				]),
 			});
 			const info = mgr.info();
-			expect(info.tools).toBe(128);
-			expect(info.truncatedTools).toBe(32);
+			expect(info.tools).toBe(160);
+			expect(info).not.toHaveProperty("truncatedTools");
+			// An exact query still finds the last tool of the catalog
+			const found = mgr.searchCatalog({ query: "mcp_z_srv_t79" });
+			expect(found.entries.map((e) => e.name)).toEqual(["mcp_z_srv_t79"]);
 		} finally {
 			db.close();
 		}
 	});
 
-	test("deduplicates cross-server MCP tool name collisions without overwriting or skewing cap", () => {
+	test("deduplicates cross-server MCP tool name collisions without overwriting or skewing the count", () => {
 		const db = openDb(":memory:");
 		try {
 			db.query("INSERT INTO settings (key, data) VALUES ('mcp_servers', $d)").run({

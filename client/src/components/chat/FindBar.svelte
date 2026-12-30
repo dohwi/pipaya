@@ -217,24 +217,30 @@
 		}
 	});
 
-	function onKey(e: KeyboardEvent) {
+	// Escape belongs to the whole search surface, including the buttons and archive hits.
+	function onEscape(e: KeyboardEvent) {
+		if (e.key !== "Escape" || e.defaultPrevented) return;
+		e.stopPropagation();
 		if (e.isComposing || e.keyCode === 229) return;
-		if (e.key === "Escape") {
-			e.preventDefault();
-			e.stopPropagation();
-			if (archive) archive = false; else close();
-		} else if (e.key === "Enter") {
-			e.preventDefault();
-			if (archive) { if (hits[0]) void jump(hits[0].seq); } else step(e.shiftKey ? -1 : 1);
-		}
+		e.preventDefault();
+		if (archive) {
+			archive = false;
+			input?.focus({ preventScroll: true });
+		} else close();
+	}
+
+	function onKey(e: KeyboardEvent) {
+		if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+		e.preventDefault();
+		if (archive) { if (hits[0]) void jump(hits[0].seq); } else step(e.shiftKey ? -1 : 1);
 	}
 
 	const count = $derived(ranges.length >= MAX_MATCHES ? `${MAX_MATCHES}+` : String(ranges.length));
 </script>
 
-<div bind:this={bar} class="slot">
+<div bind:this={bar} class="slot" role={open ? "search" : undefined} onkeydowncapture={onEscape}>
 	{#if open}
-		<div class="find" role="search">
+		<div class="find">
 			<Icon name="search" />
 			<input
 				bind:this={input}

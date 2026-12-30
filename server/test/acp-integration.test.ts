@@ -82,17 +82,6 @@ beforeAll(async () => {
 		writeFileSync(target, `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(target, 0o755);
 	}
-	writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-	for (const name of ["opencode", "pi-acp"]) {
-		writeFileSync(join(bin, name), `#!/bin/sh
-[ "$*" = "${name === "opencode" ? "acp" : ""}" ] || exit 1
-[ "$HOME" = "$USERPROFILE" ] || exit 2
-case "$HOME" in ${JSON.stringify(join(dir, "acp-profiles"))}/*) ;; *) exit 3 ;; esac
-[ -f "$HOME/.fake-confirm" ] || export FAKE_ACP_AUTH=${name === "opencode" ? "401" : "1"}
-${name === "pi-acp" ? '[ "$(command -v pi)" = "' + join(bin, "pi") + '" ] || exit 4' : ""}
-exec bun ${JSON.stringify(fake)} "$@"
-`, { mode: 0o755 });
-	}
 	writeFileSync(join(bin, "copilot-mock.js"), MOCK);
 	writeFileSync(join(bin, "copilot"), `#!/bin/sh
 [ -n "$COPILOT_HOME" ] || exit 1
@@ -139,7 +128,7 @@ describe("agent profiles", () => {
 		const claude = put.json.profiles.find((p: any) => p.id === "claude1");
 		expect(claude).toMatchObject({ provider: "acp-claude", model: "acp-claude/claude1", binary: { found: true }, configDir: join(dir, "acp-profiles", "claude1") });
 		expect(claude.loginCommand).toContain("CLAUDE_CONFIG_DIR=");
-		expect(put.json.agents.map((a: any) => [a.id, a.provider])).toEqual([["claude", "acp-claude"], ["codex", "acp-codex"], ["agy", "acp-agy"], ["copilot", "acp-copilot"], ["opencode", "acp-opencode"], ["pi", "acp-pi"]]);
+		expect(put.json.agents.map((a: any) => [a.id, a.provider])).toEqual([["claude", "acp-claude"], ["codex", "acp-codex"], ["agy", "acp-agy"], ["copilot", "acp-copilot"]]);
 		const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider.startsWith("acp"));
 		// before any model list was read, each account has its CLI's default model only
 		expect(models.filter((m: any) => !m.id.includes("/")).map((m: any) => `${m.provider}/${m.id}`).sort()).toEqual(["acp-claude/claude1", "acp-codex/codex1"]);
@@ -153,7 +142,7 @@ describe("agent profiles", () => {
 		]);
 		// each with its CLI's own logo, beside its name (never on its models)
 		expect(listed.map((p: any) => p.icon)).toEqual(["claude-code", "codex"]);
-		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity", "copilot", "opencode", "pi"]);
+		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity", "copilot"]);
 		expect((await api("PUT", "/providers/acp-claude/credential", { key: "x" })).status).toBe(404);
 		// a custom connection cannot take a CLI's id
 		expect((await api("PUT", "/configuration/providers/acp-codex", { name: "x", baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", models: [{ id: "m" }] })).status).toBe(400);
@@ -1013,63 +1002,21 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
-	for (const agent of ["opencode", "pi"]) test(`${agent} uses an independent terminal-configured CLI profile`, async () => {
-		const added = await api("POST", "/acp/profiles/add", { agent });
-		expect(added.status).toBe(200);
-		const key = added.json.added;
+	for (const agent of ["opencode", "pi"]) test(`${agent} cannot be activated or repurposed as an API provider`, async () => {
 		const provider = `acp-${agent}`;
+		expect((await api("POST", "/acp/profiles/add", { agent })).status).toBe(400);
+		expect((await api("POST", `/acp/tools/${agent}/install`)).status).toBe(400);
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "old", label: "Old", agent, enabled: true }] })).status).toBe(400);
+		expect((await api("PUT", `/configuration/providers/${provider}`, { name: "x", baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", models: [{ id: "m" }] })).status).toBe(400);
+		expect((await api("POST", "/sessions", { provider, model: "old" })).status).toBe(400);
+		const { store } = app.sessions as unknown as { store: SessionStore };
+		const { id } = await app.sessions.create({ cwd: ws, provider: "acp-claude", model: "claude1" });
 		try {
-			const profile = added.json.profiles.find((p: any) => p.id === key);
-			expect(profile.setup).toMatchObject({ installed: true, manual: true, canInstall: true, installing: false, loggedIn: null });
-			expect(profile.setup.pending).toBeUndefined();
-			expect(profile.loginCommand).toContain(agent === "pi" ? "/pi')" : "opencode' auth login");
-			expect((await api("POST", `/acp/profiles/${key}/login`)).status).toBe(400);
-			expect((await api("POST", `/acp/tools/${agent}/install`)).status).toBe(200);
-			expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
-			let ready = profile;
-			for (let i = 0; i < 100 && (ready.setup.loggedIn !== false || ready.models.loading); i++) {
-				await Bun.sleep(20);
-				ready = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
-			}
-			expect(ready.setup.loggedIn).toBe(false);
-			writeFileSync(join(dir, "acp-profiles", key, ".fake-confirm"), "");
-			expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
-			for (let i = 0; i < 100 && !ready.models.list.length; i++) {
-				await Bun.sleep(20);
-				ready = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
-			}
-			expect(ready.models.list.map((m: any) => m.id)).toEqual([`${key}/big`, `${key}/small`]);
-			expect(ready.setup.loggedIn).not.toBe(false);
-			const leases = spyOn(AcpBridge.prototype, "open");
-			const id = (await api("POST", "/sessions", { cwd: ws, provider, model: key })).json.id;
-			try {
-				expect((await api("POST", `/sessions/${id}/messages`, { text: "say hello" })).status).toBe(202);
-				await untilIdle(id);
-				expect((await transcript(id)).at(-1)).toMatchObject({ provider, model: key, content: [{ type: "text", text: "hello" }] });
-				expect(leases.mock.results).toHaveLength(agent === "pi" ? 0 : 1);
-				const send = async (text: string) => {
-					expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
-					await untilIdle(id);
-					return (await transcript(id)).at(-1);
-				};
-				const before = (await send("pid")).content[0].text;
-				expect(before).toMatch(/^\d+$/);
-				expect(await send(agent === "opencode" ? "provider 401" : "prompt needs auth")).toMatchObject({
-					stopReason: "error", errorMessage: expect.stringContaining("server terminal"),
-				});
-				expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key).setup.loggedIn).toBe(false);
-				expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
-				for (let i = 0; i < 100; i++) {
-					const refreshed = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
-					if (!refreshed.models.loading && refreshed.setup.loggedIn !== false) break;
-					await Bun.sleep(20);
-				}
-				const after = (await send("pid")).content[0].text;
-				expect(after).toMatch(/^\d+$/);
-				expect(after).not.toBe(before);
-			} finally { leases.mockRestore(); await api("DELETE", `/sessions/${id}`); }
-		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
-	}, 15_000);
+			store.update(id, { provider, model: "old" });
+			await expect(app.sessions.send(id, { text: "do not run" })).rejects.toThrow(/no longer supported/);
+			expect(await transcript(id)).toEqual([]);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
 
 	test("Copilot device sign-in can be cancelled, retried and used for a resumable chat", async () => {
 		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);

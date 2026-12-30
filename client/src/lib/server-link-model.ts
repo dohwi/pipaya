@@ -1,5 +1,6 @@
 import type { Group, PipayaEvent, Session, SessionDetail } from "./types";
 import { applyQueueEvent, type QueuedItem } from "./queue";
+import type { StackCall } from "./tool-stack";
 import type { TerminalInfo } from "./terminal";
 
 export type CompactionReason = "manual" | "threshold";
@@ -12,20 +13,35 @@ export interface LinkData {
 	groups: Group[];
 	terminals: TerminalInfo[];
 	running: Record<string, boolean>;
+	/**
+	 * When each running session's current run began (epoch ms on the server's clock), for elapsed times. Taken from
+	 * `run_started` and from `/activity`; absent for a session whose start the server never told us (an older snapshot), so
+	 * nothing may guess one.
+	 */
+	runStartedAt: Record<string, number>;
 	/** Active compaction kind per session, so `compaction_finished` does not clear a running `threshold` compaction's outer run. */
 	compacting: Record<string, CompactionReason>;
 	awaiting: Record<string, number>;
 	unread: Record<string, boolean>;
 	failed: Record<string, boolean>;
 	/**
-	 * What waits in each session's queue and which tool each running session is in, followed from the stream (only the
+	 * What waits in each session's queue and its in-flight tool calls, followed from the stream (only the
 	 * graph view reads them; the open chat keeps its own). Empty until something is queued or a tool starts after connecting.
 	 */
 	queued: Record<string, QueuedItem[]>;
-	tool: Record<string, { name: string; args: Record<string, unknown> }>;
+	tool: Record<string, StackCall[]>;
 }
 
-export const emptyLinkData = (): LinkData => ({ sessions: [], closedSessions: [], groups: [], terminals: [], running: {}, compacting: {}, awaiting: {}, unread: {}, failed: {}, queued: {}, tool: {} });
+export const emptyLinkData = (): LinkData => ({ sessions: [], closedSessions: [], groups: [], terminals: [], running: {}, runStartedAt: {}, compacting: {}, awaiting: {}, unread: {}, failed: {}, queued: {}, tool: {} });
+
+/**
+ * The start of a session's current run as an `/activity` row reports it (epoch ms), or undefined when it does not say —
+ * a server from before the field, or a run it does not track. The elapsed time then stays unknown instead of guessed.
+ */
+export function reportedRunStart(session: { runStartedAt?: unknown }): number | undefined {
+	const at = session.runStartedAt;
+	return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : undefined;
+}
 
 /**
  * Reconcile `running[sid]` when a compaction ends. A `threshold` compaction always runs inside an agent run (so the
@@ -85,6 +101,7 @@ export async function seedQueue(d: LinkData, sid: string, signal: AbortSignal, r
 function clearLive(d: LinkData, id: string) {
 	delete d.queued[id];
 	delete d.tool[id];
+	delete d.runStartedAt[id];
 	queueReads.get(d)?.delete(id);
 }
 
@@ -108,7 +125,7 @@ function queue(d: LinkData, sid: string, e: PipayaEvent, type: string = e.type, 
 const textOf = (c: unknown): string => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (b && b.type === "text" ? String(b.text ?? "") : "")).join("") : "");
 
 /**
- * The queue and current tool of a link's sessions (`LinkData.queued` / `tool`). Separate from `applyLinkEvent` because the
+ * The run clock, queue and current tool of a link's sessions (`LinkData.queued` / `tool`). Separate from `applyLinkEvent` because the
  * server in view runs its own handler for the rest, and calls only this.
  */
 export function applyLiveEvent(d: LinkData, e: PipayaEvent): void {
@@ -120,7 +137,19 @@ export function applyLiveEvent(d: LinkData, e: PipayaEvent): void {
 	const sid = e.sessionId;
 	if (!sid) return;
 	switch (e.type) {
+		case "run_started":
+			delete d.tool[sid];
+			if (Number.isFinite(e.ts) && e.ts > 0) d.runStartedAt[sid] = e.ts;
+			else delete d.runStartedAt[sid];
+			break;
+		case "compaction_started":
+			if (e.data?.reason === "manual") {
+				delete d.tool[sid];
+				delete d.runStartedAt[sid];
+			}
+			break;
 		case "run_finished":
+			delete d.runStartedAt[sid];
 			delete d.tool[sid];
 			// Only an in-flight read belongs to the outgoing run. A published snapshot may
 			// already cover a later run whose events are still buffered behind this one.
@@ -138,14 +167,25 @@ export function applyLiveEvent(d: LinkData, e: PipayaEvent): void {
 			if (m?.role === "user" && (d.queued[sid] || queueReads.get(d)?.has(sid))) queue(d, sid, e, "delivered", { text: textOf(m.content) });
 			break;
 		}
-		case "tool_execution_start": {
-			const t = e.data as { toolName?: unknown; args?: unknown };
-			if (typeof t.toolName === "string") d.tool[sid] = { name: t.toolName, args: t.args && typeof t.args === "object" ? (t.args as Record<string, unknown>) : {} };
+		case "tool_execution_start":
+		case "tool_execution_end": {
+			// Parallel tools finish out of order. Older streams without ids share one anonymous slot.
+			const { toolCallId, toolName, args } = e.data ?? {};
+			const id = typeof toolCallId === "string" ? toolCallId : "";
+			const calls = d.tool[sid] ?? [];
+			const index = calls.findIndex(call => call.id === id);
+			if (e.type === "tool_execution_end") {
+				if (index < 0) break;
+				if (calls.length === 1) delete d.tool[sid];
+				else calls.splice(index, 1);
+			} else if (typeof toolName === "string" && toolName) {
+				const call = { id, name: toolName, args: args && typeof args === "object" ? args as Record<string, unknown> : {} };
+				if (!calls.length) d.tool[sid] = [call];
+				else if (index < 0) calls.push(call);
+				else calls[index] = call;
+			}
 			break;
 		}
-		case "tool_execution_end":
-			delete d.tool[sid];
-			break;
 	}
 }
 

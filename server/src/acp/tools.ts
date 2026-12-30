@@ -12,15 +12,13 @@ import { redactSecrets } from "./rpc.ts";
  * (checked against its SHA-512, as the official install script does).
  *
  * The adapters are JavaScript. They run on the server's own Bun runtime: a plain `bun` when the server runs from source,
- * the compiled server binary itself (`BUN_BE_BUN=1` makes it act as `bun`) in the desktop app. Pi instead uses Node for both the adapter and its RPC child.
+ * the compiled server binary itself (`BUN_BE_BUN=1` makes it act as `bun`) in the desktop app.
  */
 
 export const NPM_PACKAGES: Partial<Record<AcpAgentKind, string>> = {
 	claude: "@agentclientprotocol/claude-agent-acp",
 	codex: "@agentclientprotocol/codex-acp",
 	copilot: "@github/copilot",
-	opencode: "opencode-ai",
-	pi: "pi-acp",
 };
 
 /** Where Google's own install script (antigravity.google/cli/install.sh) reads the release manifest. */
@@ -118,33 +116,12 @@ export class AcpTools {
 		return undefined;
 	}
 
-	/** Bun blocks the launcher postinstall, leaving a placeholder. Use the native package directly. */
-	opencodeBinary(): string | undefined {
-		const platform = process.platform === "win32" ? "windows" : process.platform;
-		const base = `opencode-${platform}-${process.arch}`;
-		const suffix = platform === "linux" && isMusl() ? "-musl" : "";
-		for (const variant of process.arch === "x64" ? ["-baseline", ""] : [""]) {
-			const path = join(this.modules, `${base}${variant}${suffix}`, "bin", exe("opencode"));
-			if (existsSync(path)) return path;
-		}
-		return undefined;
-	}
-
-	piPair() {
-		const adapter = this.script("pi");
-		const cli = join(this.modules, ".bin", exe("pi"));
-		const node = Bun.which("node");
-		return adapter && node && existsSync(cli) ? { adapter, cli, node } : undefined;
-	}
-
 	agyBinary(): string | undefined {
 		const p = join(this.dir, "bin", exe("agy"));
 		return existsSync(p) ? p : undefined;
 	}
 
 	installed(agent: AcpAgentKind): boolean {
-		if (agent === "opencode") return !!this.opencodeBinary();
-		if (agent === "pi") return !!this.piPair();
 		if (agent === "copilot") return !!this.copilotBinary();
 		if (agent === "agy") return !!this.agyBinary();
 		if (agent === "codex") return !!this.script(agent) && !!this.codexBinary();
@@ -193,12 +170,7 @@ export class AcpTools {
 		if (!existsSync(manifest)) writeFileSync(manifest, `${JSON.stringify({ name: "pipaya-acp-tools", private: true }, null, 2)}\n`);
 		const r = this.runner();
 		const env = { ...cleanEnv(), ...r.env };
-		const packages = [`${pkg}@latest`];
-		if (agent === "pi") {
-			if (!Bun.which("node")) throw new Error("Pi requires Node.js 22.19+ on the server PATH");
-			packages.push("@earendil-works/pi-coding-agent@latest");
-		}
-		const proc = Bun.spawn([r.command, "add", "--no-progress", ...packages], { windowsHide: true, cwd: this.dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+		const proc = Bun.spawn([r.command, "add", "--no-progress", `${pkg}@latest`], { windowsHide: true, cwd: this.dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 		const timer = setTimeout(() => proc.kill(), 10 * 60_000);
 		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 		clearTimeout(timer);

@@ -814,13 +814,14 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		order.length = 0;
 		fakeApi.eventHead = async () => {
 			order.push("eventHead");
-			return { latestId: 0, activity: { sessions: [{ sessionId: "s", running: true, pendingQuestions: 1 }], unread: [{ sessionId: "other", kind: "done" }] } };
+			return { latestId: 0, activity: { sessions: [{ sessionId: "s", running: true, pendingQuestions: 1, runStartedAt: 1234 }], unread: [{ sessionId: "other", kind: "done" }] } };
 		};
 		await link.sync();
 		expect(order).toEqual(["eventHead"]);
 		expect(subscribedAfter).toBe(0);
 		expect(link.data.running.s).toBe(true);
 		expect(link.data.awaiting.s).toBe(1);
+		expect(link.data.runStartedAt.s).toBe(1234);
 		expect(link.data.unread.other).toBe(true);
 		link.stop();
 	});
@@ -834,7 +835,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		const fakeApi: any = {
 			scoped: () => fakeApi,
 			activity: async () => ({
-				sessions: running ? [{ sessionId: "s1", running: true, pendingQuestions: 0 }] : [],
+				sessions: running ? [{ sessionId: "s1", running: true, pendingQuestions: 0, runStartedAt: 3456 }] : [],
 				unread: [],
 			}),
 		};
@@ -842,10 +843,46 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		link.data.running = {};
 		await link.refreshActivity();
 		expect(link.data.running).toEqual({ s1: true });
+		expect(link.data.runStartedAt).toEqual({ s1: 3456 });
 		running = false;
 		await link.refreshActivity();
 		expect(link.data.running).toEqual({});
+		expect(link.data.runStartedAt).toEqual({});
 		link.stop();
+	});
+
+	test("refreshActivity drops a stacked tool when the run stopped or the run clock moved, and keeps it within the same run", async () => {
+		let sessions: { sessionId: string; running: boolean; pendingQuestions: number; runStartedAt: number }[] = [];
+		const link = new ServerLink(
+			{ id: "srv3b", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
+			{ event: () => {}, ready: () => {} },
+		);
+		const fakeApi: any = { scoped: () => fakeApi, activity: async () => ({ sessions, unread: [] }) };
+		(link as any).api = fakeApi;
+		const stack = [{ id: "1", name: "bash", args: { command: "ls" } }];
+		const running = (runStartedAt: number) => { sessions = [{ sessionId: "s1", running: true, pendingQuestions: 0, runStartedAt }]; };
+		try {
+			// A snapshot of the same run leaves the calls the stream announced alone.
+			running(3456);
+			await link.refreshActivity();
+			link.data.tool = { s1: stack };
+			await link.refreshActivity();
+			expect(link.data.tool.s1).toEqual(stack);
+			expect(link.data.runStartedAt.s1).toBe(3456);
+
+			// A different start is a different run: whatever was running in the old one is gone.
+			running(9000);
+			await link.refreshActivity();
+			expect(link.data.runStartedAt.s1).toBe(9000);
+			expect(link.data.tool.s1).toBeUndefined();
+
+			// Same for a run the snapshot no longer calls running.
+			link.data.tool = { s1: stack };
+			sessions = [];
+			await link.refreshActivity();
+			expect(link.data.running).toEqual({});
+			expect(link.data.tool).toEqual({});
+		} finally { link.stop(); }
 	});
 
 	test("falls back to full sync and preserves backoff when reopen opens and immediately drops (replay cutoff)", async () => {

@@ -1,3 +1,4 @@
+import { isRetiredCli } from "@shared/cli-kinds";
 import { msg } from "./i18n";
 import type { AcpProfile, CompactionSettings, DefaultModelSelection, FallbackModelSettings, ModelChoice, ModelInfo, ProviderInfo, SystemModelSettings } from "./types";
 
@@ -73,6 +74,6 @@ export interface CliFault {
 /** The switched-on accounts whose CLI is broken (a switched-off one is never started, so its old fault does not count). */
 export function cliFaults(profiles: readonly (Pick<AcpProfile, "id" | "provider" | "agentName" | "enabled"> & { setup: Pick<AcpProfile["setup"], "installed" | "fault"> })[]): CliFault[] {
 	return profiles
-		.filter((p) => p.enabled && p.setup.installed && p.setup.fault)
+		.filter((p) => !isRetiredCli(p.provider) && p.enabled && p.setup.installed && p.setup.fault)
 		.map((p) => ({ id: p.id, agent: p.provider.replace(/^acp-/, ""), agentName: p.agentName, message: p.setup.fault!.message }));
 }

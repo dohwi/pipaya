@@ -152,7 +152,7 @@
 		for (const s of sessions ?? []) {
 			if (openIds.has(s.id)) continue;
 			if (cwd !== undefined && s.cwd !== cwd) continue;
-			if (!chatSearchMatches(query, s.title, s.name && `@${s.name}`, s.purpose, s.cwd, s.model, app.projectNameOfFolder(serverId, workDir(s)))) continue;
+			if (!chatSearchMatches(query, s.title, s.name && `@${s.name}`, s.purpose, s.cwd, workDir(s), s.model, app.projectNameOfFolder(serverId, s.cwd))) continue;
 			const list = map.get(s.cwd);
 			if (list) list.push(s);
 			else map.set(s.cwd, [s]);

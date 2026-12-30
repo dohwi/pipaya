@@ -87,4 +87,8 @@ test("ACP conversations use chat and take scheduled prompts; terminal-only ones 
 	expect(canScheduleSession({ provider: "acp-codex", runtime: "acp-tty" })).toBe(false);
 	expect(canScheduleSession({ provider: "acp-codex" })).toBe(false);
 	expect(canScheduleSession({ provider: "openai" })).toBe(true);
+	for (const provider of ["acp-opencode", "acp-pi"]) {
+		expect(needsCliChatUpdate({ provider, runtime: "acp" })).toBe(false);
+		expect(canScheduleSession({ provider, runtime: "acp" })).toBe(false);
+	}
 });

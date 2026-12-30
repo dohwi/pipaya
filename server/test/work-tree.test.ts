@@ -133,6 +133,25 @@ describe("SessionStore.setActiveDir", () => {
 		expect(r?.activeDir).toBe(wt);
 		expect(r?.updatedAt).toBe(1);
 		expect(store.setActiveDir("s1", null)?.activeDir).toBeNull();
+		expect(store.workdirChanges("s1")).toEqual([]);
+	});
+
+	test("markers respect the copied prefix, rewind boundary and deletion", () => {
+		const store = new SessionStore(openDb(":memory:"));
+		for (const id of ["src", "dst"]) store.create({ id, title: id, name: id, purpose: "", cwd: main, provider: "p", model: "m", thinkingLevel: "off", systemPrompt: "", tools: [], parentId: null, closed: false, createdAt: 1, updatedAt: 1 });
+		const first = store.recordWorkdirChange("src", main, wt, false);
+		store.appendMessage("src", 0, { role: "user", content: "hello", timestamp: 100 });
+		store.recordWorkdirChange("src", wt, main, true);
+		store.copyMessages("src", "dst", 0);
+		expect(store.workdirChanges("dst")).toMatchObject([{ seq: 0, to: wt }]);
+		store.deleteLastMessage("src");
+		expect(store.workdirChanges("src").map(c => c.seq)).toEqual([0, 0]);
+		store.appendMessage("src", 0, { role: "user", content: "retry", timestamp: 110 });
+		store.recordWorkdirChange("src", main, wt, false);
+		store.truncateFrom("src", 0);
+		expect(store.workdirChanges("src")).toMatchObject([first, { seq: 0, back: true }]);
+		store.delete("dst");
+		expect(store.workdirChanges("dst")).toEqual([]);
 	});
 });
 
@@ -246,6 +265,25 @@ describe("moving a session between working trees", () => {
 		expect(await lastToolText(cleared.id)).toStartWith(wt);
 	});
 
+	test("folder markers are replayable, ordered between messages and not part of the prompt history", async () => {
+		const { json: s } = await api("POST", "/sessions", { cwd: main });
+		const path = `/sessions/${s.id}`;
+		const events: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.sessionId === s.id && e.type === "workdir_changed") events.push(e.data); });
+		try {
+			await run(s.id, "hello");
+			const before = await messages(s.id);
+			expect((await api("PATCH", path, { workDir: "~/missing" })).status).toBe(400);
+			for (const workDir of [wt, wt, null, null]) expect((await api("PATCH", path, { workDir })).status).toBe(200);
+			expect(events).toMatchObject([
+				{ seq: before.length, from: main, to: wt, back: false },
+				{ seq: before.length, from: wt, to: main, back: true },
+			]);
+			expect(await messages(s.id)).toEqual(before);
+			for (const suffix of ["", "?view=chat"]) expect((await api("GET", path + suffix)).json.workdirChanges).toEqual(events);
+		} finally { off(); }
+	});
+
 	test("the user moves a session with PATCH workDir, and its agent hears of it with the next message", async () => {
 		const { json: s } = await api("POST", "/sessions", { cwd: main });
 		expect((await api("GET", `/sessions/${s.id}/workdirs`)).json.workdirs).toEqual([
@@ -276,6 +314,9 @@ describe("moving a session between working trees", () => {
 		await run(s.id, `!bash rm -rf ${gone}`);
 		expect(await activeDir(s.id)).toBeNull();
 		expect(await lastToolText(s.id)).toContain(`${gone} no longer exists`);
+		expect((await api("GET", `/sessions/${s.id}`)).json.workdirChanges).toMatchObject([
+			{ from: main, to: gone, back: false }, { from: gone, to: main, back: true },
+		]);
 		await run(s.id, "!bash pwd");
 		expect(await lastToolText(s.id)).toStartWith(main);
 	});

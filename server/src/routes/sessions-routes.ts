@@ -83,8 +83,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	const detail = (record: ReturnType<SessionManager["get"]>, chat: boolean) => {
 		const pending = questions.list(record.id);
+		const changes = store.workdirChanges(record.id);
 		return {
 			status: sessions.statusFor(record, pending.length),
+			...(changes.length ? { workdirChanges: changes } : {}),
 			...(chat ? { chat: { questions: pending, ...store.chatExtras(record.id) } } : {}),
 			...sessions.detailMetrics(record),
 			compaction: { supported: true, autoEnabled: compactionSettings.forModel(record).auto },
@@ -216,6 +218,20 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			}
 			if (workDir !== undefined) sessions.moveWorkdir(req.params.id, workDir === null || workDir === "" ? null : workDir, "user");
 			return Object.keys(rest).length || workDir === undefined ? sessions.configureSession(req.params.id, rest) : sessions.get(req.params.id);
+		},
+	});
+	app.post("/sessions/:id/home", {
+		schema: {
+			description: "Make the current working folder the permanent chat home (idle session, owner only)",
+			params: S.IdParams,
+			body: Type.Object({ cwd: Type.String({ maxLength: 4096 }), activeDir: Type.String({ maxLength: 4096 }) }, { additionalProperties: false }),
+			response: { 200: S.Session, ...S.errors(400, 401, 403, 404, 409) },
+		},
+		handler: (req) => {
+			if (!deps.owner(req.raw) || req.headers["x-pipaya-automated"] !== undefined) {
+				throw new HttpError(403, "owner_required", "only the server owner can change a chat home");
+			}
+			return sessions.adoptWorkdir(req.params.id, req.body);
 		},
 	});
 	app.get("/sessions/:id/workdirs", {

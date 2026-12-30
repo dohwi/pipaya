@@ -28,11 +28,17 @@ export class SessionWorkdirs {
 
 	constructor(private deps: SessionWorkdirsDeps) {}
 
-	/** Sets `activeDir` and tells the clients (the sidebar lists the session there). */
-	setActiveDir(id: string, dir: string | null): SessionRecord {
-		if (!this.deps.store.setActiveDir(id, dir)) throw notFound("session");
-		const updated = this.deps.getSession(id); // include derived fields (the CLI runtime) on SSE too
-		this.deps.bus.publish(id, "session_updated", updated);
+	/** A queued request, failed move or copied initial folder is not a switch. */
+	private setActiveDir(rec: SessionRecord, dir: string | null): SessionRecord {
+		const { id } = rec;
+		let updated!: SessionRecord;
+		this.deps.bus.commit(() => {
+			if (!this.deps.store.setActiveDir(id, dir)) throw notFound("session");
+			updated = this.deps.getSession(id);
+			const change = this.deps.store.recordWorkdirChange(id, workDirOf(rec), workDirOf(updated), dir === null);
+			this.deps.bus.publish(id, "session_updated", updated);
+			this.deps.bus.publish(id, "workdir_changed", change);
+		});
 		return updated;
 	}
 
@@ -48,7 +54,7 @@ export class SessionWorkdirs {
 		const next = this.destination(rec, target);
 		const note = movedNote(rec.cwd, from, next, by === "queued" ? "agent" : by, this.deps.allowedMeta);
 		if (next === (rec.activeDir ?? null)) return { record: rec, note: `[pipaya] This session already works in ${placeText(from, this.deps.allowedMeta)}.` };
-		const record = this.setActiveDir(id, next);
+		const record = this.setActiveDir(rec, next);
 		if (by !== "agent") this.pendingNotes.set(id, note);
 		return { record, note };
 	}
@@ -118,7 +124,7 @@ export class SessionWorkdirs {
 		const rec = this.deps.store.get(id);
 		if (!rec || !isGone(rec.activeDir)) return;
 		this.pendingNotes.set(id, movedNote(rec.cwd, rec.activeDir, null, "gone", this.deps.allowedMeta));
-		this.setActiveDir(id, null);
+		this.setActiveDir(rec, null);
 	}
 
 	/** Returns a stay hint when a tool operated in another working tree of the repo, or null. */

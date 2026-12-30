@@ -1,7 +1,7 @@
 <script lang="ts">
 	import AssetPreview from "../AssetPreview.svelte";
 	import DOMPurify from "dompurify";
-	import { onDestroy, onMount, untrack } from "svelte";
+	import { onDestroy, onMount, tick, untrack } from "svelte";
 	import { ApiError, errorText } from "../../lib/api";
 	import { MAX_CLIPBOARD_FILE_BYTES, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { highlightCode, onHighlightReady } from "../../lib/code-highlight";
@@ -9,6 +9,7 @@
 	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { t, tc } from "../../lib/i18n";
 	import { formatCombo } from "../../lib/keys";
+	import { fileKeyTarget } from "../../lib/focus-guard";
 	import { isPhone, surfaceIn, surfaceOut } from "../../lib/motion";
 	import { saveFile } from "../../lib/save-file";
 	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
@@ -523,9 +524,20 @@
 		});
 	}
 
+	function finishEdit() {
+		// The previous scroller was unmounted. Return to its replacement before focus rescue
+		// falls back to the adjacent chat, unless focus moved elsewhere during a save.
+		const active = document.activeElement;
+		const restore = fileKeyTarget(active) === "viewer" || active?.closest('[data-part="header.file-tools"]');
+		editing = false;
+		if (restore) void tick().then(() => {
+			if (document.activeElement === document.body) scrollHost?.focus({ preventScroll: true });
+		});
+	}
+
 	function cancelEdit() {
 		workspaceViewer.drafts.delete(draftKey);
-		editing = false;
+		finishEdit();
 		editDraft = "";
 	}
 
@@ -543,7 +555,7 @@
 			if (res.ok) {
 				if (workspaceViewer.drafts.get(key)?.text === text) workspaceViewer.drafts.delete(key);
 				if (key !== draftKey || editDraft !== text) return;
-				editing = false;
+				finishEdit();
 				app.toast(t("저장했습니다"), "ok", sessionId ?? undefined);
 			} else {
 				app.toast(`${t("저장하지 못했습니다")}: ${res.error}`, "error", sessionId ?? undefined);
@@ -917,13 +929,17 @@
 		}
 	}
 
+	function dismissComment() {
+		const opener = selection?.kind === "lines" ? scrollHost?.querySelector<HTMLButtonElement>(".row.picked .lnbtn") : null;
+		clearSelection();
+		if (!phone) (opener ?? scrollHost)?.focus({ preventScroll: true });
+	}
+
 	function onCommentKey(e: KeyboardEvent) {
 		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === "Escape") {
 			e.preventDefault();
-			const opener = !phone && selection?.kind === "lines" ? scrollHost?.querySelector<HTMLButtonElement>(".row.picked .lnbtn") : null;
-			clearSelection();
-			opener?.focus({ preventScroll: true });
+			dismissComment();
 		} else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			if (commentText.trim()) void sendNow();
@@ -1192,7 +1208,8 @@
 				></textarea>
 			</div>
 		{:else}
-			<div class="cscroll" bind:this={scrollHost} class:media-bg={isMediaKind || showRichPreview || Boolean(currentFileData?.binary)}>
+			<!-- Return focus to the scroller after a keyboard-opened dialog, including from plain text. -->
+			<div class="cscroll" tabindex="-1" bind:this={scrollHost} class:media-bg={isMediaKind || showRichPreview || Boolean(currentFileData?.binary)}>
 				{#if workspaceViewer.viewMode === "diff" && selectedChange}
 					{#if (workspaceViewer.fileLoading && !currentFileData) || !workspaceViewer.diffData}
 						<div class="stage"><EmptyState tone="plain" loading compact>{t("Diff를 불러오는 중…")}</EmptyState></div>
@@ -1484,6 +1501,8 @@
 				style:top="{popoverPos.top}px"
 				style:left="{popoverPos.left}px"
 				role="dialog"
+				tabindex="-1"
+				onkeydown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) onCommentKey(e); }}
 				aria-label={commentHeading}
 				in:surfaceIn={{ y: 6 }}
 				out:surfaceOut={{ y: 6 }}
@@ -1501,7 +1520,7 @@
 						<span class="cloc mono" data-tip="{commentParts.path}{commentParts.suffix}">
 							<span class="cpath">{commentParts.path}</span>{#if commentParts.suffix}<span class="clines">{commentParts.suffix}</span>{/if}
 						</span>
-						<IconButton icon="x" size="sm" label={t("닫기")} tip onclick={clearSelection} />
+						<IconButton icon="x" size="sm" label={t("닫기")} tip onclick={dismissComment} />
 					</div>
 					<!-- svelte-ignore a11y_autofocus -->
 					<textarea

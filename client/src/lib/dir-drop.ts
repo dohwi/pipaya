@@ -7,7 +7,7 @@
  *    across top-level blocks, inserting into a project at a specific slot, or pulling a folder out of its project)
  */
 import type { BlockDrop, BlockPlace } from "./drag-marks.svelte";
-import { cleanManualProjects, flattenBlocks, homeRepoRootOfDir, isMainCheckout, isMainRepoFolder, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, sidebarTree, rejoinGit, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
+import { cleanManualProjects, flattenBlocks, isMainCheckout, isMainRepoFolder, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, sidebarTree, rejoinGit, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
 import { edgeOf } from "./sidebar-model";
 
 export type { BlockDrop, BlockPlace };
@@ -117,22 +117,6 @@ function afterAnchorInOrder(dirOrder: readonly string[], paths: readonly string[
 }
 
 /**
- * Resolve a folder's git repository root, falling back to `activeDir -> s.cwd` when `/fs/repos` has not answered yet.
- */
-function repoRootOf(path: string, blocks: readonly SidebarBlock[], repos: RepoMap): string | null {
-	if (path in repos) return repos[path]?.root ?? null;
-	for (const b of blocks) {
-		if (b.kind === "dir") {
-			if (b.dir.path === path) return homeRepoRootOfDir(b.dir, repos);
-		} else {
-			const hit = b.dirs.find((d) => d.path === path);
-			if (hit) return homeRepoRootOfDir(hit, repos);
-		}
-	}
-	return null;
-}
-
-/**
  * If any of `movingPaths` sits ahead of `anchor` in `dirOrder`, move those ahead-of-anchor paths right after `anchor`
  * so joining a project anchored at `anchor` (or merging onto `anchor`) keeps the project block at `anchor`'s position
  * instead of jumping upward.
@@ -152,7 +136,7 @@ function anchorOrderAfter(dirOrder: readonly string[], dragPath: string, anchor:
 	return rest;
 }
 
-/** Visible folders newly placed into `dstRoot` by `overridesAfter` (including `activeDir -> cwd` fallback worktrees). */
+/** Visible folders newly placed into `dstRoot` by `overridesAfter`. */
 function newlyJoinedPaths(
 	ctx: DirDropContext,
 	overridesAfter: ProjectOverrides,
@@ -303,7 +287,7 @@ export function resolveDirDrop(opts: DirResolveOpts): BlockDrop | null {
 			return { id: `dir:${hit.path}`, place };
 		}
 
-		if (dstProj && !dstProj.manual && repoRootOf(dragPath, blocks, repos) === dstProj.root) {
+		if (dstProj && !dstProj.manual && repos[dragPath]?.root === dstProj.root) {
 			// Rejoining the same repository keeps it a git project where the main checkout stays first:
 			// never show an impossible insertion line before main, or for main itself below worktrees.
 			if (isMainCheckout(dragPath, dstProj.root, repos)) return null;
@@ -439,7 +423,7 @@ function joinIntoProject(
 			revealRoot: dstProj.root,
 		};
 	}
-	const dragGitRoot = repoRootOf(dragPath, ctx.blocks, ctx.repos);
+	const dragGitRoot = ctx.repos[dragPath]?.root;
 	if (dragGitRoot === dstProj.root) {
 		const candidate = joinProject(ctx.overrides, dragPath, { root: dstProj.root, gitRoot: dragGitRoot });
 		// Verify that removing `dragPath` from its previous project leaves `dstProj.root` as an automatic git project
@@ -481,7 +465,7 @@ function joinIntoProject(
 }
 
 function orderForProjectJoin(ctx: DirDropContext, dragPath: string, dstProj: ProjectEntry, overridesAfter: ProjectOverrides, dstRootAfter: string): string[] | undefined {
-	const isGitRejoin = !dstProj.manual && repoRootOf(dragPath, ctx.blocks, ctx.repos) === dstProj.root;
+	const isGitRejoin = !dstProj.manual && ctx.repos[dragPath]?.root === dstProj.root;
 	if (isGitRejoin) {
 		const tail = dstProj.dirs[dstProj.dirs.length - 1]?.path;
 		return tail && tail !== dragPath ? (reorderList(ctx.dirOrder, dragPath, tail, true) ?? undefined) : undefined;
@@ -565,8 +549,8 @@ export function applyDirDrop(given: DirDropContext, dragPath: string, drop: Bloc
 		// Reuniting two standalone folders from the same git repository restores their automatic git project ONLY when
 		// neither is currently in another project AND clearing `ungrouped` actually produces that automatic git project
 		// (e.g. not when another manual project owns the repo's main checkout and would swallow both worktrees).
-		const dragGit = !srcProj ? repoRootOf(dragPath, ctx.blocks, ctx.repos) : null;
-		const targetGit = !srcProj ? repoRootOf(targetPath, ctx.blocks, ctx.repos) : null;
+		const dragGit = !srcProj ? ctx.repos[dragPath]?.root : null;
+		const targetGit = !srcProj ? ctx.repos[targetPath]?.root : null;
 		if (dragGit && dragGit === targetGit) {
 			const candidate = rejoinGit(ctx.overrides, [dragPath, targetPath]);
 			const preview = sidebarTree(flattenBlocks(ctx.blocks), ctx.repos, candidate);
@@ -623,7 +607,7 @@ export function applyDirDrop(given: DirDropContext, dragPath: string, drop: Bloc
 	}
 
 	if (dstProj) {
-		const isGitRejoin = !dstProj.manual && repoRootOf(dragPath, ctx.blocks, ctx.repos) === dstProj.root;
+		const isGitRejoin = !dstProj.manual && ctx.repos[dragPath]?.root === dstProj.root;
 		if (isGitRejoin) {
 			if (isMainCheckout(dragPath, dstProj.root, ctx.repos)) return null;
 			if (isMainCheckout(targetPath, dstProj.root, ctx.repos) && !after) return null;

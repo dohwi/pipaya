@@ -5,6 +5,7 @@
   python3 scripts/ui-lint.py --all      # also list the exceptions that carry a comment
 
 Flags, unless the same line or the line above carries a /* comment */ that says why:
+  toast     centred message lines in ToastStrip instead of a centred group
   spacing   margin / padding / gap / inset values off the 4px scale (0, 1, 4, 8, 12, 16, 20, 24, … ; 1px hairlines allowed)
   em-space  margin / padding / gap in em (scales with the font: 0.85em of 15px = 12.75px)
   z-index   a raw number above 9 (use a --z-* token from app.css; 0-9 inside one component is fine)
@@ -25,9 +26,10 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
-  rowfit    non-shrinking session branch / parent label, or a flattened sidebar tree
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
+  rowfit    session branch / parent label shrink together; preserve sidebar depth; work-status logos span both lines
   draftfit  folded Send must keep its space so typing never reflows the composer toolbar
+  footerfit empty metrics must not push a lone setup button to the edge
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
@@ -165,6 +167,8 @@ def main():
     for f in files:
         has_pin = "pinmark" in f.read_text(encoding="utf-8").lower()
         for offset, css in style_blocks(f):
+            if f.name == "ToastStrip.svelte" and re.search(r"\.msg\b[^{}]*\{[^{}]*text-align\s*:\s*center\b", css):
+                hits.append((str(f.relative_to(ROOT)), "toast", "Centre the icon/message group, not wrapped lines"))
             lines = css.split("\n")
             for i, line in enumerate(lines):
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
@@ -203,17 +207,30 @@ def main():
                 row = "interrupt" if f.name == "AssistantMessage.svelte" else "notice-row"
                 if not re.search(rf"\.{row}\s*\{{[^{{}}]*container:\s*notice-actions\s*/\s*inline-size", nc):
                     hits.append((str(f.relative_to(ROOT)), "noticefit", f"Use the shared notice-actions container on .{row}"))
+            if f.name == "StatusItem.svelte":
+                base = re.search(r"\.b\s*\{([^{}]+)\}", nc)
+                if not base or not all(rule in base[1] for rule in ("padding: 4px 8px", "background: var(--bg-group)", "border-radius:")):
+                    hits.append((str(f.relative_to(ROOT)), "footerfit", "Group each metric on a padded badge even before hover"))
+            if f.name == "StatusLine.svelte" and re.search(r'\[data-align[^]]*\]\s+\.metrics:not\(:has\(', nc):
+                hits.append((str(f.relative_to(ROOT)), "footerfit", "Collapse empty metrics independently of footer alignment"))
             if f.name == "SendControls.svelte":
                 for m in re.finditer(r"\.slot\.folded\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:display|position|(?:min-|max-)?(?:width|inline-size)|flex(?:-basis)?|padding[\w-]*|margin[\w-]*)\s*:", m[1]):
                         line_no = offset + nc[:m.start()].count("\n") + 1
                         hits.append((f"{f.relative_to(ROOT)}:{line_no}", "draftfit", "Fade Send without resizing its slot"))
+            if f.name == "Palette.svelte":
+                logo = re.search(r"\.task\s+\.hit\s*>\s*:global\(\.agent\)\s*\{([^}]*)\}", nc)
+                if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
             if f.name == "Sidebar.svelte":
                 # Compact drawers can trim gutters, never an individual branch or descendant's indent.
                 for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
                     if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):
                         hits.append((str(f.relative_to(ROOT)), "rowfit", "Preserve the 20px sidebar tree step at every zoom"))
             if f.name == "SessionRow.svelte":
+                for m in re.finditer(r"\.workdir\s*\{([^{}]*)\}", nc):
+                    if re.search(r"(?:^|;)\s*(?:min-)?width\s*:", m[1]):
+                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Use the shared status column for the working folder mark"))
                 for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):
                         line_no = offset + nc[:m.start()].count("\n") + 1

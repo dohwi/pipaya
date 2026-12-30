@@ -6,6 +6,7 @@
 export const EVENT_TYPES = [
 	"session_created",
 	"session_updated",
+	"workdir_changed",
 	"session_deleted",
 	"session_forked",
 	"group_created",
@@ -83,4 +84,14 @@ export interface PeerEventData {
 	to: string;
 	kind: PeerEventKind;
 	group?: string;
+}
+
+/** A transcript boundary immediately before message `seq`, or at the live tail. */
+export interface WorkdirChange {
+	id: number;
+	seq: number;
+	from: string;
+	to: string;
+	back: boolean;
+	at: number;
 }

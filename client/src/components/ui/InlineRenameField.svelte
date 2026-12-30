@@ -62,7 +62,11 @@
 	onkeydown={(e) => {
 		if (stopKeys) e.stopPropagation();
 		if (readonly || e.isComposing || e.keyCode === 229) return;
-		if (e.key === "Enter") oncommit();
+		if (e.key === "Enter") {
+			e.preventDefault();
+			e.stopPropagation();
+			oncommit();
+		}
 		if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();

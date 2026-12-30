@@ -665,6 +665,28 @@ export function shownBinding(id: ActionId, bindings: Record<ActionId, string>, s
   return id === "steer" && sendKey === "mod-enter" ? "Mod+Enter" : bindings[id];
 }
 
+export type ShortcutScope = "pane" | "file" | "split" | "tree" | "covered" | "find" | "control";
+export const PANE_NAV_ACTIONS: ReadonlySet<ActionId> = new Set([
+  "focusLeft", "focusRight", "focusUp", "focusDown", "cyclePane", "cyclePaneBack",
+]);
+
+/** A file or another surface owns focus. Remove pane-only keys *before* matching so
+ * native shortcuts (notably Find, Home and End) and unrelated chord prefixes still work. */
+export function bindingsOutsidePane(bindings: Record<ActionId, string>, scope: Exclude<ShortcutScope, "pane">) {
+  const scoped = { ...bindings };
+  const paneVisible = scope === "split" || scope === "tree" || scope === "find";
+  for (const { id, group } of ACTIONS) {
+    if (paneVisible && (id === "focusInput" || PANE_NAV_ACTIONS.has(id))) continue;
+    if (scope === "find" && id === "findInChat") continue;
+    if (group === "chat" || group === "model" || group === "pane") scoped[id] = "";
+  }
+  for (const id of ["clearChat", "toggleTabPin", "popOut", "splitRight", "splitDown", "splitTerminal", "splitTerminalRight", "renameTab"] as const) {
+    scoped[id] = "";
+  }
+  if (scope !== "file" && scope !== "split") scoped.closeSession = "";
+  return scoped;
+}
+
 /** A hidden or disabled suggestion must not claim a key (or start a chord) anywhere else. */
 export function bindingsForSuggestions(bindings: Record<ActionId, string>, count: number) {
   const scoped = { ...bindings };

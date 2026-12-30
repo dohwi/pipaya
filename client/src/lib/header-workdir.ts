@@ -41,7 +41,7 @@ export function headerWorkdir(i: HeaderWorkdirInput): HeaderWorkdir {
 		if (i.crumb !== "chat") return NONE; // multi-pane count, or a shell crumb
 	} else if (i.hasTerm) {
 		return NONE;
-	} else if (!i.hasSession || i.empty) {
+	} else if (!i.hasSession || (i.empty && !i.moved)) {
 		return { kind: "pick", disabled: i.offline, icon: "folder", existing: i.hasSession };
 	}
 	return { kind: "move", disabled: i.offline || i.running, icon: i.moved ? "fork" : "folder", existing: true };

@@ -68,7 +68,7 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 	}
 	const home = link.workspace?.home;
 	const title = t("'{title}'의 작업 폴더", { title: sessionTitle(x.title) });
-	const move = (path: string) => void app.moveWorkdir(x.id, path, true, link.id);
+	const move = (path: string) => void app.moveWorkdir(x.id, path, link.id);
 	let spec: PaletteSpec | null = null;
 	const browse = () => {
 		app.customDirPicker = {
@@ -77,18 +77,44 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 			onback: spec ? () => (app.palette = spec) : undefined,
 		};
 	};
+	if (app.links[link.id] !== link) return;
+	const current = list.find(w => w.current);
+	const original = list.find(w => w.home);
+	const moved = current && original && current.path !== original.path;
 	if (list.length < 2) return browse();
+	const branch = current && (link.repos[current.path]?.branch ?? current.branch);
+	const here = current && [branch, tilde(current.path, home)].filter(Boolean).join(" · ");
 	spec = {
 		title,
 		empty: msg("선택할 폴더가 없습니다"),
-		items: [...list.map((w) => ({
-			id: w.path,
-			title: w.branch ?? w.path.split(/[\\/]/).filter(Boolean).pop() ?? w.path,
-			sub: tilde(w.path, home),
-			tag: w.home ? t("원래 폴더") : undefined,
-			current: w.current,
-		})), { id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") }],
-		onpick: (it) => it.id === "__browse__" ? browse() : move(it.id),
+		items: [
+			...(moved ? [
+				{ id: current.path, title: t("현재 작업 폴더"), sub: here, current: true },
+				{ id: original.path, title: t("홈으로 복귀"), sub: tilde(original.path, home) },
+			] : []),
+			...list.filter(w => !moved || (!w.current && !w.home)).map((w) => ({
+				id: w.path,
+				title: w.branch ?? w.path.split(/[\\/]/).filter(Boolean).pop() ?? w.path,
+				sub: tilde(w.path, home),
+				tag: w.home ? t("대화 홈") : undefined,
+				current: w.current,
+			})),
+			{ id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") },
+			...(moved ? [{ id: "__home__", title: t("현재 폴더를 대화 홈으로 변경"), sub: t("서버 소유자만 변경할 수 있습니다") }] : []),
+		],
+		onpick: (it) => {
+			if (app.links[link.id] !== link || it.current) return;
+			if (it.id === "__browse__") return browse();
+			if (it.id !== "__home__") return move(it.id);
+			if (!moved) return;
+			const cwd = original.path, activeDir = current.path;
+			app.ui.homeChange = {
+				title: sessionTitle(x.title), cwd, activeDir,
+				apply: () => {
+					if (app.links[link.id] === link) void app.adoptWorkdir(link.id, x.id, cwd, activeDir);
+				},
+			};
+		},
 	};
 	app.palette = spec;
 }

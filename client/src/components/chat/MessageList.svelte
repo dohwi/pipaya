@@ -20,7 +20,7 @@
 	import type { ChatState } from "../../lib/chat.svelte";
 	import { loadBackTo, rowOfSeq } from "../../lib/chat-history";
 	import type { MessageTarget } from "../../lib/store/ui-overlay.svelte";
-	import { transcriptRows, timestampOf } from "../../lib/transcript-rows";
+	import { transcriptRows, timestampOf, workdirNames } from "../../lib/transcript-rows";
 	import EntryCard from "../extensions/EntryCard.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { skeletonGate } from "../../lib/skeleton-gate.svelte";
@@ -29,6 +29,7 @@
 	import { promptDuration } from "../../lib/prompt-duration";
 	import { app } from "../../lib/store.svelte";
 	import { getPane, setPane } from "../../lib/pane";
+	import { fileKeyTarget } from "../../lib/focus-guard";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { canContinueRun, hasUnansweredPrompt } from "../../lib/reply-blocks";
 
@@ -185,7 +186,7 @@
 	// Keys that scroll the list upward unpin too (otherwise onScroll would pin the view back at once). Typing fields keep
 	// their own arrows, so a key only counts when the focus is not in one.
 	const onKeyDown = (e: KeyboardEvent) => {
-		if (e.defaultPrevented || e.ctrlKey || e.altKey) return;
+		if (e.defaultPrevented || e.ctrlKey || e.altKey || fileKeyTarget(e.target)) return;
 		if (hold) endHold();
 		const up = e.key === "PageUp" || e.key === "Home" || e.key === "ArrowUp" || (e.key === " " && e.shiftKey);
 		if (!up || !scroller) return;
@@ -470,7 +471,7 @@
 	const waitingFirst = $derived(view.running && chat.ready && view.items[view.items.length - 1]?.kind === "user");
 
 	const reconcileRows = transcriptRows();
-	const rows = $derived(reconcileRows(view.items, type => !!extensions.messageRendererFor(type), view.running));
+	const rows = $derived(reconcileRows(view.items, type => !!extensions.messageRendererFor(type), view.running, chat.visibleWorkdirChanges));
 
 	function heading(ts: number, previousTs: number) {
 		if (!ts) return null;
@@ -536,7 +537,16 @@
 				{#if day}<div class="day" role="separator" aria-label={day}><span>{day}</span></div>{/if}
 				<div class="unit" data-row={seq != null ? `m${seq}` : row.key} data-seq={seq} data-prompt={row.span ? "" : undefined} class:live={end && chat.running}>
 					<svelte:boundary>
-						{#if u.kind === "notice"}
+						{#if u.kind === "workdir"}
+							{@const change = u.item}
+							{@const names = workdirNames(change.from, change.to)}
+							{@const label = change.back ? t("작업 폴더 복귀") : t("작업 폴더 전환")}
+							{@const full = `${change.from} → ${change.to}`}
+							<div class="cont workdir" role="separator" aria-label={`${label} · ${full}`} data-tip={`${full} · ${fullTime(change.at)}`}>
+								<span class="cl"><Icon name={change.back ? "reply" : "fork"} />{label}</span>
+								<span class="paths mono">{#if !change.back}<bdi>{names.from}</bdi><Icon name="arrow-right" />{/if}<bdi>{names.to}</bdi></span>
+							</div>
+						{:else if u.kind === "notice"}
 							<div class="notice-row">
 								<Notice
 									tone={u.item.tone === "warn" ? "warn" : u.item.tone === "ok" ? "ok" : "danger"}
@@ -756,6 +766,20 @@
 		align-items: center;
 		gap: 4px;
 	}
+	.workdir .cl { flex: none; }
+	.paths {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		gap: 8px;
+		color: var(--text-dim);
+	}
+	.paths bdi {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.paths :global(svg),
 	.cl :global(svg) {
 		width: 12px;
 		height: 12px;

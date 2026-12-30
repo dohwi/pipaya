@@ -1,3 +1,4 @@
+import { isRetiredCli } from "@shared/cli-kinds";
 import type { ModelInfo, ServiceTier, Session, ThinkingLevel } from "./types";
 
 /**
@@ -19,7 +20,7 @@ export const needsCliChatUpdate = (session: Pick<Session, "runtime" | "provider"
 
 /** Any chat takes scheduled prompts, an agent CLI one too; not a terminal-only one an older server cannot run as a chat. */
 export const canScheduleSession = (session: Pick<Session, "runtime" | "provider"> | undefined): boolean =>
-	!!session && !needsCliChatUpdate(session);
+	!!session && !isRetiredCli(session.provider) && !needsCliChatUpdate(session);
 
 type Ref = { provider: string; model: string };
 

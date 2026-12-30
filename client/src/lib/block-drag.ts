@@ -87,7 +87,7 @@ export function blockDrag(h: BlockDragHost) {
 			window.addEventListener("pointercancel", cancel);
 			window.addEventListener("touchmove", block, { passive: false });
 			window.addEventListener("contextmenu", nomenu);
-			window.addEventListener("keydown", key);
+			window.addEventListener("keydown", key, true);
 		}
 		function move(e: PointerEvent) {
 			if (!st || e.pointerId !== st.pid) return;
@@ -138,7 +138,10 @@ export function blockDrag(h: BlockDragHost) {
 			if (st?.touch) e.preventDefault();
 		}
 		function key(e: KeyboardEvent) {
-			if (e.key === "Escape" && active) cleanup();
+			if (e.key !== "Escape" || !active || e.defaultPrevented) return;
+			e.preventDefault();
+			e.stopPropagation();
+			cleanup();
 		}
 		function cleanup(committed: BlockDrop | null = null) {
 			if (st) clearTimeout(st.timer);
@@ -153,7 +156,7 @@ export function blockDrag(h: BlockDragHost) {
 			window.removeEventListener("pointercancel", cancel);
 			window.removeEventListener("touchmove", block);
 			window.removeEventListener("contextmenu", nomenu);
-			window.removeEventListener("keydown", key);
+			window.removeEventListener("keydown", key, true);
 			h.set(null, null, null);
 			if (wasActive) h.onEnd?.(o, node, committed);
 		}

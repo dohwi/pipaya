@@ -1,4 +1,4 @@
-import type { EventType as SharedEventType } from "@shared/events";
+import type { EventType as SharedEventType, WorkdirChange } from "@shared/events";
 import type { GoalStatus } from "@shared/goals";
 import { THINKING_LEVELS, type ThinkingLevel } from "@shared/thinking";
 
@@ -164,10 +164,7 @@ export interface Session {
 	purpose: string;
 	/** Absolute path inside the workspace root */
 	cwd: string;
-	/**
-	 * Another git worktree of the cwd's repository the agent moved into and works in now; null (or missing, from an
-	 * older server) while it works in its own. The session is listed there: read it through `workDir`.
-	 */
+	/** Working folder override for tools. The sidebar and project instructions follow the home `cwd`. */
 	activeDir?: string | null;
 	provider: string;
 	model: string;
@@ -506,7 +503,7 @@ export interface AcpProfile extends AcpProfileInput {
 	/** Left out of automatic switching until `until` (epoch ms): its usage limit was spent in a chat. */
 	spent?: { until: number; reason: "limit" | "auth" };
 	/** What the server set up: the CLI (it installs it itself) and the profile's login. */
-	setup: { manual?: boolean; canInstall?: boolean; installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string; /** added in the apps and not signed in yet: removed when nobody signs in for five minutes */ pending?: boolean; /** the CLI failed to start or died the last time it was used; cleared once it works again */ fault?: { message: string; at: number } };
+	setup: { manual?: boolean; installed: boolean; installing: boolean; installError?: string; loggedIn: boolean | null; login?: string; /** added in the apps and not signed in yet: removed when nobody signs in for five minutes */ pending?: boolean; /** the CLI failed to start or died the last time it was used; cleared once it works again */ fault?: { message: string; at: number } };
 }
 /** A profile's in-app login: the server runs the official CLI's login and relays its link, code and question. */
 export interface AcpLoginState {
@@ -611,6 +608,7 @@ export interface AcpState {
 export interface RecoveryHead { id: number; count: number }
 
 export interface SessionDetail extends Session {
+	workdirChanges?: WorkdirChange[];
 	/** Only for view=chat. Older servers omit this, so callers fall back to individual reads. */
 	chat?: { questions: Question[]; hasEntries: boolean; hasCheckpoints: boolean };
 	/** Absent when the session's model is no longer registered. */
@@ -734,7 +732,7 @@ export interface LoginState {
 }
 
 export interface ActivityInfo {
-	sessions: { sessionId: string; running: boolean; pendingQuestions: number }[];
+	sessions: { sessionId: string; running: boolean; runStartedAt?: number; pendingQuestions: number }[];
 	/** Finished or failed while no device was looking; the server clears it when any device reads the session */
 	unread: { sessionId: string; kind: "done" | "failed" }[];
 }

@@ -69,9 +69,11 @@
 	{/snippet}
 	{#if total || query}
 		<div class="tools" use:focusSearch bind:this={tools}>
-			<SearchField label={t("명령 검색")} bind:value={query} />
+			<div class="search">
+				<SearchField label={t("명령 검색")} bind:value={query} />
+				{#if query}<IconButton icon="x" size="sm" label={t("검색어 지우기")} tip onmousedown={(e) => e.preventDefault()} onclick={clear} />{/if}
+			</div>
 			{#if filter}<span class="count" role="status">{count}/{total}</span>{/if}
-			{#if query}<IconButton icon="x" size="sm" label={t("검색어 지우기")} tip onclick={clear} />{/if}
 		</div>
 	{/if}
 
@@ -113,6 +115,9 @@
 
 <style>
 	.tools { display: flex; align-items: center; gap: 8px; padding: 0 var(--dlg-px) 12px; flex: none; }
+	.search { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; }
+	.search :global(input) { padding-right: 40px; }
+	.search :global(.iconbtn) { position: absolute; right: 4px; }
 	.count { flex: none; color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 	.path { color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; overflow-wrap: anywhere; user-select: text; }
 	.family { overflow-wrap: anywhere; }

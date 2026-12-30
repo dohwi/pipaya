@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { applyLinkEvent, applyLiveEvent, emptyLinkData, settleCompactionRunning } from "../src/lib/server-link-model";
+import { applyLinkEvent, applyLiveEvent, emptyLinkData, reportedRunStart, settleCompactionRunning, type LinkData } from "../src/lib/server-link-model";
 
 const session = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, closed: false, provider: "p", model: "m", ...over });
-const ev = (type: string, data: unknown = {}, sessionId: string | null = null) => ({ type, data, sessionId, ts: 1 }) as never;
+const ev = (type: string, data: unknown = {}, sessionId: string | null = null, ts = 1) => ({ type, data, sessionId, ts }) as never;
 
 describe("a background server's live state", () => {
 	test("sessions come, change sides and go", () => {
@@ -77,6 +77,60 @@ describe("a background server's live state", () => {
 	});
 });
 
+describe("per-session elapsed time", () => {
+	test("a run's start comes from the server's own timestamp and goes with the run", () => {
+		const d = emptyLinkData();
+		applyLiveEvent(d, ev("run_started", {}, "a", 1_700_000_000_000));
+		expect(d.runStartedAt.a).toBe(1_700_000_000_000);
+		applyLiveEvent(d, ev("run_finished", { status: "ok" }, "a", 1_700_000_060_000));
+		expect(d.runStartedAt.a).toBeUndefined();
+		// the next run is timed by its own start, never by the one before
+		applyLiveEvent(d, ev("run_started", {}, "a", 1_700_000_100_000));
+		expect(d.runStartedAt.a).toBe(1_700_000_100_000);
+		// a start the event does not carry is not invented, and outdates the stale one
+		applyLiveEvent(d, ev("run_started", {}, "a", 0));
+		expect(d.runStartedAt.a).toBeUndefined();
+	});
+
+	test("a manual compaction never reuses the start of the run before it; a threshold one keeps the outer run's", () => {
+		const d = emptyLinkData();
+		applyLiveEvent(d, ev("run_started", {}, "a", 1_000));
+		applyLiveEvent(d, ev("compaction_started", { reason: "threshold" }, "a", 2_000));
+		expect(d.runStartedAt.a).toBe(1_000);
+		applyLiveEvent(d, ev("compaction_finished", {}, "a", 3_000));
+		expect(d.runStartedAt.a).toBe(1_000);
+
+		applyLiveEvent(d, ev("compaction_started", { reason: "manual" }, "b", 2_000));
+		d.runStartedAt.b = 500; // a start seen before, from another run
+		applyLiveEvent(d, ev("compaction_started", { reason: "manual" }, "b", 2_000));
+		expect(d.runStartedAt.b).toBeUndefined();
+		applyLiveEvent(d, ev("compaction_finished", {}, "b", 3_000));
+		expect(d.runStartedAt.b).toBeUndefined();
+	});
+
+	test("a closed or deleted session keeps no start", () => {
+		const d = emptyLinkData();
+		applyLiveEvent(d, ev("run_started", {}, "a", 1_000));
+		applyLiveEvent(d, ev("session_updated", session("a", { closed: true }), null, 2_000));
+		applyLiveEvent(d, ev("run_started", {}, "b", 1_000));
+		applyLiveEvent(d, ev("session_deleted", { id: "b" }));
+		expect(d.runStartedAt).toEqual({});
+		// a live handler clears it too, for the server in view
+		applyLiveEvent(d, ev("run_started", {}, "c", 1_000));
+		applyLiveEvent(d, ev("session_deleted", { id: "c" }));
+		expect(d.runStartedAt).toEqual({});
+	});
+
+	test("an activity snapshot reports starts, and only for what it calls running", () => {
+		// the field `/activity` adds per running session; a server from before it omits it
+		expect(reportedRunStart({ runStartedAt: 1_500 })).toBe(1_500);
+		expect(reportedRunStart({})).toBeUndefined();
+		expect(reportedRunStart({ runStartedAt: 0 })).toBeUndefined();
+		expect(reportedRunStart({ runStartedAt: Number.NaN })).toBeUndefined();
+		expect(reportedRunStart({ runStartedAt: "1500" })).toBeUndefined();
+	});
+});
+
 describe("the queue and current tool the graph view shows", () => {
 	test("a queued message counts until it is delivered, taken back, or its run ends", () => {
 		const d = emptyLinkData();
@@ -96,11 +150,11 @@ describe("the queue and current tool the graph view shows", () => {
 	test("the tool in progress is kept from its start to its end, and goes with the run", () => {
 		const d = emptyLinkData();
 		applyLiveEvent(d, ev("tool_execution_start", { toolCallId: "1", toolName: "bash", args: { command: "ls" } }, "a"));
-		expect(d.tool.a).toEqual({ name: "bash", args: { command: "ls" } });
+		expect(d.tool.a).toEqual([{ id: "1", name: "bash", args: { command: "ls" } }]);
 		applyLiveEvent(d, ev("tool_execution_end", { toolCallId: "1", toolName: "bash" }, "a"));
 		expect(d.tool.a).toBeUndefined();
 		applyLiveEvent(d, ev("tool_execution_start", { toolCallId: "2", toolName: "read", args: null }, "a"));
-		expect(d.tool.a).toEqual({ name: "read", args: {} });
+		expect(d.tool.a).toEqual([{ id: "2", name: "read", args: {} }]);
 		applyLiveEvent(d, ev("run_finished", { status: "error" }, "a"));
 		expect(d.tool.a).toBeUndefined();
 	});
@@ -112,6 +166,87 @@ describe("the queue and current tool the graph view shows", () => {
 		applyLiveEvent(d, ev("session_deleted", { id: "b" }));
 		applyLiveEvent(d, ev("message_queued", { mode: "steer", text: "y" }));
 		expect([d.queued, d.tool]).toEqual([{}, {}]);
+	});
+});
+
+describe("the tools a working session stacks", () => {
+	const start = (d: LinkData, data: Record<string, unknown>, sid = "a") => applyLiveEvent(d, ev("tool_execution_start", data, sid));
+	const end = (d: LinkData, data: Record<string, unknown>, sid = "a") => applyLiveEvent(d, ev("tool_execution_end", data, sid));
+
+	test("interleaved calls keep their start order, and each end leaves the rest", () => {
+		const d = emptyLinkData();
+		start(d, { toolCallId: "1", toolName: "bash", args: { command: "ls" } });
+		start(d, { toolCallId: "2", toolName: "read", args: { path: "a.ts" } });
+		start(d, { toolCallId: "3", toolName: "grep", args: { pattern: "x" } });
+		expect(d.tool.a!.map((c) => c.id)).toEqual(["1", "2", "3"]);
+		end(d, { toolCallId: "2", toolName: "read" });
+		expect(d.tool.a).toEqual([
+			{ id: "1", name: "bash", args: { command: "ls" } },
+			{ id: "3", name: "grep", args: { pattern: "x" } },
+		]);
+		end(d, { toolCallId: "1", toolName: "bash" });
+		expect(d.tool.a!.map((c) => c.id)).toEqual(["3"]);
+		end(d, { toolCallId: "3", toolName: "grep" });
+		expect(d.tool.a).toBeUndefined();
+	});
+
+	test("a second start for the same call replaces it where it stands", () => {
+		const d = emptyLinkData();
+		start(d, { toolCallId: "1", toolName: "bash", args: { command: "ls" } });
+		start(d, { toolCallId: "2", toolName: "read", args: {} });
+		start(d, { toolCallId: "1", toolName: "bash", args: { command: "pwd" } });
+		expect(d.tool.a).toEqual([
+			{ id: "1", name: "bash", args: { command: "pwd" } },
+			{ id: "2", name: "read", args: {} },
+		]);
+	});
+
+	test("an end for a call that never started changes nothing", () => {
+		const d = emptyLinkData();
+		start(d, { toolCallId: "1", toolName: "bash", args: {} });
+		end(d, { toolCallId: "9", toolName: "bash" });
+		end(d, { toolCallId: "1", toolName: "bash" }, "b");
+		expect(d.tool).toEqual({ a: [{ id: "1", name: "bash", args: {} }] });
+	});
+
+	test("two running calls of one tool are both kept", () => {
+		const d = emptyLinkData();
+		start(d, { toolCallId: "1", toolName: "bash", args: { command: "a" } });
+		start(d, { toolCallId: "2", toolName: "bash", args: { command: "b" } });
+		expect(d.tool.a).toEqual([
+			{ id: "1", name: "bash", args: { command: "a" } },
+			{ id: "2", name: "bash", args: { command: "b" } },
+		]);
+		end(d, { toolCallId: "1", toolName: "bash" });
+		expect(d.tool.a).toEqual([{ id: "2", name: "bash", args: { command: "b" } }]);
+	});
+
+	test("a call the server does not name is kept under an empty id and ends only with it", () => {
+		const d = emptyLinkData();
+		start(d, { toolName: "bash", args: { command: "ls" } });
+		expect(d.tool.a).toEqual([{ id: "", name: "bash", args: { command: "ls" } }]);
+		start(d, { toolCallId: "1", toolName: "read", args: {} });
+		end(d, { toolCallId: "1", toolName: "read" });
+		// a keyed end leaves the unnamed call in place
+		expect(d.tool.a).toEqual([{ id: "", name: "bash", args: { command: "ls" } }]);
+		end(d, { toolName: "bash" });
+		expect(d.tool.a).toBeUndefined();
+	});
+
+	test("a new run, the end of one, and a closed session leave no tool behind", () => {
+		const d = emptyLinkData();
+		start(d, { toolCallId: "1", toolName: "bash", args: {} });
+		applyLiveEvent(d, ev("run_started", {}, "a"));
+		expect(d.tool.a).toBeUndefined();
+		start(d, { toolCallId: "2", toolName: "read", args: {} });
+		applyLiveEvent(d, ev("run_finished", { status: "ok" }, "a"));
+		expect(d.tool.a).toBeUndefined();
+		start(d, { toolCallId: "3", toolName: "bash", args: {} }, "b");
+		applyLiveEvent(d, ev("session_updated", session("b", { closed: true })));
+		expect(d.tool.b).toBeUndefined();
+		start(d, { toolCallId: "4", toolName: "bash", args: {} }, "c");
+		applyLiveEvent(d, ev("session_deleted", { id: "c" }));
+		expect(d.tool).toEqual({});
 	});
 });
 

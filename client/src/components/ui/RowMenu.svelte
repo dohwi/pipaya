@@ -28,7 +28,7 @@
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { t } from "../../lib/i18n";
-	import { anchorShifted, foldMenu, hoverMenuZone, menuPosition } from "../../lib/row-menu";
+	import { anchorShifted, foldMenu, hoverMenuZone, menuPosition, submenuPosition } from "../../lib/row-menu";
 	import type { Point } from "../../lib/press-menu";
 
 	/**
@@ -45,12 +45,19 @@
 
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
 	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean; context: boolean; caption: string } | null>(null);
-	/** The menu lists what was behind "more" (in place: a second popover has no room on a phone). */
+	/** Only swap pages in place when there is no room beside the parent. */
 	let expanded = $state(false);
+	let flyout = $state<ReturnType<typeof submenuPosition>>(null);
+	let submenu = $state<HTMLElement | null>(null);
+	let moreButton: HTMLElement | null = null;
+	let foldTimer: ReturnType<typeof setTimeout> | undefined;
+	let pinned = $state(false);
 	let captionHeight = $state(0);
 	const more: RowMenuItem = { icon: "more", label: t("더 보기"), title: "", run: () => turn(true) };
 	const back: RowMenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => turn(false) };
-	const items = $derived(foldMenu(typeof shown?.items === "function" ? shown.items() : shown?.items ?? [], expanded, more, back));
+	const entries = $derived(typeof shown?.items === "function" ? shown.items() : shown?.items ?? []);
+	const items = $derived(foldMenu(entries, expanded, more, back));
+	const extras = $derived(items.includes(more) ? entries.filter((it) => it.extra) : []);
 	const footerAt = $derived(items.findIndex((it) => it.footer));
 	type Placement = ReturnType<typeof menuPosition> & { height?: number; radius?: string; line?: string };
 	const position = $derived.by<Placement | null>(() => {
@@ -100,13 +107,14 @@
 	}
 
 	// Back folds "more" first, then closes the menu, before anything behind it. A menu that only follows the hover has no step.
-	backSteps(() => (shown?.sticky ? (expanded ? 2 : 1) : 0), () => (expanded ? turn(false) : close()));
+	backSteps(() => (shown?.sticky ? (expanded || pinned ? 2 : 1) : 0), () => (flyout ? fold() : expanded ? turn(false) : close()));
 
 	/** Beside the rectangle `r` (a button, or the point a right click / long press landed on). */
 	function place(rect: { left: number; right: number; top: number }, id: string, entries: MenuItems, trigger: HTMLElement | null, { sticky = false, touch = false, context = false, caption = "" } = {}) {
 		if (active && active !== host) active.close();
 		active = host;
 		clearLeave();
+		fold();
 		anchor = trigger;
 		anchorOrigin = trigger ? { top: rect.top, left: rect.left } : null;
 		expanded = false;
@@ -132,6 +140,7 @@
 	export function close() {
 		if (active === host) active = undefined;
 		clearLeave();
+		fold();
 		anchor = null;
 		anchorOrigin = null;
 		shown = null;
@@ -198,6 +207,10 @@
 			}
 			const aRect = tracked?.isConnected ? tracked.getBoundingClientRect() : null;
 			const mRect = el?.isConnected ? el.getBoundingClientRect() : null;
+			if (submenu && hoverMenuZone({ x: e.clientX, y: e.clientY }, mRect, submenu.getBoundingClientRect(), 0) !== "outside") {
+				clearLeave();
+				return;
+			}
 			const zone = hoverMenuZone({ x: e.clientX, y: e.clientY }, aRect, mRect);
 			if (zone === "inside") clearLeave();
 			else if (zone === "corridor") {
@@ -237,6 +250,7 @@
 	$effect(() => () => {
 		if (active === host) active = undefined;
 		clearLeave();
+		clearTimeout(foldTimer);
 	});
 
 	$effect.pre(() => {
@@ -257,8 +271,40 @@
 		shown.sticky = true;
 		expanded = on;
 	}
+	function fold() {
+		clearTimeout(foldTimer);
+		if (submenu?.contains(document.activeElement)) moreButton?.focus();
+		flyout = null;
+		moreButton = null;
+		pinned = false;
+	}
+	function reveal(button: HTMLElement, intent: "hover" | "click" | "key") {
+		if (!shown || !position || above) return false;
+		const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
+		const next = submenuPosition(position, button.getBoundingClientRect().top / zoom,
+			{ width: window.innerWidth, height: window.innerHeight }, zoom, extras.length * (shown.touch ? 44 : 38) + 6);
+		if (!next) return false;
+		clearTimeout(foldTimer);
+		clearLeave();
+		moreButton = button;
+		flyout = next;
+		if (intent !== "hover") {
+			shown.sticky = pinned = true;
+			if (intent === "key") void tick().then(() => submenu?.querySelector<HTMLElement>("button")?.focus());
+		}
+		return true;
+	}
+	function enter(e: PointerEvent, it: RowMenuItem) {
+		it.prepare?.();
+		if (e.pointerType !== "mouse" || submenu?.contains(e.currentTarget as Node)) return;
+		clearTimeout(foldTimer);
+		if (it === more) reveal(e.currentTarget as HTMLElement, "hover");
+		// Allow diagonal travel across another parent row into a lower submenu item.
+		else if (flyout) foldTimer = setTimeout(fold, 300);
+	}
 	function choose(e: MouseEvent, it: RowMenuItem) {
 		if (it !== more && it !== back) return pick(it.run);
+		if (it === more && reveal(e.currentTarget as HTMLElement, e.detail === 0 ? "key" : "click")) return;
 		it.run();
 		// the pressed row is gone or now another entry: keep the focus in the menu, on a row only for the keyboard
 		if (e.detail === 0) void tick().then(focusFirst);
@@ -266,7 +312,7 @@
 	}
 	function pick(run: () => void) {
 		const trigger = anchor;
-		if (el?.contains(document.activeElement)) trigger?.focus();
+		if (el?.contains(document.activeElement) || submenu?.contains(document.activeElement)) trigger?.focus();
 		close();
 		run();
 	}
@@ -278,7 +324,20 @@
 			trigger?.focus();
 			return;
 		}
-		const items = [...(el?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+		const list = e.currentTarget as HTMLElement;
+		const focused = document.activeElement;
+		if (list === submenu && (e.key === "ArrowLeft" || e.key === "Escape")) {
+			e.preventDefault();
+			e.stopPropagation();
+			fold();
+			return;
+		}
+		if (e.key === "ArrowRight" && focused instanceof HTMLElement && focused.matches('[aria-haspopup="menu"]')) {
+			e.preventDefault();
+			if (!reveal(focused, "key")) focused.click();
+			return;
+		}
+		const items = [...(list.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
 		if (!items.length) return;
 		const at = items.indexOf(document.activeElement as HTMLElement);
 		const next =
@@ -289,13 +348,14 @@
 			: -1;
 		if (next < 0) return;
 		e.preventDefault();
+		if (list === el) fold();
 		items[next]!.focus();
 	}
 	function outside(e: PointerEvent) {
 		if (!shown || (shown.sticky && e.button > 2)) return; // the mouse Back button takes the menu's own step
 		// Only our own toggle handles a second press. A keyboard context anchor is for focus return, not a toggle.
 		const target = e.target as Node | null;
-		if (el?.contains(target) || (!shown.context && anchor?.contains(target))) return;
+		if (el?.contains(target) || submenu?.contains(target) || (!shown.context && anchor?.contains(target))) return;
 		close();
 	}
 </script>
@@ -305,12 +365,16 @@
 	e.preventDefault();
 	e.stopPropagation();
 	const trigger = anchor;
-	if (el?.contains(document.activeElement)) trigger?.focus();
+	if (el?.contains(document.activeElement) || submenu?.contains(document.activeElement)) trigger?.focus();
 	close();
 }} />
 
 {#snippet menuItem(it: RowMenuItem)}
-	<button class="mi wide" role="menuitem" tabindex="-1" data-tip={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onpointerenter={it.prepare} onfocus={it.prepare} onclick={(e) => choose(e, it)}><Icon name={it.icon} /><span>{it.label}</span></button>
+	<button class="mi wide" role="menuitem" tabindex="-1" data-tip={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} aria-haspopup={it === more ? "menu" : undefined}
+		aria-expanded={it === more ? !!flyout : undefined}
+		onpointerenter={(e) => enter(e, it)} onfocus={it.prepare} onclick={(e) => choose(e, it)}><Icon name={it.icon} /><span>{it.label}</span>
+		{#if it === more}<Icon name="chevron-right" />{/if}
+	</button>
 {/snippet}
 
 {#if shown && position}
@@ -323,9 +387,11 @@
 		class="sbmenu"
 		class:touch={shown.touch}
 		class:above={!!above}
+		onscroll={fold}
 		in:surfaceIn={{ y: -4 }}
 		out:surfaceOut={{ y: -4 }}
 		role="menu"
+		data-sticky={shown.sticky || undefined}
 		tabindex="-1"
 		style:top="{position.top}px"
 		style:left="{position.left}px"
@@ -345,6 +411,15 @@
 			{#if i > 0 && i === footerAt}<div class="divider" role="separator"></div>{/if}
 			{@render menuItem(it)}
 		{/each}
+	</div>
+{/if}
+<!-- Separate blocks: Svelte removes a transitioning block's sibling range, but each portal lives in the shared overlay host. -->
+{#if shown && position && flyout && extras.length}
+	<div use:portal use:keepKeyboard bind:this={submenu} class="sbmenu" class:touch={shown.touch}
+		role="menu" aria-label={more.label} tabindex="-1"
+		style:top="{flyout.top}px" style:left="{flyout.left}px" style:width="{flyout.width}px"
+		onpointerenter={() => { clearTimeout(foldTimer); clearLeave(); }} onpointerleave={leave} onkeydown={keys}>
+		{#each extras as it}{@render menuItem(it)}{/each}
 	</div>
 {/if}
 
@@ -397,6 +472,8 @@
 	.above { gap: 0; padding: 4px 0; }
 	.above .mi { height: 40px; gap: 12px; padding: 0 var(--line, 16px); border-radius: 0; }
 	.above .mi :global(svg) { width: 18px; height: 18px; }
+	.mi[aria-haspopup] > span { flex: 1; }
+	.mi[aria-expanded="true"] { background: var(--bg-hover); }
 	.mi:focus-visible {
 		background: var(--bg-hover);
 		outline: 2px solid var(--accent);

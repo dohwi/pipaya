@@ -354,7 +354,7 @@
 						{#if entry.kind === "toast"}
 							{@const item = entry.item}
 							{@const act = toastAction(item)}
-							<div class="inner" use:measureCard={item.id}>
+							<div class="inner" class:plain={from === "top" && !act && (item.count ?? 1) === 1} use:measureCard={item.id}>
 								<span class="tone-ic" aria-hidden="true">
 									<Icon name={item.icon ?? TONE_ICON[item.tone]} />
 								</span>
@@ -533,6 +533,17 @@
 		transition: opacity var(--motion-fast) var(--ease);
 	}
 	.inner:not(.notice-inner) { align-items: flex-start; }
+	/* Balance the 4px inset + 36px close target + 8px gap. Centre the group, not individual lines. */
+	.inner.plain {
+		padding-left: 48px;
+	}
+	.plain .tone-ic {
+		margin-left: auto;
+	}
+	.plain .body {
+		flex: 0 1 auto;
+		margin-right: auto;
+	}
 	.inner :global(.close:focus-visible) {
 		border-radius: var(--radius-control);
 		outline-offset: -2px;

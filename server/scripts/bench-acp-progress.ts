@@ -1,4 +1,5 @@
 /** Offline: run `bun scripts/bench-acp-progress.ts [KiB] [updates] [samples]` in server/ on both revisions. */
+import { ACP_AGENT_KINDS } from "../src/shared/cli-kinds.ts";
 import { AcpAgent } from "../src/acp/agent.ts";
 import { createReplay } from "../src/acp/transcript.ts";
 import { strictEqual } from "node:assert";
@@ -16,7 +17,7 @@ const median = (values: number[]) => {
 	const mid = values.length >> 1;
 	return values.length % 2 ? values[mid]! : (values[mid - 1]! + values[mid]!) / 2;
 };
-for (const kind of ["claude", "codex", "agy", "opencode", "copilot"] as const) {
+for (const kind of ACP_AGENT_KINDS) {
 	const provider = `acp-${kind}`;
 	const timings: number[][] = [];
 	for (let i = -1; i < samples; i++) {

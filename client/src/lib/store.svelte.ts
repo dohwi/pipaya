@@ -42,8 +42,8 @@ import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-
 import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { barProjectRoot } from "./bar-dirs";
-import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, manualRoot, sidebarTree, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
+import { SCHEDULED_DIR, isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
+import { flattenBlocks, manualRoot, sidebarTree, projectKey, projectLanding, withEmptyProjects, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, rowFolds, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -2424,7 +2424,7 @@ class AppStore {
     }
   }
 
-  /** Where a conversation or terminal works now: the folder the sidebar lists it under (see `workDir`). */
+  /** Where a conversation or terminal works now: independent of its sidebar home. */
   memberDir(id: string | null | undefined): string | undefined {
     const m = id ? (this.session(id) ?? this.terminal(id)) : undefined;
     return m ? workDir(m) : undefined;
@@ -2646,7 +2646,6 @@ class AppStore {
         tabOrder: this.sidebar.tabOrder[id],
         groupDir: this.sidebar.groupDir[id],
         keep: this.sidebar.pinned[id],
-        mayFollowHome: worktreePlacement(link.repos, this.sidebar.overrides(id), this.sidebar.pinned[id]),
         pinnedTabs: this.sidebar.pinnedTabs[id],
       });
     }
@@ -2785,6 +2784,11 @@ class AppStore {
   /** The folder whose tabs the strip shows: the open tab's, else the folder a new chat would start in. */
   get tabDir(): DirBlock | null {
     return this.activeTab?.dir ?? this.dirs.find((d) => d.path === this.workdirAbs) ?? null;
+  }
+
+  /** The tab strip launches tools in the focused chat's working folder, not its sidebar home. */
+  get tabWorkdir(): string {
+    return this.current?.scheduled ? SCHEDULED_DIR : this.current?.activeDir || this.tabDir?.path || this.workdirAbs;
   }
 
   /** The pane last focused in each tab (by tab id), so switching back to a group lands where it was left. */
@@ -2951,7 +2955,7 @@ class AppStore {
       return true;
     }
     const chat = this.chat;
-    if (cur && !this.groupOf(cur.id) && chat?.ready && !chat.loadError && !chat.hasEarlier && !chat.items.length && !chat.running && !chat.compacting) {
+    if (cur && !this.groupOf(cur.id) && chat?.ready && !chat.loadError && !chat.hasEarlier && !chat.items.length && !chat.workdirChanges.length && !chat.running && !chat.compacting) {
       // Keep the old folder and its editor authoritative until the new session actually opens.
       void this.startChat(this.effectiveOf(cur.id), { cwd: rel, replaceEmpty: cur.id });
       return true;
@@ -3462,7 +3466,7 @@ class AppStore {
         // No transcript does not mean no user data. Keep a drafted tab in its original folder,
         // even if typing or an attachment arrived during the create request.
         const old = this.chatOf(replaceEmpty);
-        if (old?.ready && !old.loadError && !old.hasEarlier && !old.items.length && !old.running && !old.compacting &&
+        if (old?.ready && !old.loadError && !old.hasEarlier && !old.items.length && !old.workdirChanges.length && !old.running && !old.compacting &&
           !this.isSending(replaceEmpty) && !this.groupOf(replaceEmpty) && !inWindow(sid, replaceEmpty) &&
           !this.closeHoldFor(replaceEmpty, sid, this.schedules.of(sid, replaceEmpty).count) &&
           !hasDraft(replaceEmpty, sid) && !freshDraft(draftStorageKey(sid, replaceEmpty)) && !freshDraft(replaceEmpty)) {
@@ -3534,7 +3538,7 @@ class AppStore {
       // `session_updated (closed: true)` cleanup for `from.id` is a no-op and never unpins `made.id`.
       // If closing `from` later fails, `made` intentionally keeps the transferred pin/slot as the focused replacement.
       if (!g) {
-        const dirTabs = workDir(made) === workDir(from) ? tabOf(before, from.id)?.dir.tabs.map((x) => x.id) : undefined;
+        const dirTabs = made.cwd === from.cwd ? tabOf(before, from.id)?.dir.tabs.map((x) => x.id) : undefined;
         this.sidebar.replaceTab(sid, from.id, made.id, dirTabs);
       }
       transferGraphPin(sid, from.id, made.id);
@@ -4439,9 +4443,9 @@ class AppStore {
 
   /**
    * Move a conversation to another folder (`dir`; its own folder brings it home): its agent
-   * works there from its next message, and the sidebar lists it there. The toast offers to move it back.
+   * works there from its next message, without changing its sidebar home.
    */
-  async moveWorkdir(id: string, dir: string, undo = true, serverId?: string | null): Promise<boolean> {
+  async moveWorkdir(id: string, dir: string, serverId?: string | null): Promise<boolean> {
     const link = this.linkOf(serverId);
     const s = link?.sessionById.get(id);
     if (!link || !s) return false;
@@ -4454,14 +4458,31 @@ class AppStore {
       if (this.links[sid] !== link) return false;
       const i = link.data.sessions.findIndex((x) => x.id === id);
       if (i >= 0) link.data.sessions[i] = updated;
-      const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
-      this.toast(t("'{title}'의 작업 폴더를 {dir}(으)로 옮겼습니다", { title: sessionTitle(s.title), dir: name }), "ok", null,
-        undo ? { label: t("되돌리기"), run: () => void this.moveWorkdir(id, from, false, sid) } : undefined);
       return true;
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("작업 폴더를 옮기지 못했습니다"), this.serverId === sid ? id : null);
       return false;
+    }
+  }
+
+  async adoptWorkdir(serverId: string, id: string, cwd: string, activeDir: string): Promise<void> {
+    const link = this.links[serverId];
+    if (!link) return;
+    try {
+      const updated = await link.api.adoptWorkdir(id, { cwd, activeDir });
+      if (this.links[serverId] !== link) return;
+      const i = link.data.sessions.findIndex((x) => x.id === id);
+      if (i < 0) return;
+      const current = link.data.sessions[i]!;
+      if (current.cwd === cwd && current.activeDir === activeDir) {
+        link.data.sessions[i] = updated;
+        void link.refreshWorkspace();
+      }
+      this.revealMovedRow(serverId, id);
+    } catch (e) {
+      this.probeIfNetwork(link, e);
+      this.fail(e, t("대화 홈을 변경하지 못했습니다"), this.serverId === serverId ? id : null);
     }
   }
 
@@ -4473,6 +4494,14 @@ class AppStore {
 
   /** One-shot scroll request; moving an inactive row must not change the active chat. */
   movedRow = $state<{ server: string; id: string } | null>(null);
+
+  private revealMovedRow(server: string, id: string): void {
+    const folds = rowFolds(server, this.blocksByServer[server] ?? [], this.dirsByServer[server] ?? [], id);
+    if (folds) {
+      this.sidebar.expandAll(folds);
+      this.movedRow = { server, id };
+    }
+  }
 
   /** List a conversation under another one (`host`), or in its own folder (null). */
   async setListedUnder(id: string, host: string | null, undo = true, serverId?: string | null): Promise<void> {
@@ -4486,11 +4515,7 @@ class AppStore {
       const i = link.data.sessions.findIndex((x) => x.id === id);
       if (i < 0) return;
       link.data.sessions[i] = updated;
-      const folds = rowFolds(link.id, this.blocksByServer[link.id] ?? [], this.dirsByServer[link.id] ?? [], id);
-      if (folds) {
-        this.sidebar.expandAll(folds);
-        this.movedRow = { server: link.id, id };
-      }
+      this.revealMovedRow(link.id, id);
       const title = sessionTitle(s.title);
       if (undo) this.toast(host ? t("‘{title}’ 대화를 하위에 묶었습니다", { title }) : t("‘{title}’ 대화를 작업 폴더로 옮겼습니다", { title }), "ok", null,
         { label: t("되돌리기"), run: () => void this.setListedUnder(id, from, false, link.id) });

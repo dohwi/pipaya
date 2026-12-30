@@ -147,6 +147,8 @@ export interface Card {
 	ep?: CardEndpoint;
 	session?: Session;
 	activity?: Activity;
+	/** Working chats only, excluding those waiting for input. */
+	workingCount?: number;
 	queued?: number;
 	/** Peer group name when this session belongs to a group on its server. */
 	group?: string;
@@ -197,13 +199,16 @@ export interface Graph {
 	bands: Band[];
 	/** Wrapped layouts use a smaller frame around the same two text lines. */
 	compact?: boolean;
+	/** The natural reading order before any hand-positioned cards move; reused while this view stays open. */
+	order?: Map<string, number>;
+	lanes?: number;
 	/** Left edge and width of each column. */
 	cols: { x: number; w: number }[];
 	width: number;
 	height: number;
 }
 
-/** Card sizes. Every card is two 20px lines in a 16px frame (72); a working chat or a running role adds its 40px activity line. */
+/** Card sizes. Every card is two 20px lines in a 16px frame (72); a working chat or a running role adds a 20px line after a 4px gap. */
 export const CARD_W: Record<CardKind, number> = { server: 208, provider: 184, model: 232, session: 272, subagent: 248 };
 export const CARD_H = 72;
 /**
@@ -211,7 +216,7 @@ export const CARD_H = 72;
  * title its end (the whole of it in the tooltip). Wider would shrink the whole graph to fit the view.
  */
 export const CARD_W_MAX = 400;
-export const CARD_H_LIVE = 112;
+export const CARD_H_LIVE = CARD_H + 24;
 export const COL_GAP = 64;
 export const ROW_GAP = 12;
 /** Short graphs keep the ordinary one-column layout. */
@@ -241,6 +246,8 @@ function hostOfUrl(raw: string): string {
  * model id); `pins` are cards moved by hand, kept where they were put.
  */
 export interface LayoutOpts {
+	/** Preserve the current reading order on a live update, not across separate visits. */
+	previous?: Graph;
 	widths?: (c: Card) => number;
 	pins?: Record<string, { x: number; y: number }>;
 	/** Up to how many columns many chats under one card may wrap into (1 = never). */
@@ -604,6 +611,7 @@ function layout(
 		const c = get(id);
 		if (c.kind === "session") return 1;
 		c.count = c.children.reduce((a, k) => a + count(k), 0);
+		if (c.kind === "model") c.workingCount = c.children.filter(k => isWorking(get(k).activity)).length;
 		return c.count;
 	};
 	/** Best (lowest) urgency rank in a card's own tree subtree (provider → model → sessions on that model). */
@@ -640,12 +648,17 @@ function layout(
 		sameModelRankCache.set(id, best);
 		return best;
 	};
+	// Initial placement prioritises urgent work. Live updates retain a reader's place; new siblings follow in urgency order.
+	const prior = opts.previous?.order;
+	const readingOrder = (a: string, b: string) => (prior?.get(a) ?? Number.MAX_SAFE_INTEGER) - (prior?.get(b) ?? Number.MAX_SAFE_INTEGER);
 	const compareCluster = (a: string, b: string) =>
-		sameModelClusterRank(a) - sameModelClusterRank(b)
+		readingOrder(a, b) || sameModelClusterRank(a) - sameModelClusterRank(b)
 		|| spawnSubtreeRank(a) - spawnSubtreeRank(b)
 		|| RANK[get(a).activity!] - RANK[get(b).activity!]
 		|| get(b).session!.updatedAt - get(a).session!.updatedAt;
 	const order = (a: string, b: string) => {
+		const fixed = readingOrder(a, b);
+		if (fixed) return fixed;
 		const x = get(a), y = get(b);
 		if (x.kind === "session" && y.kind === "session") return subtreeRank(a) - subtreeRank(b) || RANK[x.activity!] - RANK[y.activity!] || y.session!.updatedAt - x.session!.updatedAt;
 		return subtreeRank(a) - subtreeRank(b) || y.count - x.count || x.name.localeCompare(y.name);
@@ -654,8 +667,8 @@ function layout(
 	const maxLanes = Math.max(1, Math.floor(opts.lanes ?? 1));
 	const compact = maxLanes > 1 && [...serverOpenCounts.values()].reduce((sum, n) => sum + n, 0) >= WRAP_MIN;
 	const gap = compact ? COMPACT_GAP : COL_GAP;
-	// Two 20px lines in an 8px frame, plus a 32px activity row (GraphView .compact).
-	if (compact) for (const c of cards.values()) c.h = c.h === CARD_H_LIVE ? 88 : 56;
+	// Two 20px lines in an 8px frame, plus the same 24px activity row (GraphView .compact).
+	if (compact) for (const c of cards.values()) c.h -= 16;
 	const calls = new Set(delegates.map((e) => e.from));
 	/** The bus line's height for each wrapped chat, set once the columns have their x. */
 	const busY = new Map<string, number>();
@@ -750,7 +763,7 @@ function layout(
 	const sortedServers = [...servers].sort((a, b) => {
 		const ra = serverBestRank.get(a.id) ?? (a.online ? 5 : 6);
 		const rb = serverBestRank.get(b.id) ?? (b.online ? 5 : 6);
-		return ra - rb || (origServerIndex.get(a.id) ?? 0) - (origServerIndex.get(b.id) ?? 0);
+		return readingOrder(`v:${a.id}`, `v:${b.id}`) || ra - rb || (origServerIndex.get(a.id) ?? 0) - (origServerIndex.get(b.id) ?? 0);
 	});
 
 	// order shared providers: active ones first (aligned with the top spine), then by server barycenter to minimize crossings
@@ -761,7 +774,7 @@ function layout(
 	};
 	const providers = [...cards.values()].filter((c) => c.kind === "provider");
 	for (const p of providers) count(p.id);
-	providers.sort((a, b) => subtreeRank(a.id) - subtreeRank(b.id) || bary(a) - bary(b) || b.count - a.count || a.name.localeCompare(b.name));
+	providers.sort((a, b) => readingOrder(a.id, b.id) || subtreeRank(a.id) - subtreeRank(b.id) || bary(a) - bary(b) || b.count - a.count || a.name.localeCompare(b.name));
 	for (const p of providers) place(p.id, 1);
 
 	// subagent cards sit in the rightmost column beside their calling chats, grouped per (server, role);
@@ -840,6 +853,17 @@ function layout(
 		sy += sv.h + ROW_GAP;
 	}
 	const totalH = Math.max(rightBottom, sy - ROW_GAP, Math.max(0, cursor - ROW_GAP));
+
+	// Preserve the model's column-first child order, not the order of the wrapped rows or manual pins.
+	const natural = new Map<string, number>();
+	sortedServers.forEach((v, i) => natural.set(`v:${v.id}`, i));
+	providers.forEach((p, i) => {
+		natural.set(p.id, i);
+		p.children.forEach((id, j) => {
+			natural.set(id, j);
+			get(id).children.forEach((chat, k) => natural.set(chat, k));
+		});
+	});
 
 	// one width per column, the widest card's (a long model id widens its column, up to `maxW`; never below its kind's width)
 	const cols: { x: number; w: number }[] = [];
@@ -924,23 +948,22 @@ function layout(
 	// Spawn edges are structural lineage only (always quiet dashed at rest; active handoffs pulse in the overlay).
 	for (const e of spawns) edges.push({ ...e, live: false });
 	edges.push(...delegates);
-	return { cards, edges, bands: [], compact, cols, width: Math.max(0, x - gap), height: Math.max(0, totalH) };
+	return { cards, edges, bands: [], compact, order: natural, lanes: maxLanes, cols, width: Math.max(0, x - gap), height: Math.max(0, totalH) };
 }
 
 /** A drawn line: cubic curves and straight runs, each from where the last one ended. */
 type Seg = { c: true; p: number[] } | { c: false; p: number[] };
 const KAPPA = 0.5523; // a quarter circle as a cubic
 /** Corner radius where a routed line turns (bus → spine → card). */
-const TURN = 16;
+const TURN = 8;
 
-/**
- * A line from the right edge of `a` to the left edge of `b` (or back out of the right side when `b` is not to its right).
- * `elbow` (the structure: provider → model → chat) runs square through the middle of the gap with round corners, so the
- * lines out of one card share one spine instead of fanning out; a chat in a wrapped block's later column is reached along
- * its bus above the block and a spine left of its column (see `Card.bus`). `curve` (server → provider merge, or a
- * delegate call) is an S-curve; a branch between packed rows turns inside the column gap. `p` < 1 draws only the first part (a line growing from `a` toward `b`).
+type EdgeRoute = "direct" | "elbow";
+
+/** Orthogonal runs with small rounded corners. Direct links stop at the arrow tip;
+ * tree elbows meet the border and follow the shared column spines and wrapped bus.
+ * `p` < 1 draws only the first part of the route as it grows from `a` toward `b`.
  */
-export function edgePath(a: Card, b: Card, p = 1, style: "curve" | "elbow" = "curve"): string {
+export function edgePath(a: Card, b: Card, p = 1, style: EdgeRoute = "direct"): string {
 	let segs = edgeSegs(a, b, style);
 	if (p < 1) segs = cut(segs, Math.max(0, p));
 	const r = (n: number) => Math.round(n * 100) / 100;
@@ -950,12 +973,12 @@ export function edgePath(a: Card, b: Card, p = 1, style: "curve" | "elbow" = "cu
 }
 
 /** How long a line is, in graph px: what the work running along it takes to cross it. */
-export function edgeLength(a: Card, b: Card, style: "curve" | "elbow" = "curve"): number {
+export function edgeLength(a: Card, b: Card, style: EdgeRoute = "direct"): number {
 	return edgeSegs(a, b, style).reduce((n, s) => n + segLen(s), 0);
 }
 
 /** Point at arc-length fraction `t` (`0..1`) along the line from `a` to `b`, for rAF-driven peer handoff packets. */
-export function edgePoint(a: Card, b: Card, t: number, style: "curve" | "elbow" = "curve"): { x: number; y: number } {
+export function edgePoint(a: Card, b: Card, t: number, style: EdgeRoute = "direct"): { x: number; y: number } {
 	const segs = edgeSegs(a, b, style);
 	const clamped = Math.max(0, Math.min(1, t));
 	if (clamped <= 0) return { x: segs[0]!.p[0]!, y: segs[0]!.p[1]! };
@@ -964,38 +987,32 @@ export function edgePoint(a: Card, b: Card, t: number, style: "curve" | "elbow" 
 	return last.c ? { x: last.p[6]!, y: last.p[7]! } : { x: last.p[2]!, y: last.p[3]! };
 }
 
-function edgeSegs(a: Card, b: Card, style: "curve" | "elbow"): Seg[] {
+function edgeSegs(a: Card, b: Card, style: EdgeRoute): Seg[] {
 	const ax = a.x + a.w / 2;
-	let segs: Seg[];
-	if (b.x - b.w / 2 > ax + 8) {
-		const bx = b.x - b.w / 2 - (style === "elbow" ? 0 : 2); // a structure line meets the border; a call's tip sits just off it
-		if (style === "elbow") {
-			const first = b.bus ? b.x + b.bus.gx : bx; // the block's first column: the spine sits in the gap before it
-			// when a model line skips across empty column(s) to a deeper child session, keep its spine in the gap right after `a`
-			const gap = b.lane ? COMPACT_GAP : COL_GAP; // a pinned chat keeps its lane but not its bus
-			const mx = !b.bus && a.col !== undefined && b.col !== undefined && b.col > a.col + 1 && bx - ax > gap
-				? ax + gap / 2
-				: (ax + first) / 2;
-			const pts = b.bus
-				? [[ax, a.y], [mx, a.y], [mx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y], [bx, b.y]]
-				: [[ax, a.y], [mx, a.y], [mx, b.y], [bx, b.y]];
-			segs = squared(pts as [number, number][]);
-		} else if (b.bus && b.spawnParent === a.id && a.y !== b.y) {
-			// Branches share rows with other chats. Stay in the gap instead of curving through a neighbour.
-			const x = ax + (bx - ax) / 3;
-			segs = squared([[ax, a.y], [x, a.y], [x, b.y], [bx, b.y]]);
-		} else {
-			const c = (bx - ax) / 2;
-			segs = [{ c: true, p: [ax, a.y, ax + c, a.y, bx - c, b.y, bx, b.y] }];
-		}
-	} else if (b.x + b.w / 2 < a.x - a.w / 2 - 8) {
-		const x0 = a.x - a.w / 2, bx = b.x + b.w / 2 + 2, c = Math.max(32, (x0 - bx) / 2);
-		segs = [{ c: true, p: [x0, a.y, x0 - c, a.y, bx + c, b.y, bx, b.y] }];
-	} else {
-		const bx = b.x + b.w / 2 + 2, c = 40 + Math.min(120, Math.abs(b.y - a.y) * 0.3);
-		segs = [{ c: true, p: [ax, a.y, ax + c, a.y, bx + c, b.y, bx, b.y] }];
+	if (style === "elbow" && b.x - b.w / 2 > ax + 8) {
+		const bx = b.x - b.w / 2;
+		const first = b.bus ? b.x + b.bus.gx : bx; // the block's first column: the spine sits in the gap before it
+		// when a model line skips across empty column(s) to a deeper child session, keep its spine in the gap right after `a`
+		const gap = b.lane ? COMPACT_GAP : COL_GAP; // a pinned chat keeps its lane but not its bus
+		const mx = !b.bus && a.col !== undefined && b.col !== undefined && b.col > a.col + 1 && bx - ax > gap
+			? ax + gap / 2
+			: (ax + first) / 2;
+		const pts = b.bus
+			? [[ax, a.y], [mx, a.y], [mx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y], [bx, b.y]]
+			: [[ax, a.y], [mx, a.y], [mx, b.y], [bx, b.y]];
+		return squared(pts as [number, number][]);
 	}
-	return segs;
+
+	const { x: bx, dir } = edgeTip(a, b);
+	const reverse = b.x + b.w / 2 < a.x - a.w / 2 - 8;
+	const start = reverse ? a.x - a.w / 2 : ax;
+	// Same-column links return through the right gutter. Packed branches turn early to avoid neighbours.
+	const spine = dir < 0 && !reverse ? Math.max(start, bx) + COMPACT_GAP / 2
+		: b.bus && b.spawnParent === a.id && !reverse ? start + (bx - start) / 3
+		// A delegate spanning several columns should turn in the gutter before the subagent, not behind a chat.
+		: dir > 0 && b.kind === "subagent" && b.col > a.col + 1 && bx - start > COL_GAP ? bx - COMPACT_GAP / 2
+		: (start + bx) / 2;
+	return squared([[start, a.y], [spine, a.y], [spine, b.y], [bx, b.y]]);
 }
 
 /** Where a line ends and which way it points there (1 right, -1 left): for the chevron on a delegate call. */
@@ -1034,7 +1051,9 @@ function squared(input: [number, number][]): Seg[] {
 	}
 	const [lx, ly] = pts[pts.length - 1]!;
 	segs.push({ c: false, p: [cx, cy, lx, ly] });
-	return segs.filter((s) => s.c || Math.hypot(s.p[2]! - s.p[0]!, s.p[3]! - s.p[1]!) > 0.01);
+	const runs = segs.filter((s) => s.c || Math.hypot(s.p[2]! - s.p[0]!, s.p[3]! - s.p[1]!) > 0.01);
+	// Dragging cards together can collapse a whole return route to a single point.
+	return runs.length ? runs : segs;
 }
 
 /** The first `p` of a line, by length: whole segments, then the one it stops in, cut short. */
@@ -1466,6 +1485,16 @@ export function fitGraph(servers: GraphServer[], opts: Omit<LayoutOpts, "lanes" 
 	const baseOpts = { ...opts, widths };
 	let best = buildGraph(servers, { ...baseOpts, lanes: 1 });
 	if (w <= 0 || h <= 0 || !best.cards.size) return best;
+	// A taller live row alone must not reshuffle the whole grid. Resize and structural edits choose lanes afresh.
+	const prev = opts.previous;
+	if (prev?.lanes && prev.cards.size === best.cards.size && [...best.cards].every(([id, c]) => {
+		const old = prev.cards.get(id);
+		return old && old.parent === c.parent && old.spawnParent === c.spawnParent;
+	})) {
+		if (prev.lanes > 1) best = buildGraph(servers, { ...baseOpts, lanes: prev.lanes });
+		fitColumns(best, opts.pins, w, h);
+		return best;
+	}
 	fitColumns(best, opts.pins, w, h);
 	const initial = fitScales(best, w, h);
 	// A deep fork can already be wider than the view at 50%. Reuse those columns if the grid

@@ -53,6 +53,26 @@ export function menuPosition(rect: Pick<BoxRect, "left" | "right" | "top">, view
 	return { width, left: Math.max(8, Math.min(left, maxX - width)), top: Math.max(8, Math.min(top, maxY - height)) };
 }
 
+/** Place a submenu beside its parent row menu, in layout px. Its side is chosen once (right, else left),
+ * its first row lines up with `rowTop`, and it gives up when neither side fits inside the viewport frame. */
+export function submenuPosition(
+	parent: { left: number; width: number },
+	rowTop: number,
+	viewport: { width: number; height: number },
+	zoom: number,
+	height: number,
+): { left: number; top: number; width: number } | null {
+	const maxX = viewport.width / zoom - 8;
+	const maxY = viewport.height / zoom - 8;
+	const width = parent.width;
+	const right = parent.left + width + 4;
+	const left = parent.left - 4 - width;
+	const fitsRight = right + width <= maxX;
+	if (!fitsRight && left < 8) return null;
+	const top = Math.max(8, Math.min(rowTop - 5, maxY - height));
+	return { left: fitsRight ? right : left, top, width };
+}
+
 /** A menu with more entries than this folds its lesser-used ones behind "more". */
 export const MENU_FOLD_OVER = 6;
 

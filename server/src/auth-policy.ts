@@ -35,6 +35,8 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/configuration/providers/:id" && (method === "PUT" || method === "DELETE")) ||
 	(path === "/configuration/providers/:id/refresh" && method === "POST") ||
 	(path === "/configuration/discover" && method === "POST") ||
+	// Adopting a working folder changes instructions for future runs and schedules.
+	(path === "/sessions/:id/home" && method === "POST") ||
 	// agent profiles pick which agent CLI the server starts and the folder that holds its login
 	path === "/sessions/:id/acp/approval" ||
 	(path === "/sessions/:id/acp/mode" && method === "POST") ||

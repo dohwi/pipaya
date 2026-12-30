@@ -43,5 +43,6 @@ describe("agent CLI faults", () => {
 	test("a switched-off or uninstalled account does not count; no accounts is no fault", () => {
 		expect(cliFaults([profile("a", { enabled: false, fault: { message: "boom", at: 1 } }), profile("b", { installed: false, fault: { message: "x", at: 1 } })])).toEqual([]);
 		expect(cliFaults([])).toEqual([]);
+		expect(cliFaults(["acp-opencode", "acp-pi"].map(provider => ({ ...profile("old", { fault: { message: "boom", at: 1 } }), provider })))).toEqual([]);
 	});
 });

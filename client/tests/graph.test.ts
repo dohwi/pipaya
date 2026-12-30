@@ -601,6 +601,59 @@ describe("buildGraph", () => {
 		expect(wide.cards.get("v:a")!.w).toBe(CARD_W_MAX);
 	});
 
+	test("a shared model counts only working chats, even with identical ids on two servers", () => {
+		const g = buildGraph([
+			server("a", [session("one"), session("two"), session("other", { model: "x" })], { states: { one: "working", two: "asking", other: "working" } }),
+			server("b", [session("one"), session("two")], { states: { one: "working", two: "idle" } }),
+		]);
+		expect(g.cards.get(mid())).toMatchObject({ count: 4, workingCount: 2 });
+		expect(g.cards.get(mid("p", "x"))).toMatchObject({ count: 1, workingCount: 1 });
+	});
+
+	test("live changes preserve the initial server, provider, model and chat order, not stale activity", () => {
+		const inputs = (swap: boolean) => [
+			server("a", [session("a1"), session("a2"), session("a3", { model: "other" })], {
+				states: swap ? { a1: "working", a2: "asking", a3: "asking" } : { a1: "asking", a2: "working", a3: "working" },
+			}),
+			server("b", [session("b1", { provider: "other" })], { states: { b1: swap ? "asking" : "working" } }),
+		];
+		const first = fitGraph(inputs(false), {}, 1440, 900);
+		const next = fitGraph(inputs(true), { previous: first }, 1440, 900);
+		for (const [id, { x, y }] of first.cards) expect(next.cards.get(id), id).toMatchObject({ x, y });
+		expect(next.cards.get("s:a/a2")!.activity).toBe("asking");
+		expect(next.cards.get(mid("p", "other"))!.workingCount).toBe(0);
+		expect(fitGraph(inputs(true), {}, 1440, 900).cards.get("s:a/a2")!.y).toBeLessThan(next.cards.get("s:a/a2")!.y);
+	});
+
+	test("a live update keeps wrapped lanes and leaves another chat's manual pin untouched", () => {
+		const items = Array.from({ length: 20 }, (_, i) => session(String(i)));
+		const first = fitGraph([server("a", items)], {}, 1440, 900);
+		expect(first.compact).toBe(true);
+		const pins = { "s:a/2": { x: 900, y: 920 } };
+		const updated = fitGraph([server("a", [...items].reverse(), { states: { "17": "working" } })], { previous: first, pins }, 1440, 900);
+		for (const [id, c] of first.cards) expect(updated.cards.get(id)!.col, id).toBe(c.col);
+		expect(updated.cards.get("s:a/2")).toMatchObject(pins["s:a/2"]);
+		expect(updated.cards.get("s:a/17")!.h).toBeGreaterThan(first.cards.get("s:a/17")!.h);
+	});
+
+	test("a shared provider stays level on refresh and returns to the top row after clearing its pin", () => {
+		const layout = (pins: Record<string, { x: number; y: number }>) => fitGraph(
+			["a", "b"].map((id) => server(id, [session("live"), session("idle")], { states: { live: "working" } })),
+			{ pins }, 1440, 900,
+		);
+		const pins = {};
+		const initial = layout(pins);
+		const { x, y } = initial.cards.get(pid())!;
+		expect(y).toBe(initial.cards.get("v:a")!.y);
+		expect(y).toBe(initial.cards.get(mid())!.y);
+		expect(layout(pins).cards.get(pid())).toMatchObject({ x, y });
+		const moved = layout({ [pid()]: { x, y: y + 150 } });
+		expect(moved.cards.get(pid())!.y).toBe(y + 150);
+		expect(moved.cards.get(mid())!.y).toBe(y);
+		expect(layout({}).cards.get(pid())).toMatchObject({ x, y });
+		expect(pins).toEqual({});
+	});
+
 	test("a pinned card stays where it was put", () => {
 		const g = buildGraph([server("a", [session("s1")])], { pins: { "s:a/s1": { x: 5, y: 6 } } });
 		expect([g.cards.get("s:a/s1")!.x, g.cards.get("s:a/s1")!.y]).toEqual([5, 6]);
@@ -721,7 +774,7 @@ describe("helpers", () => {
 		expect(wrappedLane1.length).toBeGreaterThan(0);
 		for (const c of wrappedLane1) expect(c.bus).toBeDefined();
 	});
-	test("edgePoint evaluates start, midpoint, end for forward, reverse, and same-column curves", () => {
+	test("edgePoint evaluates start, midpoint, end for forward, reverse, and same-column links", () => {
 		const g = buildGraph([server("a", [
 			session("a1", { model: "m1", updatedAt: 10 }),
 			session("a2", { model: "m1", updatedAt: 9 }),
@@ -729,26 +782,26 @@ describe("helpers", () => {
 		])]);
 		const a1 = g.cards.get("s:a/a1")!, a2 = g.cards.get("s:a/a2")!, b1 = g.cards.get("s:a/b1")!;
 		// forward A -> B
-		const f0 = edgePoint(a1, b1, 0, "curve");
-		const f1 = edgePoint(a1, b1, 1, "curve");
-		const fm = edgePoint(a1, b1, 0.5, "curve");
+		const f0 = edgePoint(a1, b1, 0, "direct");
+		const f1 = edgePoint(a1, b1, 1, "direct");
+		const fm = edgePoint(a1, b1, 0.5, "direct");
 		expect(f0).toEqual({ x: a1.x + a1.w / 2, y: a1.y });
 		expect(f1).toEqual({ x: b1.x - b1.w / 2 - 2, y: b1.y });
 		expect(fm.x).toBeGreaterThan(f0.x);
 		expect(fm.x).toBeLessThan(f1.x);
 		// reverse B -> A
-		const r0 = edgePoint(b1, a1, 0, "curve");
-		const r1 = edgePoint(b1, a1, 1, "curve");
+		const r0 = edgePoint(b1, a1, 0, "direct");
+		const r1 = edgePoint(b1, a1, 1, "direct");
 		expect(r0).toEqual({ x: b1.x - b1.w / 2, y: b1.y });
 		expect(r1).toEqual({ x: a1.x + a1.w / 2 + 2, y: a1.y });
-		// same-column C-curve A1 -> A2
-		const c0 = edgePoint(a1, a2, 0, "curve");
-		const c1 = edgePoint(a1, a2, 1, "curve");
+		// same-column return A1 -> A2
+		const c0 = edgePoint(a1, a2, 0, "direct");
+		const c1 = edgePoint(a1, a2, 1, "direct");
 		expect(c0.y).toBe(a1.y);
 		expect(c1.y).toBe(a2.y);
 		// out-of-range clamping
-		expect(edgePoint(a1, b1, -1, "curve")).toEqual(f0);
-		expect(edgePoint(a1, b1, 2, "curve")).toEqual(f1);
+		expect(edgePoint(a1, b1, -1, "direct")).toEqual(f0);
+		expect(edgePoint(a1, b1, 2, "direct")).toEqual(f1);
 	});
 	test("neighborCard navigates up/down within a column and left/right across connected or adjacent columns", () => {
 		expect(neighborCard(buildGraph([]), null, "right")).toBeNull();
@@ -769,9 +822,37 @@ describe("helpers", () => {
 		// right from m2 jumps directly across empty col 3 to its child kid in col 4
 		expect(neighborCard(g, mid("p", "m2"), "right")).toBe("s:a/kid");
 	});
+	test("direct links and their moving packets share a vertical spine between short turns", () => {
+		const a = { x: 0, y: 0, w: 100 } as never;
+		const b = { x: 300, y: 200, w: 100 } as never;
+		const same = { x: 0, y: 200, w: 100 } as never;
+		for (const [from, to] of [[a, b], [b, a], [a, same]] as const) {
+			const mid = edgePoint(from, to, 0.5);
+			expect(mid.x).toBe(edgePoint(from, to, 0.4).x);
+			expect(mid.x).toBe(edgePoint(from, to, 0.6).x);
+			expect(edgePath(from, to, 0.5)).toEndWith(`L${mid.x} ${Math.round(mid.y * 100) / 100}`);
+			expect(edgePath(from, to).match(/C/g)).toHaveLength(2);
+		}
+		expect(edgePath(a, { x: 300, y: 0, w: 100 } as never)).toBe("M50 0L248 0");
+	});
+	test("dragging endpoints together keeps a drawable zero-length link", () => {
+		const a = { x: 0, y: 0, w: 100 } as never, b = { x: -2, y: 0, w: 100 } as never;
+		for (const style of ["direct", "elbow"] as const) {
+			expect(edgeLength(a, b, style)).toBe(0);
+			for (const t of [0, 0.5, 1]) {
+				expect(edgePath(a, b, t, style)).toBe("M50 0L50 0");
+				expect(edgePoint(a, b, t, style)).toEqual({ x: 50, y: 0 });
+			}
+		}
+	});
+	test("a delegate skipping a column turns just before the subagent", () => {
+		const a = { x: 0, y: 0, w: 100, col: 3 } as never;
+		const b = { x: 400, y: 200, w: 100, col: 5, kind: "subagent" } as never;
+		expect(edgePoint(a, b, 0.8).x).toBe(332);
+	});
 	test("edgePath goes from the right edge to the left edge, or loops back out of the right side", () => {
 		const a = { x: 0, y: 0, w: 100 } as never, b = { x: 300, y: 50, w: 100 } as never, same = { x: 0, y: 100, w: 100 } as never;
-		expect(edgePath(a, b)).toStartWith("M50 0C");
+		expect(edgePath(a, b)).toStartWith("M50 0L");
 		expect(edgePath(a, b)).toEndWith("248 50");
 		expect(edgePath(a, same)).toEndWith("52 100");
 		// the structure runs square through the middle of the gap, meeting the card's border
@@ -932,12 +1013,12 @@ describe("growth", () => {
 		expect(p.cards.get(mid("cliproxy", "opus"))).toBe(200 + 260);
 		expect(p.edges.get(`t:${mid("cliproxy", "opus")}`)).toBe(200 + 260 + 200);
 	});
-	test("a cut-short curve starts where the whole one does and ends on it", () => {
+	test("a cut-short link starts where the whole one does and ends on it", () => {
 		const a = g1.cards.get("v:v")!, b = g1.cards.get(pid("cliproxy"))!;
 		const full = edgePath(a, b), half = edgePath(a, b, 0.5), none = edgePath(a, b, 0);
-		expect(half.split("C")[0]).toBe(full.split("C")[0]);
+		expect(half.split("L")[0]).toBe(full.split("L")[0]);
 		expect(half).not.toBe(full);
-		const end = (d: string) => d.split(" ").slice(-2).map(Number);
+		const end = (d: string) => d.split(/[MLC ]/).slice(-2).map(Number);
 		expect(end(none)).toEqual([a.x + a.w / 2, a.y]);
 		expect(edgePath(a, b, 1)).toBe(full);
 	});

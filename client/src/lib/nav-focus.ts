@@ -5,6 +5,7 @@ import {
   isBareCombo,
   isMac,
   keyName,
+  PANE_NAV_ACTIONS,
   yieldsToNativeTextEdit,
   type ActionId,
   type TextEditTarget,
@@ -35,12 +36,7 @@ export const NAV_ACTIONS: ReadonlySet<ActionId> = new Set([
   "navForward",
   "lastSession",
   "nextAttention",
-  "focusLeft",
-  "focusRight",
-  "focusUp",
-  "focusDown",
-  "cyclePane",
-  "cyclePaneBack",
+  ...PANE_NAV_ACTIONS,
 ]);
 
 export function isNavAction(id: ActionId | null | undefined): id is ActionId {

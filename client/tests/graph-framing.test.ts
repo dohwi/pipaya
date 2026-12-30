@@ -3,7 +3,7 @@ import { frameGraph } from "../src/components/graph/graph-framing";
 import { buildGraph, fitView, focusCards, type GraphServer } from "../src/lib/graph";
 import type { Session } from "../src/lib/types";
 
-function fixture(count: number, active = "") {
+function fixture(count: number, active = "", chatWidth = 400) {
 	const sessions = Array.from({ length: count }, (_, i) => ({
 		id: `chat${i}`, name: `chat${i}`, title: "Long chat title".repeat(20), provider: "p", model: "m", updatedAt: i,
 	}) as Session);
@@ -11,7 +11,7 @@ function fixture(count: number, active = "") {
 		id: "s", name: "dev", host: "dev.local", online: true, sessions, runs: [],
 		activity: (id) => id === active ? "asking" : "idle", queued: () => 0,
 	};
-	return buildGraph([server], { widths: (c) => c.kind === "session" ? 400 : c.w });
+	return buildGraph([server], { widths: (c) => c.kind === "session" ? chatWidth : c.w });
 }
 
 for (const width of [320, 390, 600]) {
@@ -28,6 +28,16 @@ for (const width of [320, 390, 600]) {
 			expect(y + (first.y + first.h / 2) * k).toBeLessThanOrEqual(640);
 		});
 	}
+}
+
+for (const active of ["", "chat2"]) {
+	test(`centre a narrow ${active ? "live" : "idle"} chat column between equal phone gutters`, () => {
+		const g = fixture(4, active, 292);
+		const chats = [...g.cards.values()].filter(c => c.kind === "session");
+		const view = frameGraph(g, 390, 800, true);
+		expect(view.k).toBe(1);
+		for (const card of chats) expect(view.x + card.x * view.k).toBe(195);
+	});
 }
 
 test("keep the desktop overview and a server without chats unchanged", () => {

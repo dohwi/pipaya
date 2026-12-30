@@ -63,23 +63,27 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		padding: 4px 0;
+		padding: 4px 8px;
+		border-radius: calc(var(--radius) / 2);
+		background: var(--bg-group);
 		font: inherit;
 		color: inherit;
 		white-space: nowrap;
 		cursor: default;
-		transition: color var(--motion-feedback) var(--ease-std);
+		transition: color var(--motion-feedback) var(--ease-std), background-color var(--motion-feedback) var(--ease-std);
 	}
 	.b[data-icon="dollar"] {
 		gap: 0; /* The narrow dollar stroke leaves extra space inside the SVG. */
 	}
 	button.b {
 		cursor: pointer;
-		border-radius: var(--radius-xs);
 	}
 	@media (hover: hover) {
 		button.b:hover {
-			background: var(--bg-hover);
+			background-color: var(--bg-active);
+		}
+		button.b:hover:not(.warn, .danger) {
+			color: var(--text);
 		}
 	}
 	button.b:focus-visible {

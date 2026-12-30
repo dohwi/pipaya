@@ -541,11 +541,11 @@
 		if (current(dest)) await reveal(dest.path, true);
 	}
 	function fileKey(e: KeyboardEvent, path: string, missing = false, dir = false) {
-		const s = scope();
-		if (!s || e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || document.querySelector(OVERLAY_SELECTOR)) return;
-		const mod = e.ctrlKey || e.metaKey;
-		const key = mod ? e.code : e.key;
-		if (!mod && key.startsWith("Arrow")) {
+		// Leave modified shortcuts to the app, even when a tree row has focus.
+		if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented || e.isComposing) return;
+		if (!scope() || document.querySelector(OVERLAY_SELECTOR)) return;
+		const key = e.key;
+		if (key.startsWith("Arrow")) {
 			const list = rows();
 			const i = list.indexOf(e.currentTarget as HTMLButtonElement);
 			if (key === "ArrowLeft" && (!dir || !workspaceViewer.expandedDirs[path])) row(parentOf(path))?.focus();
@@ -555,11 +555,6 @@
 		} else if (!missing && workspaceViewer.entryActions && !e.repeat) {
 			if (key === RENAME_KEY) void begin("rename", path, dir);
 			else if (key === "Delete") void begin(dir ? "rmdir" : "delete", path, dir);
-			else if (mod && key === "KeyC" && (!dir || workspaceViewer.folderCopy)) void remember(path, dir, false);
-			else if (mod && key === "KeyX") void remember(path, dir, true);
-			else if (mod && key === "KeyV" && clipboard) void paste(clipboard, dir ? path : parentOf(path));
-			else if (mod && key === "KeyD" && (!dir || workspaceViewer.folderCopy)) void capture(path, dir, false).then((source) => paste(source, parentOf(path)));
-			else if (mod && key === "KeyZ") void trash(s);
 			else if (key === "Escape" && selected.length) selected = [];
 			else return;
 		} else if (key !== RENAME_KEY) return;
@@ -942,7 +937,7 @@
 	</div>
 
 	<div class="ftree-in" inert={!open}>
-	<header class="head" use:pressMenu={(pt) => menu(pt, "", true)}>
+	<header class="head" tabindex="-1" use:pressMenu={(pt) => menu(pt, "", true)}>
 		{#if !viewport.narrow}
 			<IconButton icon="sidebar" size="sm" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} aria-expanded={true} onclick={(e) => setFilesOpen(false, e)} />
 		{/if}
@@ -1000,7 +995,7 @@
 			{/if}
 		</div>
 
-		<div class="tlist" use:listEvents>
+		<div class="tlist" tabindex="-1" use:listEvents>
 			{#if collecting === ""}{@render renameRow("", 28)}{/if}
 			{#if workspaceViewer.treeError}
 				<div class="pad-sm">

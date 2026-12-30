@@ -181,7 +181,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         ctx.set_default_timeout(TIMEOUT)
         ctx.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');sessionStorage.__seeded=1}")
-        ctx.add_init_script("if (!localStorage.getItem('pipaya.keys')) localStorage.setItem('pipaya.keys',JSON.stringify({skills:'Mod+B+S',workdir:'Alt+W',openGraph:'Mod+G'}))")
+        ctx.add_init_script("if (!localStorage.getItem('pipaya.keys')) localStorage.setItem('pipaya.keys',JSON.stringify({skills:'Mod+B+S',workdir:'Alt+W',openGraph:'Mod+G',focusInput:'Mod+L'}))")
         page = ctx.new_page()
         page.on("request", lambda r: requests.append(r.url))
         page.on("websocket", lambda w: requests.append(w.url))
@@ -330,6 +330,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 const r = e.getBoundingClientRect(); return { cx: r.x + r.width / 2, top: r.top, bottom: r.bottom, width: r.width };
             })""")
             area, title, box, wrap, folder = boxes
+            setup = pane.locator('[data-part="statusline"]').get_by_role('button', name='기타', exact=True)
+            expect(setup).to_be_visible()
+            assert setup.evaluate("""b => {
+                const center = el => { const r = el.getBoundingClientRect(); return r.x + r.width / 2; };
+                const box = b.closest('[data-part="composer"]').querySelector('[data-part="composer.box"]');
+                return !b.parentElement.querySelector('.metrics').childElementCount && Math.abs(center(b) - center(box)) < 1;
+            }"""), "the setup button should be centered under the empty composer"
             assert abs(box['cx'] - area['cx']) < 1 and box['width'] <= 641, boxes
             assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
             welcome = pane.locator('[data-part="welcome"]')
@@ -492,6 +499,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
+            # A metric is a padded block even before hover, not a highlight tight against the glyphs.
+            metric = page.locator('.statusline .metrics button[data-icon="gauge"]').first
+            expect(metric).to_be_visible()
+            page.mouse.move(1, 1)
+            expect(metric).to_have_css("padding-inline", "8px")
+            def surface():
+                return metric.evaluate("b => getComputedStyle(b).backgroundColor")
+            rest = surface()
+            assert rest != "rgba(0, 0, 0, 0)"
+            bounds = metric.bounding_box()
+            metric.hover()
+            expect(metric).not_to_have_css("background-color", rest)
+            assert metric.bounding_box() == bounds, "metric moved on hover"
+            page.mouse.move(1, 1)
+
         def folder_menu():
             tree = page.locator('[data-part="workspace-tree"]')
             tree.get_by_role("button", name="파일 뷰어 펼치기").click()
@@ -499,13 +521,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             items = page.get_by_role("menuitem")
             front = ["새 파일", "새 폴더", "이름 바꾸기", "경로 복사", "더 보기", "삭제"]
             expect(items).to_have_text(front)
-            page.get_by_role("menuitem", name="더 보기", exact=True).click()
-            expect(items.first).to_have_text("뒤로")
+            more = page.get_by_role("menuitem", name="더 보기", exact=True)
+            more.hover()
+            submenu = page.get_by_role("menu", name="더 보기", exact=True)
+            expect(submenu).to_be_visible()
+            expect(more).to_be_visible()
+            submenu.get_by_role("menuitem").last.hover()
+            more.focus()
+            page.keyboard.press("ArrowRight")
             page.keyboard.press("ArrowUp")
             expect(items.last).to_be_focused()
             for action in ("폴더 복사", "잘라내기", "폴더 복제"):
                 expect(page.get_by_role("menuitem", name=action, exact=True)).to_be_visible()
-            items.first.click()
+            page.keyboard.press("ArrowLeft")
+            expect(more).to_be_focused()
             expect(items).to_have_text(front)
             # The tab strip has its own menu host: clicking + must replace, not stack, the folder menu.
             add = page.get_by_role("button", name="새 대화 또는 터미널")
@@ -566,7 +595,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             import zipfile
             out = work / "data/workspace/nested/결과 폴더"
             out.mkdir()
-            (out / "report.txt").write_text("one\ntwo\nthree")
+            (out / "report.txt").write_text("one\ntwo\nthree" + "\nline" * 100)
             (out / "README").write_text("extensionless text")
             (out / "bundle.zip").write_bytes(b"PK\x03\x04binary")
             (out / "mixed.bin").write_bytes(b"a" * 5000 + b"\x00\xff")
@@ -690,6 +719,90 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             echo = next(m for m in body["models"] if m["provider"] == "echo")
             body["models"].append({**echo, "available": available, "id": "deepseek-4.1-flash", "name": "DeepSeek 4.1 Flash"})
             route.fulfill(response=response, json=body)
+
+        def file_shortcuts():
+            # A file can replace a busy conversation or share the stage with it. Only the chat owns Stop.
+            sid = page.locator('[data-part="pane"][data-pane]').get_attribute('data-pane')
+            abort = f"/sessions/{sid}/abort"
+            start = len(requests)
+            composer().fill("!bash sleep 60")
+            composer().press("Enter")
+            running = page.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
+            expect(running).to_be_visible()
+            tree = page.locator('[data-part="workspace-tree"]')
+            tree.get_by_role("button", name="파일 뷰어 펼치기").click()
+            tree.locator('[data-file="nested"]').press("Escape")
+            page.keyboard.press("Control+l")
+            expect(running).to_be_focused()
+            path = 'nested/결과 폴더/report.txt'
+            row = tree.locator(f'[data-file="{path}"]')
+            row.click()
+            file = page.locator('[data-part="workspace-file-pane"]')
+            line = file.locator('[data-frow="0"] .txt')
+            line.click()  # non-focusable text can leave the key target on body
+            page.keyboard.press("Escape")
+            page.keyboard.press("F2")
+            expect(page.locator('input.inline-rename')).to_have_count(0)
+            line.dblclick()
+            file.locator('textarea.earea').press("Escape")
+            expect(line).to_be_visible()
+            line.click()
+            page.keyboard.press("Control+d")
+            expect(file).to_have_count(0)
+            expect(running).to_be_visible()
+            # Dock the same file, keeping the chat input mounted with a draft.
+            running.fill("keep this draft")
+            row.drag_to(page.locator('[data-part="pane"]'), target_position={"x": 10, "y": 100})
+            expect(line).to_be_visible()
+            scroller = file.locator('.cscroll')
+            for key in ("Escape", "Control+s"):
+                running.focus()
+                line.dblclick()
+                editor = file.locator('textarea.earea')
+                expect(editor).to_be_focused()
+                editor.press(key)
+                expect(scroller).to_be_focused()
+                page.keyboard.press("Escape")
+            first_line = file.locator('.lnbtn').first
+            comment = file.get_by_role("dialog")
+            running.focus()
+            first_line.click()
+            expect(comment.get_by_role("textbox")).to_be_focused()
+            comment.get_by_role("button", name="닫기").click()
+            expect(comment).to_have_count(0)
+            expect(first_line).to_be_focused()
+            page.keyboard.press("Escape")
+            first_line.press("Enter")
+            expect(comment.get_by_role("textbox")).to_be_focused()
+            comment.get_by_role("button", name="닫기").press("Escape")
+            expect(comment).to_have_count(0)
+            line.click()
+            page.keyboard.press("Control+l")
+            expect(running).to_be_focused()
+            line.click()
+            page.keyboard.press("Control+k")
+            palette = page.get_by_role("dialog", name="대화 찾기")
+            expect(palette).to_be_visible()
+            page.keyboard.press("Escape")
+            # Focus rescue may run before the outgoing modal releases its shortcut layer.
+            expect(page.locator('[data-part="palette"]')).to_have_count(0)
+            expect(scroller).to_be_focused()
+            page.keyboard.press("PageDown")
+            page.wait_for_function("el => el.scrollTop > 0", arg=scroller.element_handle())
+            page.keyboard.press("Escape")
+            page.keyboard.press("Alt+Enter")
+            expect(running).to_have_attribute("data-value", "keep this draft")
+            page.keyboard.press("Control+d")
+            expect(file).to_have_count(0)
+            expect(page.locator(f'[data-file-tab="{path}"]')).to_have_count(1)
+            expect(running).to_be_visible()
+            assert not any(url.endswith(abort) for url in requests[start:]), "file shortcut aborted the chat"
+            with page.expect_request(lambda req: req.url.endswith(abort)):
+                running.press("Escape")
+            expect(composer()).to_be_visible()
+            composer().fill("")
+            page.locator('[data-file-tab] .x').click()
+            tree.get_by_role("button", name="파일 뷰어 접기").click()
 
         def b_shortcut_toggles():
             dialog = page.get_by_role("dialog")
@@ -1115,7 +1228,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const bounds = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
                     // Check the content edge, not the scroller's extra focus-ring gutter.
                     const first = metrics.firstElementChild?.getBoundingClientRect();
-                    return Math.abs(menu.right - bounds.right) < 1 && (!first || Math.abs(first.left - bounds.left) < 1)
+                    if (!first) return Math.abs(menu.left + menu.right - bounds.left - bounds.right) < 2;
+                    return Math.abs(menu.right - bounds.right) < 1 && Math.abs(first.left - bounds.left) < 1
                         && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
                 }"""), "only metrics may scroll, and the More button must stay clear of them"
                 assert setup.evaluate("""b => {
@@ -1287,6 +1401,37 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             composer().press("Enter")
             running_input = page.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
             expect(running_input).to_be_empty()
+            # Enter variants and Escape in transient controls must not send or stop the chat.
+            sid = page.locator('[data-part="pane"][data-pane]').get_attribute('data-pane')
+            start = len(requests)
+            running_input.fill("keep this draft")
+            tab = page.locator(f'[data-tab="{sid}"]')
+            tab.click(button="right")
+            menu = page.get_by_role("menu")
+            expect(menu).to_be_visible()
+            page.keyboard.press("Alt+Enter")
+            menu.get_by_role("menuitem").first.press("Alt+Enter")
+            expect(menu).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(menu).to_have_count(0)
+            tab.click()
+            page.keyboard.press("F2")
+            rename = page.locator("input.inline-rename")
+            expect(rename).to_be_focused()
+            rename.press("Alt+Enter")
+            expect(rename).to_have_count(0)
+            running_input.press("Control+f")
+            search = page.get_by_role("textbox", name="대화에서 찾기")
+            search.fill("hello")
+            search_box = page.get_by_role("search")
+            search_box.get_by_role("button", name="전체 기록 검색").click()
+            search_box.get_by_role("button", name="내 메시지", exact=True).press("Escape")
+            expect(search).to_be_focused()
+            search_box.get_by_role("button", name="닫기").press("Escape")
+            expect(search).to_have_count(0)
+            expect(running_input).to_be_focused()
+            expect(running_input).to_have_attribute("data-value", "keep this draft")
+            assert not any(url.endswith((f"/sessions/{sid}/abort", f"/sessions/{sid}/messages")) for url in requests[start:])
             running_input.fill("locked draft")
             running_input.press("Control+Shift+l")
             page.keyboard.press("Alt+Enter")
@@ -2127,6 +2272,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             if not row.is_visible():
                 sidebar.locator('.dirfold[aria-expanded="false"]').first.click()
             row.click(button="right")
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with ctx.expect_page() as popup:
                 page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
@@ -2134,7 +2280,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
             expect(active).to_have_attribute("data-tab", original)
             tab = page.locator(f'[data-tab="{sid}"]')
+            expect(page.get_by_role("menu")).to_have_count(0)
             tab.click(button="right")
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_have_count(0)
             page.get_by_role("menuitem", name="세션 창으로 이동").click()
@@ -2142,13 +2290,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.get_by_role("menu")).to_have_count(0)
             row.hover()
             row.locator(".more").hover()
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with chat.expect_event("close"):
                 page.get_by_role("menuitem", name="메인 창으로 가져오기").click()
             expect(active).to_have_attribute("data-tab", sid)
             # Detaching an already active session transfers the draft, not a second writable copy.
             composer().fill("before detach")
+            expect(page.get_by_role("menu")).to_have_count(0)
             tab.click(button="right")
+            expect(page.get_by_role("menuitem", name="더 보기", exact=True)).to_have_count(1)
             page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with ctx.expect_page() as opened:
                 page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
@@ -2871,6 +3022,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(first.get_by_role("listbox")).to_have_count(0)
             editor.press("Control+Shift+l")
             expect(first.get_by_role("button", name="잠금 해제", exact=True)).to_be_visible()
+            # The locked editor is inert: F6 must not strand typing in the previous chat.
+            other = second.locator("[data-composer]")
+            other.fill("untouched")
+            page.keyboard.press("Shift+F6")
+            expect(first.locator("header.bar")).to_be_focused()
+            page.keyboard.type("not for the other chat")
+            expect(other).to_have_attribute("data-value", "untouched")
+            page.keyboard.press("F6")
+            expect(other).to_be_focused()
+            other.fill("")
+            page.keyboard.press("Shift+F6")
+            expect(first.locator("header.bar")).to_be_focused()
             expect(second.locator("[data-composer]")).to_be_editable()
             expect(second.get_by_role("button", name=re.compile("입력창 잠금$")).first).to_be_enabled()
             page.keyboard.press("Control+1")
@@ -2879,6 +3042,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             first.get_by_role("button", name="잠금 해제", exact=True).click()
             page.keyboard.press("Control+Shift+3")
             expect(editor).to_have_attribute("data-value", "draft\nExplain next steps")
+            # Hardware and fallback history keys switch mounted composers like F6.
+            other.click()
+            page.keyboard.press("Alt+ArrowLeft")
+            expect(editor).to_be_focused()
+            editor.evaluate("el => el.dispatchEvent(new KeyboardEvent('keydown', {code:'BrowserForward', key:'BrowserForward', bubbles:true, cancelable:true}))")
+            expect(other).to_be_focused()
             # Visit both panes repeatedly: the old registration can tear down after its successor.
             for move in ("click", "keyboard"):
                 for pane, key in [(second, "F6"), (first, "Shift+F6")]:
@@ -2887,6 +3056,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                         draft.click()
                     else:
                         page.keyboard.press(key)
+                        expect(draft).to_be_focused()
+                        page.keyboard.press("F2")
+                        rename = pane.locator("input.inline-rename")
+                        expect(rename).to_be_focused()
+                        rename.press("Escape")
+                        expect(draft).to_be_focused()
                     expect(pane.locator(".suggestion .shortcut")).to_have_count(len(choices))
                     before = draft.get_attribute("data-value") or ""
                     page.keyboard.press("Control+Shift+1")
@@ -3400,6 +3575,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b0p. chat paths open the explorer, preserve line links and offer only usable actions", b_chat_paths)
+            step("b0k. file shortcuts never abort or send to the underlying chat", file_shortcuts)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
