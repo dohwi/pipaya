@@ -105,7 +105,16 @@
 	const restoring = $derived(!id && (!app.serverId || app.restoringPane));
 	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
 	const centered = $derived(!restoring && !isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.workdirChanges.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
-	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
+	const activity = $derived(id && !isTerm ? activityOf(app, id) : "idle");
+	// Opening a pane acknowledges done/failed. Keep the result in this header for the visit,
+	// without keeping the session unread or masking the next run.
+	let result = $state<"done" | "failed" | null>(null);
+	$effect.pre(() => {
+		if (!grouped) return;
+		if (activity === "done" || activity === "failed") result = activity;
+		else if (activity !== "idle" || id !== app.activeId) result = null;
+	});
+	const headerActivity = $derived(grouped && id === app.activeId && activity === "idle" && result ? result : activity);
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session, extensions.labelOf(id))) : undefined);
 
@@ -161,7 +170,7 @@
 
 <!-- Only listens (capture) to move focus to this pane when something inside it is pressed or focused; it is not itself a control. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} data-activity={grouped ? state : undefined} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} data-activity={grouped ? headerActivity : undefined} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
 	{#if results && showingResults}
 		{#key results}<Lazy load={loadResults} target={results} onclose={() => (app.ui.resultsDialog = null)} />{/key}
 	{/if}
@@ -186,7 +195,7 @@
 			{#if isTerm}
 				<span class="ticon"><Icon name="terminal" /></span>
 			{:else}
-				<AgentBadge {id} {state} size={16} />
+				<AgentBadge {id} state={headerActivity} size={16} />
 			{/if}
 			{#if rename.is(id)}
 				<InlineRenameField
@@ -310,24 +319,24 @@
 		border-radius: var(--radius-sm);
 		overflow: hidden;
 	}
-	.pane[data-activity="working"] { --pane-activity: var(--info); }
-	.pane[data-activity="asking"] { --pane-activity: var(--warn); }
-	.pane[data-activity="done"] { --pane-activity: var(--ok); }
-	.pane[data-activity="failed"] { --pane-activity: var(--danger); }
-	.pane.grouped:not(.focused, [data-activity="idle"]) {
-		border-color: color-mix(in srgb, var(--pane-activity) 65%, var(--border));
-	}
 	.pane.focused {
 		border-color: var(--accent-hover);
 	}
-	.pane[data-activity="asking"]:not(.focused) .bar {
+	.pane[data-activity="working"] .bar {
+		--pane-activity: var(--info);
+		background: var(--info-soft);
+	}
+	.pane[data-activity="asking"] .bar {
+		--pane-activity: var(--warn);
 		background: var(--warn-soft);
 	}
-	.pane[data-activity="done"]:not(.focused) .bar {
+	.pane[data-activity="done"] .bar {
+		--pane-activity: var(--ok);
 		background: var(--ok-soft);
 	}
-	.pane:is([data-activity="asking"], [data-activity="done"]):not(.focused) .t {
-		color: var(--pane-activity);
+	.pane[data-activity="failed"] .bar {
+		--pane-activity: var(--danger);
+		background: var(--danger-soft);
 	}
 	.bar {
 		flex: none;
@@ -408,17 +417,12 @@
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		font-weight: 500;
-		color: var(--text-dim);
+		color: var(--pane-activity, var(--text-dim));
 	}
 	.who {
 		margin-right: 4px;
 		font-size: var(--fs-2xs);
-		color: var(--pane-activity, var(--text-dim));
 		font-weight: 700;
-	}
-	.focused .t {
-		font-weight: 600;
-		color: var(--text);
 	}
 	/* a title that does not fit flows by while the pane is focused, looping back to its start */
 	.t .track {

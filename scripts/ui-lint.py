@@ -210,10 +210,10 @@ def main():
                     r"\.pane\.focused\s*\{[^{}]*\bborder-color:\s*var\(--accent-hover\)", nc
                 ):
                     hits.append((str(f.relative_to(ROOT)), "paneframe", "Keep split frames at 1px with neutral focus above activity"))
-                for state, tone in (("asking", "warn"), ("done", "ok")):
-                    header = rf'\[data-activity="{state}"\]:not\(\.focused\)\s+\.bar\s*\{{[^{{}}]*background:\s*var\(--{tone}-soft\)'
+                for state, tone in (("working", "info"), ("asking", "warn"), ("done", "ok"), ("failed", "danger")):
+                    header = rf'\[data-activity="{state}"\]\s+\.bar\s*\{{[^{{}}]*background:\s*var\(--{tone}-soft\)'
                     if not re.search(header, nc):
-                        hits.append((str(f.relative_to(ROOT)), "paneframe", f"Tint the unfocused {state} pane header with --{tone}-soft"))
+                        hits.append((str(f.relative_to(ROOT)), "paneframe", f"Keep --{tone}-soft on the {state} header regardless of focus"))
             if f.name in {"AssistantMessage.svelte", "MessageList.svelte"}:
                 row = "interrupt" if f.name == "AssistantMessage.svelte" else "notice-row"
                 if not re.search(rf"\.{row}\s*\{{[^{{}}]*container:\s*notice-actions\s*/\s*inline-size", nc):
