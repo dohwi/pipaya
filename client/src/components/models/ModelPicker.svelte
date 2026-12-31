@@ -140,7 +140,7 @@
 	}
 	@container model-slot (min-width: 200px) {
 		:global(.tools:not(.compact-tools)) .model-slot > :global(.trigger.inline:has(.mlogo)) {
-			padding-inline-start: 11px; /* center the 16px logo like a 38px tool: (38 - 16) / 2 */
+			padding: 0 8px 0 11px; /* center the 16px logo like a 38px tool: (38 - 16) / 2 */
 		}
 		.model-slot > :global(.trigger.inline .tag.speed) {
 			display: inline-flex;

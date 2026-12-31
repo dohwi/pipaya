@@ -263,8 +263,6 @@ def main():
                 if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
             if f.name in {"DirBlock.svelte", "ProjectBlock.svelte"}:
-                if f.name == "DirBlock.svelte" and re.search(r"\.dirblock[^{}]*:has\([^{}]*\.fold\)[^{}]*>\s*\.guide\s*\{", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End the folder guide at the heading independently of its chats"))
                 # One inset for the child heading and its whole list, never one per path component.
                 if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock:not\(:last-child\)\s*>\s*\.fold\s*\{[^{}]*padding-bottom:\s*4px\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate an open folder from its next sibling inside the fold"))
@@ -277,6 +275,8 @@ def main():
             if f.name == "ServerBlock.svelte" and re.search(r"\.srv\.band\s*\{[^{}]*(?:background|border|border-radius)\s*:", nc):
                 hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate servers without enclosing each in a card"))
             if f.name == "Sidebar.svelte":
+                if not re.search(r"\.guide,\s*\.trunk\)\)\s*\{[^{}]*bottom:\s*calc\(var\(--mid\)\s*\+\s*1px\s*\+\s*var\(--fold-gap\)\)", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End folder and project guides at the last visible row centre, excluding the fold gap"))
                 # Project headers expose the same creation action as folder rows, even with one child.
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))
