@@ -1747,7 +1747,7 @@ class AppStore {
           void l.refreshLaunchProfiles();
           if (this.link === l) this.ensureDraftModel();
         },
-        event: (l, e) => this.onLinkEvent(l, e),
+        event: (l, e, silent) => this.onLinkEvent(l, e, silent),
         // Pushed pages, scheduled tasks and goals use ephemeral events (never replayed by SSE): refresh them on every
         // connect/reconnect for every server so reboot/update/wake never leaves sidebar badges or settings stale.
         ready: (l, warm, reset) => {
@@ -2048,7 +2048,7 @@ class AppStore {
   }
 
   /** A server's event arrived: the one in view reacts in full, the others just keep their lists and activity current. */
-  private onLinkEvent(link: ServerLink, e: PipayaEvent) {
+  private onLinkEvent(link: ServerLink, e: PipayaEvent, silent: boolean) {
     if (e.type === "group_created" || e.type === "group_updated" || e.type === "group_deleted") {
       for (const pending of this.pendingPaneRestores) {
         if (pending.link === link && pending.id === e.data.id) pending.changed = true;
@@ -2071,7 +2071,7 @@ class AppStore {
     if (e.type === "configuration_updated" && (e.data as { scope?: string } | undefined)?.scope === "acp") {
       void link.refreshLaunchProfiles(true);
     }
-    if (link.id === this.serverId) return this.handle(e);
+    if (link.id === this.serverId) return this.handle(e, silent);
     if (e.type === "schedules_updated") this.schedulesTick++;
     else if (e.type === "goals_updated") this.goalsTick++;
     else if (e.type === "mcp_updated") this.mcpTick++;
@@ -2079,11 +2079,11 @@ class AppStore {
     // The client extensions of a server shown in settings follow what its other devices change.
     if (e.type === "client_settings_updated") this.idleExtensions.onEvent(link.id, e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown });
     // Notices of a server not in view still reach this device.
-    if (e.type === "notification") {
+    if (e.type === "notification" && !silent) {
       const data = e.data as { deviceId: string; notification: import("./notification-contract").NotificationSpec & { id: string; at: number } };
       void notifications.receive(data.deviceId, data.notification, link.api).catch(() => {});
     } else if (e.type === "device_revoked") notifications.revoked((e.data as { deviceId: string }).deviceId, link.api);
-    this.cueBackground(link, e);
+    if (!silent) this.cueBackground(link, e);
     if (e.type === "session_updated" && link.sessionById.get(e.data.id)?.cwd !== e.data.cwd) void link.refreshWorkspace();
     applyLinkEvent(link.data, e, () => { void link.refreshActivity(); });
     if (e.type === "question_resolved" && e.sessionId && !link.data.awaiting[e.sessionId]) {
@@ -2287,7 +2287,7 @@ class AppStore {
     chat.dispose();
   }
 
-  private handle(e: PipayaEvent) {
+  private handle(e: PipayaEvent, silent = false) {
     const link = this.link;
     if (!link) return;
     const loading = this.draftLoads.get(link);
@@ -2358,7 +2358,7 @@ class AppStore {
         },
         flushHeld: (chat) => { void this.flushHeld(chat); },
       },
-      e,
+      e, silent,
     );
   }
 

@@ -76,6 +76,31 @@ describe("the event stream", () => {
 		stop();
 		expect(opened[0]!.closed).toBe(true);
 	});
+	test("distinguishes replay and suspended socket backlog from live events despite clock skew", async () => {
+		serve(() => Response.json({ ticket: "tk", expiresAt: 1 }));
+		const events = new EventTarget();
+		globalThis.EventSource = class {
+			addEventListener = events.addEventListener.bind(events);
+			close() {}
+		} as unknown as typeof EventSource;
+		const emit = (type: string, data: string) => events.dispatchEvent(new MessageEvent(type, { data }));
+		const flags: boolean[] = [];
+		const stop = new Api({ baseUrl: "http://srv", token: "tok" }).subscribe({ onEvent: (_, delayed) => flags.push(delayed) }, 3);
+		const now = Date.now;
+		try {
+			await tick();
+			const ts = now() - 90_000;
+			const finish = (at: number) => emit("run_finished", JSON.stringify({ type: "run_finished", ts: at }));
+			emit("ping", String(ts));
+			finish(ts - 50);
+			finish(ts + 10);
+			Date.now = () => ts + 150_000;
+			emit("ping", String(ts + 15_000));
+			finish(ts + 20_000);
+			finish(ts + 60_000);
+			expect(flags).toEqual([true, false, true, false]);
+		} finally { Date.now = now; stop(); }
+	});
 	test("wake verification requires the new nonce on this stream, not HTTP success, stale pings or a late echo", async () => {
 		const probes: { stream: string; nonce: string }[] = [];
 		let sent = true;
