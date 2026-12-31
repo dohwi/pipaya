@@ -54,7 +54,7 @@ export function chatLaunch(profiles: AcpProfiles, profileId: string): { agent: A
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { modelInstructions?: AcpAgentOptions["modelInstructions"]; standby?: AcpStandby; newChat?: boolean; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; questionGuidance: (available: boolean) => string; autoAllowOnce?: () => boolean; denyRequests?: () => boolean; promptNote?: () => string | null; onAcquire?: () => void; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; guardDispatch?: () => void; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { modelInstructions?: AcpAgentOptions["modelInstructions"]; standby?: AcpStandby; newChat?: boolean; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; questionGuidance: (available: boolean) => string; permissionFallback: () => "once" | "ask" | "deny"; denyRequests?: () => boolean; promptNote?: () => string | null; onAcquire?: () => void; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; guardDispatch?: () => void; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -144,8 +144,9 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { modelInstructions?
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
 			if (allow) return Promise.resolve(allow.optionId);
-			// Unattended schedules must never fall back to a persistent grant.
-			if (input.autoAllowOnce?.()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
+			// Only ask on an explicit interactive fallback. No suitable one-time option means refusal.
+			const fallback = input.permissionFallback();
+			if (fallback !== "ask") return Promise.resolve(fallback === "once" ? allowOnce(req.options)?.optionId ?? null : null);
 			return askPermission(deps.questions, input.sessionId, req, signal);
 		},
 		log: deps.log,

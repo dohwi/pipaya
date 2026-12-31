@@ -51,7 +51,9 @@ A stop sends `session/cancel` and ends the run after at most 0.5 seconds, whethe
 
 A running CLI cannot change its working folder. A requested move waits in `live.acpMove` until the run ends normally.
 
-`SessionManager` checks the owner’s approval mode at execution time. Off applies only to a direct owner turn that started with that preference. CLI Deny and explicit Ask take precedence over Off; only a plain one-time grant is eligible. On reconnect the agent clears a one-time grant back to Ask, retaining explicit restrictions. Unattended schedules have their own policy.
+`SessionManager` records the authenticated composer source and Off opt-in on each in-memory CLI prompt. It selects that source on consumption, carries it only to the same prompt’s account-switch retry, and rechecks the current mode at permission time. Queued peers cannot inherit the owner’s grant. Server mutations keep their separate run-wide checks.
+
+CLI Deny and explicit Ask take precedence over Off. Reconnecting resets a connection-local grant to Ask. If an ordinary ACP request would need a question but `ask_user` is disabled, refuse it without opening a card; muting is not authorization. Always ask remains mandatory. Only plain one-time grants can be automatic. Unattended schedules, verified bridge tools and linked skill reads retain their own checks.
 
 ## The bridge
 

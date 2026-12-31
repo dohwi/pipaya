@@ -1296,11 +1296,9 @@ describe("agent CLI sessions", () => {
 			}
 			expect((await api("PUT", `${path}/acp/approval`, { policy: "ask" })).json.policy).toBe("ask");
 			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
-			await asked(id);
-			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-			expect(q.permission).toBe(true);
-			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
 			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text).toBe("cancelled");
+			expect(app.bus.history({ sessionId: id, after: 0, limit: 200 }).some(e => e.type === "question_requested")).toBe(false);
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
 			await api("DELETE", path);
@@ -1323,15 +1321,9 @@ describe("agent CLI sessions", () => {
 				sessions.evictIdle();
 				expect(sessions.live.has(id)).toBe(false);
 				await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
-				if (expected === "ask") {
-					await asked(id);
-					const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-					expect(q.permission).toBe(true);
-					await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
-				}
 				await untilIdle(id);
 				expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe(expected);
-				expect((await transcript(id)).at(-1).content[0].text).toBe(expected === "deny" ? "cancelled" : "yes");
+				expect((await transcript(id)).at(-1).content[0].text).toBe("cancelled");
 			}
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
@@ -1340,23 +1332,76 @@ describe("agent CLI sessions", () => {
 		expect(sessions.store.cliRestriction(id)).toBeUndefined();
 	}, 15000);
 
-	test("disabling questions never grants CLI permissions, globally or for one chat", async () => {
-		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+	test("legacy and session opt-outs decline instead of asking or granting; restoring questions prompts again", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id as string;
+		const path = `/sessions/${id}`;
 		try {
 			for (const local of [false, true]) {
-				if (local) expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: false } })).status).toBe(200);
+				if (local) expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
 				expect((await api("PUT", "/configuration/tools", { disabled: local ? [] : ["ask_user"] })).status).toBe(200);
-				await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
-				await asked(id);
-				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-				expect(q).toMatchObject({ permission: true, options: ["Allow"] });
-				await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" });
+				expect((await api("POST", `${path}/messages`, { text: "ask permission", interactive: true })).status).toBe(202);
 				await untilIdle(id);
-				expect((await transcript(id)).at(-1).content[0].text).toBe("yes");
+				expect((await transcript(id)).at(-1).content[0].text).toBe("cancelled");
 			}
+			expect(app.bus.history({ sessionId: id, after: 0, limit: 200 }).some(e => e.type === "question_requested")).toBe(false);
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: true } })).status).toBe(200);
+			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+			await asked(id);
+			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(q).toMatchObject({ permission: true, options: ["Allow"] });
+			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+			await untilIdle(id);
+			expect((await transcript(id)).at(-1).content[0].text).toBe("yes");
 		} finally {
-			await api("PUT", "/configuration/tools", { disabled: [] });
-			await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+	});
+
+	test("Off follows an owner follow-up, not the internal prompt ahead of it or automation after it", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			await app.sessions.send(id, { text: "ask permission" });
+			expect((await api("POST", `${path}/messages`, { text: "ask permission", mode: "follow_up", interactive: true })).json.accepted).toBe("follow_up");
+			await untilIdle(id);
+			const callers: Record<string, string>[] = [{ "x-pipaya-automated": "1" }, { [EXTENSION_CALLER_HEADER]: "test-extension" }];
+			for (const headers of callers) {
+				expect((await api("POST", `${path}/messages`, { text: "ask permission", interactive: true }, "test-token", headers)).status).toBe(202);
+				await untilIdle(id);
+			}
+			const pair = await api("POST", "/pairing");
+			const phone = (await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } })).json().token;
+			expect((await api("POST", `${path}/messages`, { text: "ask permission", interactive: true }, phone)).status).toBe(202);
+			await untilIdle(id);
+			const replies = (await transcript(id)).filter(m => m.role === "assistant" && m.stopReason === "stop");
+			expect(replies.map(m => m.content[0].text)).toEqual(["cancelled", "yes", "cancelled", "cancelled", "cancelled"]);
+			expect(app.bus.history({ sessionId: id, after: 0, limit: 200 }).some(e => e.type === "question_requested")).toBe(false);
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+	});
+
+	test("mandatory Always ask takes precedence over a local question opt-out and one-time grants", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "always" })).status).toBe(200);
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
+			await app.sessions.send(id, { text: "warm" });
+			await untilIdle(id);
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).json.policy).toBe("ask");
+			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+			await asked(id);
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions[0]).toMatchObject({ permission: true, options: ["Allow"] });
+			await api("POST", `${path}/abort`);
+			await untilIdle(id);
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
 		}
 	});
 
