@@ -234,8 +234,11 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "noticefit", f"Use the shared notice-actions container on .{row}"))
             if f.name == "MessageList.svelte":
                 marker = re.search(r"\.change-summary\s*\{([^{}]+)\}", nc)
-                if not marker or not all(rule in marker[1] for rule in ("var(--info-soft)", "flex-wrap: wrap", "padding: 4px 8px")):
-                    hits.append((str(f.relative_to(ROOT)), "workdir", "Keep folder changes compact on a distinct surface with room to wrap"))
+                if not marker or not all(rule in marker[1] for rule in ("flex-wrap: wrap", "padding: 4px 8px")):
+                    hits.append((str(f.relative_to(ROOT)), "workdir", "Keep transcript changes compact with room to wrap"))
+                for kind, tone in (("workdir", "info-soft"), ("settings", "bg-hover")):
+                    if not re.search(rf"\.{kind}\s+\.change-summary\s*\{{[^{{}}]*background:[^;{{}}]*var\(--{tone}\)", nc):
+                        hits.append((str(f.relative_to(ROOT)), "workdir", f"Keep {kind} markers on their --{tone} surface"))
                 narrow = re.search(r"@container\s+folder-change\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc)
                 if not narrow or not re.search(r"\.change-summary\s*\{[^{}]*flex-direction:\s*column", narrow[1]):
                     hits.append((str(f.relative_to(ROOT)), "workdir", "Stack paths below the action at narrow chat widths"))
