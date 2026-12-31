@@ -22,13 +22,13 @@ export const ACTIVITY_LABEL: Record<Activity, string> = {
 };
 
 /** The one colour mapping for an activity state: AgentBadge, the sidebar label and the pane header all read it. */
-export const ACTIVITY_TONE: Record<Activity, "neutral" | "ok" | "warn" | "danger" | "accent" | "info"> = {
-	working: "info",
+export const ACTIVITY_TONE = {
+	working: "working",
 	asking: "warn",
 	done: "ok",
 	failed: "danger",
 	idle: "neutral",
-};
+} as const satisfies Record<Activity, string>;
 
 /** The glyph beside a state's count (the sidebar's work status, the headings of its list), so colour is never the only cue. */
 export const ACTIVITY_ICON: Record<Activity, IconName> = {

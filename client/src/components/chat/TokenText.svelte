@@ -132,7 +132,7 @@
 		border-radius: var(--radius-pill);
 	}
 	.mdot[data-activity="working"] {
-		background: var(--info);
+		background: var(--working);
 		animation: tok-dot-pulse var(--anim-working-duration) var(--anim-working-ease) infinite;
 	}
 	.mdot[data-activity="asking"] {

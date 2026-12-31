@@ -248,6 +248,8 @@
 	--ease: cubic-bezier(0.22, 1, 0.36, 1); /* entrance: emphasized-decelerate */
 	--ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15); /* exit: emphasized-accelerate */
 	--ease-std: cubic-bezier(0.2, 0, 0, 1);
+	--working: var(--preset-blue);
+	--working-soft: var(--preset-blue-soft);
 	/* "Working / needs attention" beat, shared by agent logos (AgentBadge), pins and status dots. One duration, one easing, one dim
 	   depth, so every indicator breathes at the same speed whatever its shape; the elements are also pinned to the document timeline
 	   (lib/syncAnim), so they stay in phase. Logo, pin and dot all pulse opacity (no rotation), so the same duration feels the same.
@@ -352,7 +354,8 @@
 	--warn: #f5a524;
 	--danger: #f4616c;
 	--peer: #a78bfa; /* transient session-to-session message pulse (distinct from --warn asking / --info delegate / --ok compute) */
-	--info-soft: rgba(90, 169, 255, 0.16);
+	--info-soft: var(--preset-blue-soft);
+	--preset-blue-soft: rgba(90, 169, 255, 0.16);
 	--ok-soft: rgba(62, 207, 142, 0.14);
 	--warn-soft: rgba(245, 165, 36, 0.14);
 	--danger-soft: rgba(244, 97, 108, 0.14);
@@ -437,7 +440,8 @@
 	--warn: #905600;
 	--danger: #b5212d;
 	--peer: #6d3fd1; /* transient session-to-session message pulse (AA+ on all light surfaces) */
-	--info-soft: rgba(29, 111, 224, 0.1);
+	--info-soft: var(--preset-blue-soft);
+	--preset-blue-soft: rgba(29, 111, 224, 0.1);
 	--ok-soft: rgba(18, 163, 106, 0.1);
 	--warn-soft: rgba(184, 110, 0, 0.1);
 	--danger-soft: rgba(214, 48, 61, 0.09);
@@ -1048,9 +1052,9 @@ kbd {
 	color: var(--danger);
 }
 /* a folded row's count takes the colour of the most urgent state inside (the same tones as the agent badge and the rail pin) */
-.cbadge.info {
-	background: var(--info-soft);
-	color: var(--info);
+.cbadge.working {
+	background: var(--working-soft);
+	color: var(--working);
 }
 .cbadge.ok {
 	background: var(--ok-soft);
@@ -1782,7 +1786,7 @@ dialog[data-closing]::backdrop {
  * Used on the user's prompt bubble and the composer box. --glow-base is the resting border colour.
  */
 .glow-working {
-	--glow: var(--info);
+	--glow: var(--working);
 	--glow-base: var(--border);
 }
 /* extra specificity so it wins over the scoped `.bubble` / `.box` border rules; a steady tinted border, no looping animation */

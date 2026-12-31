@@ -130,6 +130,19 @@ describe("CLI model mentions", () => {
 		expect(none!.accounts).toBeUndefined();
 	});
 
+	test("disabled favorites follow even reference-only models and return to favorites after reset", () => {
+		const regular = { ...model, id: "a/haiku", name: "Haiku" };
+		const reference = { ...model, id: "a/sonnet", name: "Sonnet", cliDelegate: false };
+		const signedOut = { ...model, id: "c/foo", name: "Other", accountSpent: { reason: "auth" as const, until: now + 1 } };
+		const list = [...models, regular, reference, signedOut];
+		const unavailable = rows("", ["a", "b"], list);
+		expect(unavailable.map(r => [r.text, r.group, r.badge])).toEqual([
+			["Haiku", "모델", undefined], ["Sonnet", "모델", "위임 미지원"],
+			["Opus", "모델", "잔량 없음"], ["Other", "모델", "로그인 필요"],
+		]);
+		expect(rows("", [], list)[0]).toMatchObject({ text: "Opus", group: "즐겨찾기" });
+	});
+
 	test("respects server cooldowns, including with no wildcard or usage feed", () => {
 		const cooling = { ...work, accountSpent: { reason: "limit" as const, until: now + 1 } };
 		expect(rows("", [], [cooling, personal])[0]!.model?.id).toBe(personal.id);

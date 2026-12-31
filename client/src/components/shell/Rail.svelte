@@ -23,7 +23,7 @@
 	import { pickProjectWorkdir, setManualProjectWorkdir } from "../../lib/project-workdir-picker";
 	import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectExpandedInRail, projectHomeDir, projectLabel, projectShown, railServerVisible, type RailView } from "../../lib/rail-model";
 	import type { Server } from "../../lib/store.svelte";
-	import { ACTIVITY_LABEL, activityOf, type Activity } from "../../lib/activity";
+	import { ACTIVITY_LABEL, ACTIVITY_TONE, activityOf, type Activity } from "../../lib/activity";
 	import { asWorkdir, connectionState, dirKey, newMenuEntries, orderServers, projectMenuEntries, type MenuEntry } from "../../lib/sidebar-model";
 	import { platformName } from "../../lib/terminal";
 	import { openContextMenu, closeContextMenu } from "../../lib/context-menu";
@@ -127,7 +127,6 @@
 		}
 	}
 	const viewOf = (sec: Section): RailView => ({ ...view, current: sec.current });
-	const tone = (st: Activity) => (st === "working" ? "info" : st === "asking" ? "warn" : st === "done" ? "ok" : "danger");
 	const copy = (text: string) => void copyText(text).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error"));
 	const os = (sec: Section) => platformName(app.links[sec.server.id]?.terminalSupport?.platform);
 	const manualEntry = (sec: Section, root: string) => app.sidebar.overrides(sec.server.id).projects?.find((p) => manualRoot(p.id) === root);
@@ -264,7 +263,7 @@
 			{/if}
 			{#if app.sidebar.isPinned(sec.server.id, d.path)}<PinMark />{/if}
 		</span>
-		{#if n > 0}<Pin count={n} tone={tone(st)} pulse={st === "working"} />{/if}
+		{#if n > 0}<Pin count={n} tone={ACTIVITY_TONE[st]} pulse={st === "working"} />{/if}
 	</button>
 {/snippet}
 
@@ -296,7 +295,7 @@
 			aria-disabled={total ? undefined : "true"}
 		>
 			{@render projectIcon(24)}
-			{#if pcount > 0}<Pin count={pcount} tone={tone(st)} pulse={st === "working"} />{/if}
+			{#if pcount > 0}<Pin count={pcount} tone={ACTIVITY_TONE[st]} pulse={st === "working"} />{/if}
 		</button>
 	{:else}
 		<div class="proj-group" class:shown role="group" aria-label={lbl.name}>
@@ -358,7 +357,7 @@
 						aria-current={cur ? "true" : undefined}
 					>
 						<span class="sico"><Icon name="clock" /></span>
-						{#if cnt > 0}<Pin count={cnt} tone={tone(st)} pulse={st === "working"} />{/if}
+						{#if cnt > 0}<Pin count={cnt} tone={ACTIVITY_TONE[st]} pulse={st === "working"} />{/if}
 					</button>
 				</li>
 			{/if}
@@ -368,7 +367,7 @@
 	<div class="bottom">
 		<button class="nav tap counted" onclick={showWorkStatus} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")} data-tip={workTip}>
 			<Icon name="inbox" />
-			{#if app.workSummary.active}<Pin count={app.workSummary.count} tone={tone(app.workSummary.state)} />{/if}
+			{#if app.workSummary.active}<Pin count={app.workSummary.count} tone={ACTIVITY_TONE[app.workSummary.state]} />{/if}
 		</button>
 		<button class="nav tap" onclick={findChat} aria-label={t("대화 찾기")} data-tip={shortcutTitle(t("대화 찾기"), app.prefs.bindings.findChat)}><Icon name="search" /></button>
 		<!-- the graph view is a place of its own: while it is open, its button is the selected one (no folder is) -->

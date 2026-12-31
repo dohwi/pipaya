@@ -678,6 +678,12 @@
 		(r) => r.id,
 	));
 
+	// Disabled model mentions form a suffix. Keep them visible but out of arrow navigation.
+	const navigableCount = $derived.by(() => {
+		const end = dollar ? menuItems.findIndex(row => row.disabledReason) : -1;
+		return end < 0 ? menuItems.length : end;
+	});
+
 	function syncCaret() {
 		caret = editor?.getSelection().start ?? text.length;
 	}
@@ -721,7 +727,7 @@
 	});
 	// Moving the caret between tokens without changing text can shrink the menu: keep the highlight in bounds.
 	$effect(() => {
-		if (slashIndex >= menuItems.length) slashIndex = 0;
+		if (slashIndex >= navigableCount) slashIndex = 0;
 	});
 
 	async function runSlash(cmd: SlashCommand, arg: string) {
@@ -1238,7 +1244,9 @@
 					return;
 				}
 			}
-			const act = menuKey(e.key, { index: slashIndex, count: menuItems.length, kind: menuKind, shift: e.shiftKey, touch: isTouch() });
+			// Enter/Tab still belong to the open menu when every match is disabled.
+			const count = e.key === "ArrowDown" || e.key === "ArrowUp" ? navigableCount : menuItems.length;
+			const act = menuKey(e.key, { index: slashIndex, count, kind: menuKind, shift: e.shiftKey, touch: isTouch() });
 			// A bound app shortcut wins over moving the menu highlight (nothing is prevented: the app handles it).
 			if (act?.do === "move" && appArrow) return;
 			if (act?.do === "move") {
@@ -1867,7 +1875,7 @@
 				readonly={composerReadonly}
 				placeholder={voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : idleHint}
 				ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
-				ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
+				ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, navigableCount)}
 				onkeydown={onKey}
 				oninput={onEditorInput}
 				onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}

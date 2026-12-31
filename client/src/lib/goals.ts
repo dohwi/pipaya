@@ -1,5 +1,5 @@
 import type { Api } from "./api";
-import type { Activity } from "./activity";
+import { ACTIVITY_TONE, type Activity } from "./activity";
 import { compact } from "./format";
 import { msg, t } from "./i18n";
 import type { Goal, GoalStatus } from "./types";
@@ -23,8 +23,8 @@ export const goalActivity = (s: GoalStatus): Activity | null =>
 	s === "active" ? "working" : s === "blocked" || s === "usage_limited" || s === "budget_limited" ? "asking" : null;
 
 /** Badge tone: the activity colours (working blue, asking amber), green once achieved, grey while paused. */
-export const goalTone = (s: GoalStatus): "info" | "ok" | "neutral" | "warn" =>
-	s === "active" ? "info" : s === "complete" ? "ok" : s === "paused" ? "neutral" : "warn";
+export const goalTone = (s: GoalStatus) =>
+	s === "active" ? ACTIVITY_TONE.working : s === "complete" ? "ok" : s === "paused" ? "neutral" : "warn";
 
 const STOP_HINT: Record<NonNullable<Goal["stopReason"]>, string> = {
 	empty: msg("세 번 연속 응답이 없어 멈췄습니다. 모델 연결을 확인한 뒤 재개하세요."),

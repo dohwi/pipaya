@@ -5,7 +5,7 @@
 	 * The one static label/badge. Use it for every small tag that only displays a state or category
 	 * (activity state, "this device", scope tags, diff kinds, queue mode). Clickable filters are not badges.
 	 *
-	 *  tone     meaning: neutral | ok | warn | danger | accent | info
+	 *  tone     meaning: neutral | ok | warn | danger | accent | info | working
 	 *  variant  soft = tinted fill (default), outline = border only, solid = filled with the accent colour
 	 *  size     sm (18px) for dense rows, md (22px, matches the model field's `.chip`)
 	 *  mono     monospace face, for codes and counts
@@ -21,7 +21,7 @@
 		title,
 		children,
 	}: {
-		tone?: "neutral" | "ok" | "warn" | "danger" | "accent" | "info";
+		tone?: "neutral" | "ok" | "warn" | "danger" | "accent" | "info" | "working";
 		variant?: "soft" | "outline" | "solid";
 		size?: "sm" | "md";
 		mono?: boolean;
@@ -81,6 +81,10 @@
 	}
 
 	/* tone -> colours */
+	.working {
+		--badge-fg: var(--working);
+		--badge-bg: var(--working-soft);
+	}
 	.info {
 		--badge-fg: var(--info);
 		--badge-bg: var(--info-soft);
@@ -118,6 +122,7 @@
 		--badge-fg: var(--text-faint);
 	}
 	.outline.info,
+	.outline.working,
 	.outline.ok,
 	.outline.warn,
 	.outline.danger {

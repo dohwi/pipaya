@@ -1105,7 +1105,7 @@
 	}
 	/* folded counts are bare numbers (muted while idle, coloured for working/done); only states needing attention (asking, failed) keep the tinted circle */
 	:global(:where(.side) .cbadge.neutral),
-	:global(:where(.side) .cbadge.tint:is(.info, .ok)) {
+	:global(:where(.side) .cbadge.tint:is(.working, .ok)) {
 		background: transparent;
 	}
 	:global(:where(.side) .cbadge.neutral) {
@@ -1266,7 +1266,7 @@
 		margin-right: 2px; /* optical: leave about 4px between the glyph ink and digit */
 		flex: none;
 	}
-	.wcount.info { background: var(--info-soft); color: var(--info); }
+	.wcount.working { background: var(--working-soft); color: var(--working); }
 	.wcount.ok { background: var(--ok-soft); color: var(--ok); }
 	.wcount.warn { background: var(--warn-soft); color: var(--warn); }
 	.wcount.danger { background: var(--danger-soft); color: var(--danger); }

@@ -102,7 +102,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   (`--border` #2b2b30, `--border-strong` #3f3f46). The one exception is `--shadow-overlay` (a light-mode whisper) on a **non-modal** floating
   layer over content: `Select`, `RowMenu`, `SlashMenu`, `SendControls`, `FindBar`, `ExtensionFloating`, `SkillPicker`, `.app-tooltip`. A hairline `inset 0 0 0 1px` ring is not elevation.
   `ui-lint` flags `shadow` and `halo`.
-- **Display → Accent color**: six device presets and an anchored custom color popover (saturation/brightness, hue and hex; Apply saves, dismissal discards) drive `--primary` and `--primary-soft` (blue by default). Show theme-specific swatches with a check and the selected name. Show the exact custom swatch and hex value, adjusting only the applied color for theme contrast. Use the selection for primary buttons (including send, the default queue/steer action and answer submission), links, streaming carets, upload and extension progress, and file, mention and split drop targets. Pair solid fills with `--primary-fg` through hover and press. Keep working indicators blue (`--info`), secondary controls and focus neutral (`--accent`), and `--ok`, `--warn`, `--danger`, brand and syntax palettes independent.
+- **Display → Accent color**: six device presets and an anchored custom color popover (saturation/brightness, hue and hex; Apply saves, dismissal discards) drive `--primary` and `--primary-soft` (blue by default). Show theme-specific swatches with a check and the selected name. Show the exact custom swatch and hex value, adjusting only the applied color for theme contrast. Use the selection for primary buttons (including send, the default queue/steer action and answer submission), links, streaming carets, upload and extension progress, and file, mention and split drop targets. Pair solid fills with `--primary-fg` through hover and press. Keep working indicators blue (`--working`), secondary controls and focus neutral (`--accent`), and `--ok`, `--warn`, `--danger`, brand and syntax palettes independent.
 - **Ordinary selection and expansion are neutral.** Use surface, weight or neutral stroke, not `--primary` or `--info`. In account limits, tint the open meter, not the read-only card it came from. Keep activity, links, drop destinations and provider colours distinct.
 - **Focus is an outline, never a halo.** `:focus-visible { outline: 2px solid var(--accent) }`; `outline-offset: 2px` on buttons and switches,
   `-1px` on a bordered input, select, textarea or row (the ring sits on the border: no double border, never clipped by a scrolling parent).
@@ -172,13 +172,13 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   `--fs-2xs`, weight 600, `--text-faint` while idle and the agent badge's state colour otherwise (working, asking, done, failed; badge and handle always match), on a 16px line box so it centres on the 28px tab / 22px chip and never inherits the body's 1.55.
   It sits between the agent badge and the title (4px gaps, the row's own), never after the title. It does not shrink (`flex: none`): a tab
   too narrow for both shows the handle whole and ellipsises the title, while constrained rows (tabs, group chips, sidebar rows, chats dialog) cap it with `--handle-max: 128px` and ellipsis so an unusually long `@name` never overflows its pill.
-  It also carries the activity colour (`working` `--info`, `asking` `--warn`, `done` `--ok`, `failed` `--danger`, idle `--text-faint`) in
+  It also carries the activity colour (`working` `--working`, `asking` `--warn`, `done` `--ok`, `failed` `--danger`, idle `--text-faint`) in
   all four places, so a running conversation uses blue in the tab bar exactly as in the sidebar row; a group chip shows its own state even
   while its group is not the open tab.
-  Keep working session names blue even beside a matching logo, including split panes. Separate activity labels in the tab overview and session details stay neutral.
+  Working always uses theme blue (`--working`, `--working-soft`), never the device accent. This includes handles beside logos, state labels, dots, counts, active goals and graph card rings.
   The graph view keeps full activity colours on its larger name lines (a chat card's 14px name, a dialog row's 13px name): a
   chat's `@name` takes its state colour on the card, in the detail dialog's chat and call rows, and a running subagent card names its
-  caller in `--info` on its live line. A subagent card is one role on one model (the same role on two models is two cards, stacked
+  caller in `--working` on its live line. A subagent card is one role on one model (the same role on two models is two cards, stacked
   together, the model used last on top), so the line from a chat says which model its subagent ran on. 
   What is at rest steps back, one rule for every card (`quietCards`): an idle chat (not working, not asking, nothing new), a
   provider or model with only idle chats under it, a role that runs nothing and is called only by resting chats, a role's card on a

@@ -7,7 +7,7 @@
 	 *
 	 *  kind   pin  = a pinned folder, file, tab or account
 	 *         goal = the conversation has a goal (AgentBadge, wherever the agent's logo is drawn)
-	 *  tone   matches the host icon's activity hue (info / warn / ok / danger) when active, mixed 72% with `--pinned` so
+	 *  tone   matches the host icon's activity hue (working / warn / ok / danger) when active, mixed 72% with `--pinned` so
 	 *         the 9px mark stays unified with the logo and `@name` yet crisper/deeper than the logo in both themes.
 	 *         `neutral` (idle icons, folders, terminals, groups) uses `--pinned`.
 	 *  inline standalone beside a text label, with no icon to notch.
@@ -28,7 +28,7 @@
 		label,
 	}: {
 		kind?: "pin" | "goal";
-		tone?: "neutral" | "info" | "warn" | "ok" | "danger" | "accent";
+		tone?: "neutral" | "working" | "warn" | "ok" | "danger" | "accent";
 		quiet?: boolean;
 		inline?: boolean;
 		label?: string;
@@ -72,8 +72,8 @@
 	}
 	/* Active state hue: unified with the logo and @name, lifted 28% toward --pinned (brighter on dark, deeper on light)
 	   so the small mark reads slightly bolder than the logo and never fades when the logo pulses. */
-	.t-info {
-		color: color-mix(in srgb, var(--info) 72%, var(--pinned));
+	.t-working {
+		color: color-mix(in srgb, var(--working) 72%, var(--pinned));
 	}
 	.t-warn {
 		color: color-mix(in srgb, var(--warn) 72%, var(--pinned));
