@@ -182,15 +182,14 @@
 		display: flow-root;
 		margin-right: -8px; /* the row wash extends 8px past the content; keep it inside the animated clip */
 		padding-right: 8px;
-		padding-bottom: var(--section-gap, 0px);
 	}
 	/* Reveal a lone chat from its centre so the clip reaches the icon and text together. */
 	.fold:has(> :global(.tab:only-child)) {
 		align-content: unsafe center;
 	}
 	/* An open folder keeps 8px before the next block (this 4px + the next header's 4px). */
-	.dirblock:not(.inproj):not(:last-child):not(:has(+ :global(.dirblock.nested))) {
-		--section-gap: 4px;
+	.dirblock:not(.inproj):not(:last-child):not(:has(+ :global(.dirblock.nested))) > .fold {
+		padding-bottom: 4px;
 	}
 	.dir.grabbable {
 		cursor: grab;
@@ -361,19 +360,10 @@
 	.guide {
 		left: -9px; /* same axis after the single 20px step */
 		top: calc(-1 * var(--bridge));
-		height: calc(var(--mid) + var(--bridge) - 4px); /* empty or folded: stop at the heading elbow */
+		height: calc(var(--mid) + var(--bridge) - 4px); /* stop at the folder elbow, regardless of its chats */
 	}
 	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
 		height: auto;
-	}
-	/* Turn into the final conversation, one column beyond the heading elbow.
-	   Its 1px row margin and any section gap are outside the connector. */
-	:global(.srv:not(.dirdrag)) .dirblock:not(:has(+ :global(.dirblock.subhead))):has(> .fold) > .guide {
-		height: auto;
-		width: 30px; /* heading elbow (10px) + one child step (20px) */
-		bottom: calc(var(--mid) + 1px + var(--section-gap, 0px));
-		border-bottom: 1px solid var(--tree-line);
-		border-bottom-left-radius: var(--radius-xs);
 	}
 	.guide::after {
 		content: "";

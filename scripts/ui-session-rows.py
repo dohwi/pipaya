@@ -83,7 +83,7 @@ CHECK = """rows => {
 
 def check_guide(page):
     # A bounding box can be correct even when a row wash covers the line. Check the
-    # painted trunk through the hovered row and the return into the final chat.
+    # painted trunk through the hovered row and its last elbow at the folder heading.
     page.evaluate("""() => {
         const link = demo.links.demo;
         const paths = ['/work', '/work/a', '/work/b'];
@@ -100,8 +100,9 @@ def check_guide(page):
     page.evaluate('() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(()=>{})))')
     guide = last.locator('.guide').bounding_box()
     trunk = root.locator('.trunk').bounding_box()
-    row = last.locator('.item').bounding_box()
-    x, y = round(guide['x']), round(row['y'] + row['height']/2) - 1
+    heading = last.locator('.dir').bounding_box()
+    chat = last.locator('.item').bounding_box()
+    x, y = round(guide['x']), round(heading['y'] + heading['height']/2) - 1
     start = round(trunk['y']) + 2
     image = Image.open(BytesIO(page.screenshot())).convert('RGB')
     color = image.getpixel((x, start))
@@ -109,8 +110,8 @@ def check_guide(page):
     def ink(i, j):
         return max(abs(a-b) for a, b in zip(image.getpixel((i, j)), color)) < 20
     assert all(ink(x, j) for j in range(start, y-5)), 'interrupted folder guide'
-    assert all(ink(i, y) for i in range(x+6, x+29)), 'missing final elbow'
-    assert not ink(x, y+3), 'guide overhang'
+    assert all(ink(i, y) for i in range(x+5, x+10)), 'missing final elbow'
+    assert not any(ink(x, j) for j in range(y+2, round(chat['y'] + chat['height']))), 'guide extends into chat'
 
 
 with sync_playwright() as pw:

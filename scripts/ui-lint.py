@@ -223,8 +223,8 @@ def main():
                 if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
             if f.name in {"DirBlock.svelte", "ProjectBlock.svelte"}:
-                if f.name == "DirBlock.svelte" and not re.search(r"\.guide\s*\{[^{}]*bottom:\s*calc\([^;]+--section-gap[^{}]*border-bottom:\s*1px solid var\(--tree-line\)", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Turn the expanded guide into the final chat before the section gap"))
+                if f.name == "DirBlock.svelte" and re.search(r"\.dirblock[^{}]*:has\([^{}]*\.fold\)[^{}]*>\s*\.guide\s*\{", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End the folder guide at the heading independently of its chats"))
                 # One inset for the child heading and its whole list, never one per path component.
                 if f.name == "DirBlock.svelte" and not re.search(r"\.relative\s+\.leaf\s*\{[^{}]*flex-shrink:\s*0\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Shorten the parent path before the folder name"))
