@@ -172,11 +172,11 @@ describe("update offers and Android install results", () => {
 			.replace('import("@tauri-apps/plugin-process")', 'Promise.reject(new Error("restart"))');
 		const js = new Bun.Transpiler({ loader: "ts" }).transformSync(ts);
 		const events = new EventTarget();
-		const doc = Object.assign(events, { visibilityState: "visible" });
+		const doc = Object.assign(events, { visibilityState: "visible", focused: true, platform: "desktop" });
 		const server = { available: false, withApp: true, progressLabel: "", error: "", apply: async () => "updated" };
-		const create = new Function("serverUpdater", "$state", "isTauri", "localStorage", "document", "t", "LocalizedError", "prepareUpdateWindows", "flushUpdateDrafts", `${js}\nreturn updater;`);
+		const create = new Function("serverUpdater", "$state", "isTauri", "localStorage", "document", "t", "LocalizedError", "prepareUpdateWindows", "flushUpdateDrafts", `const notificationPlatform = () => document.platform; const attended = () => document.visibilityState === "visible" && document.focused;\n${js}\nreturn updater;`);
 		const saves = { windows: true, drafts: true, prepared: false, flushed: false };
-		const app = create(server, (v: unknown) => v, () => false, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s, Error, async () => { saves.prepared = true; return saves.windows; }, async () => { saves.flushed = true; return saves.drafts; });
+		const app = create(server, (v: unknown) => v, () => true, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s, Error, async () => { saves.prepared = true; return saves.windows; }, async () => { saves.flushed = true; return saves.drafts; });
 		app.desktopTarget = () => ({ checked: true, local: null, sending: false });
 		app.phase = "downloading";
 		return { app, doc, saves, server };
@@ -201,6 +201,50 @@ describe("update offers and Android install results", () => {
 		expect(app.visible).toBe(true);
 		app.setNotify(true);
 		expect(fixture(storage).app.notify).toBe(true);
+	});
+
+	test("a desktop startup offer waits for both visibility and focus in either restore order, then opens once", () => {
+		for (const focusFirst of [true, false]) {
+			const { app, doc } = fixture();
+			doc.visibilityState = "hidden";
+			doc.focused = false;
+			app.found("2.0.0", false);
+			expect(app.phase).toBe("available");
+			expect(app.visible).toBe(false);
+			if (focusFirst) doc.focused = true;
+			else doc.visibilityState = "visible";
+			app.resumeOffer();
+			expect(app.visible).toBe(false);
+			doc.focused = true;
+			doc.visibilityState = "visible";
+			app.resumeOffer();
+			expect(app.visible).toBe(true);
+			app.dismiss();
+			app.resumeOffer();
+			expect(app.visible).toBe(false);
+		}
+	});
+
+	test("manual and mobile offers stay immediate; disabling a pending notification keeps it in settings", () => {
+		for (const manual of [true, false]) {
+			const { app, doc } = fixture();
+			doc.focused = false;
+			if (!manual) doc.platform = "android";
+			app.found("2.0.0", manual);
+			expect(app.visible).toBe(true);
+		}
+		for (const disable of ["setAuto", "setNotify"]) {
+			const { app, doc } = fixture();
+			doc.focused = false;
+			app.found("2.0.0", false);
+			expect(app.visible).toBe(false);
+			app[disable](false);
+			doc.focused = true;
+			app.resumeOffer();
+			expect(app.visible).toBe(false);
+			app.showOffer();
+			expect(app.visible).toBe(true);
+		}
 	});
 
 	test("only a completed check can report up to date", () => {
