@@ -141,10 +141,10 @@
 			display: inline-flex;
 		}
 	}
-	/* Match the action pitch whenever the logo is visible; don't indent a text-only trigger. */
+	/* Align the 16px logo with the 38px Lock button only when Lock is visible. */
 	@container model-slot (min-width: 100px) {
-		.model-slot > :global(.trigger.inline:has(.mlogo)) {
-			padding-left: var(--composer-logo-inset);
+		:global(.tools:not(.compact-tools)) .model-slot > :global(.trigger.inline:has(.mlogo)) {
+			padding-left: 11px;
 		}
 	}
 	@container model-slot (min-width: 200px) {

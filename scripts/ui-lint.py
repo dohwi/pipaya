@@ -32,7 +32,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
   workdir   distinguish working folder changes from tool rows even when paths wrap
   rowfit    session branch / parent label shrink together; preserve sidebar depth; work-status logos span both lines
-  draftfit  both action groups share a gap; folded Send keeps its space and Mic moves one pitch
+  draftfit  share the action gap except beside the compact model label; Mic replaces folded Send
   footerfit center the footer group by default; empty metrics must not push the button to the edge
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
@@ -257,7 +257,9 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "footerfit", "Collapse empty metrics independently of footer alignment"))
             if f.name == "Composer.svelte":
                 if not re.search(r"\.tools,\s*\.send-slot,\s*\.end-actions\s*\{[^{}]*\bgap:\s*var\(--composer-action-gap\)", nc):
-                    hits.append((str(f.relative_to(ROOT)), "draftfit", "Match the action gap on both sides of the composer"))
+                    hits.append((str(f.relative_to(ROOT)), "draftfit", "Match the standalone action gaps on both sides"))
+                if not re.search(r"\.tools\.compact-tools\s*\{[^{}]*\bgap:\s*4px;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "draftfit", "Keep Attach 4px from the adjacent model picker"))
                 for m in re.finditer(r"\.slot\.folded[^{}]*\.voice\)\s*\{([^{}]*)\}", nc):
                     if not re.search(r"translate:\s*calc\(100%\s*\+\s*var\(--composer-action-gap\)\)", m[1]):
                         hits.append((str(f.relative_to(ROOT)), "draftfit", "Move Mic across its full gap into folded Send"))
