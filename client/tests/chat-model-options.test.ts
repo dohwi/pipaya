@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { chatModelOptions, modelGroups } from "../src/lib/chat-model-options";
+import { chatModelOptions, modelGroups, withModelLimits } from "../src/lib/chat-model-options";
+import type { AccountLimits } from "../src/lib/account-limits";
 import type { ModelInfo } from "../src/lib/types";
 
 const m = (provider: string, id: string, name: string, extra: Partial<ModelInfo> = {}) => ({ provider, id, name, configured: true, ...extra }) as ModelInfo;
@@ -81,4 +82,27 @@ test("groups actual CLIs together before APIs, then by configuration and name", 
 	]), "en");
 	expect(groups.map(g => g.name)).toEqual(["Antigravity", "B", "acp-codex", "CLIProxy", "A"]);
 	expect(groups[0].models.map(m => m.name)).toEqual(["New", "Old"]);
+});
+
+test("picker and mentions use the same available accounts and restore them at reset", () => {
+	const auto = m("acp-claude", "*/opus", "Opus", { acpAuto: true });
+	const work = { ...auto, id: "work/opus", acpAuto: false };
+	const home = { ...work, id: "home/opus" };
+	const full = (profileId: string): [string, AccountLimits] => ["acp-claude\0" + profileId, { profileId, agent: "claude", status: "ok",
+		windows: [{ id: "seven_day_opus", label: "Weekly · Opus", usedPercent: 100, windowMinutes: 10080, resetsAt: 1500 }] }];
+	const readings = new Map([full("work")]);
+	const rows = all([auto, work, home]);
+	expect(withModelLimits(rows, readings, 1000)[0]).toMatchObject({ model: auto, ready: [home], blocked: undefined });
+	expect(withModelLimits(all([work, home]), readings, 1000)[0]!.model.id).toBe(home.id);
+	readings.set(...full("home"));
+	expect(withModelLimits(rows, readings, 1000)[0]).toMatchObject({ ready: [], blocked: "잔량 없음" });
+	expect(withModelLimits(rows, readings, 1500)[0]!.ready).toEqual([work, home]);
+	expect(withModelLimits(all([auto, work, { ...home, available: false }]), readings, 1000)[0]!.blocked).toBe("잔량 없음");
+	expect(withModelLimits(all([auto]))[0]!.blocked).toBeUndefined();
+});
+
+test("unavailable models retain distinct reasons and missing readings do not block a model", () => {
+	const rows = all([m("api", "missing", "Missing", { available: false }), m("api", "key", "Key", { configured: false }),
+		{ ...cli("a/x", "X"), accountSpent: { reason: "auth" as const, until: 2000 } }, cli("b/y", "Y")]);
+	expect(withModelLimits(rows, undefined, 1000).map(o => o.blocked)).toEqual(["불러오지 못함", "키 없음", "로그인 필요", undefined]);
 });

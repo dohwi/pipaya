@@ -225,6 +225,7 @@ export const en: Record<string, string> = {
 	"잔량 조회 실패": "Could not load account limits",
 	"잔량 다시 조회": "Retry account limits",
 	"계정 {n}": "Account {n}",
+	"선택 불가": "Unavailable",
 	"잔량 없음": "Limit reached",
 	"{name} 계정 선택": "Choose account for {name}",
 	"잔량 정보 없음": "Allowance unavailable",
