@@ -35,6 +35,7 @@
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
+	import { outsideCode } from "@shared/mention-code";
 	import { modelQuery } from "@shared/model-mentions";
 	import { accountUsage } from "../../lib/account-limit-view.svelte";
 	import { modelRows } from "../../lib/model-mentions";
@@ -56,6 +57,7 @@
 	import VoiceRecording from "./VoiceRecording.svelte";
 	import AttachmentStrip from "./AttachmentStrip.svelte";
 	import QueuedList from "./QueuedList.svelte";
+	import { mcpSummary } from "../../lib/mcp-server";
 	import StatusLine from "./StatusLine.svelte";
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
 	import SlashMenu from "./SlashMenu.svelte";
@@ -540,6 +542,28 @@
 	// Built-in prompt templates (`/prompt:name`) follow the skills.
 	let templateList = $state<{ name: string; description: string }[]>([]);
 	const templateMatches = $derived(slashQuery !== null && slashScope?.templates ? matchTemplates(templateList, slashQuery) : []);
+	// Share one snapshot with the footer; never offer another connection's servers during a switch.
+	let mcp = $state.raw<{ key: string; summary: ReturnType<typeof mcpSummary> } | null>(null);
+	$effect(() => {
+		const key = app.serverId;
+		const api = app.api;
+		app.mcpTick;
+		if (!key || !api || app.net !== "online") return;
+		return abortable((signal) => api.mcp(signal), {
+			ok: (info) => (mcp = { key, summary: mcpSummary(info) }),
+			fail: () => (mcp = null),
+		});
+	});
+	const mcpHere = $derived(mcp && mcp.key === app.serverId && app.net === "online" ? mcp.summary : null);
+	// An installed extension owning /mcp: keeps its existing command semantics.
+	let extensionOwnsMcp = $state(false);
+	const mcpServers = $derived(extensionOwnsMcp ? [] : mcpHere?.servers ?? []);
+	const mcpEntries = $derived(mcpServers.map(s => ({
+		prefix: "mcp", name: s.name, description: s.label === s.name ? t("도구 {n}개", { n: s.count }) : s.label,
+	})));
+	const mcpMatches = $derived(slashToken && app.prefs.mcpAutocomplete && mcpEntries.length && outsideCode(text.slice(0, caret), [slashToken.start]).has(slashToken.start)
+		? matchFamilyEntries(mcpEntries, slashToken.query)
+		: []);
 	// Commands server extensions find at run time (`/prefix:name`) follow the templates.
 	type FamilyEntry = { prefix: string; label: string; name: string; description: string; args?: string };
 	let familyList = $state<FamilyEntry[]>([]);
@@ -550,6 +574,7 @@
 		const entries = [
 			...commandList.map((command) => ({ command })),
 			...skillMatches.map((skill) => ({ skill })),
+			...mcpMatches.map((mcp) => ({ mcp })),
 			...templateMatches.map((template) => ({ template })),
 			...familyMatches.map((family) => ({ family })),
 			...(acp && slashToken?.start === 0 ? matchCliCommands(acp.commands, slashToken.query, commandNames) : []),
@@ -578,8 +603,11 @@
 		app.serverExtensionsTick;
 		if (!familiesWanted || !api || app.net !== "online") return;
 		return abortable((signal) => api.commandFamilies(cwd, signal), {
-			ok: (r) => (familyList = r.families.flatMap((f) => f.entries.map((e) => ({ prefix: f.prefix, label: f.label ?? f.prefix, name: e.name, description: e.description ?? "", ...(e.args ? { args: e.args } : {}) })))),
-			fail: () => (familyList = []),
+			ok: (r) => {
+				extensionOwnsMcp = r.families.some(f => f.prefix === "mcp");
+				familyList = r.families.flatMap((f) => f.entries.map((e) => ({ prefix: f.prefix, label: f.label ?? f.prefix, name: e.name, description: e.description ?? "", ...(e.args ? { args: e.args } : {}) })));
+			},
+			fail: () => { familyList = []; extensionOwnsMcp = false; },
 		});
 	});
 	$effect(() => {
@@ -674,7 +702,7 @@
 					? (dollar ? visibleModels : mentionRows(atMatches))
 					: argSuggestions
 						? optionRows(argSuggestions.options)
-						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it || "cli" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
+						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "mcp" in it || "family" in it || "cli" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
 		(r) => r.id,
 	));
 
@@ -854,6 +882,7 @@
 		const cmd = slashList[index];
 		if (!cmd || !slashToken) return;
 		if ("skill" in cmd) return void applyMention(slashToken, `/${SKILL_PREFIX}${cmd.skill.name} `);
+		if ("mcp" in cmd) return void applyMention(slashToken, `/mcp:${cmd.mcp.name} `);
 		if ("template" in cmd) return void applyMention(slashToken, `/${PROMPT_PREFIX}${cmd.template.name} `);
 		if ("cli" in cmd) return void applyMention(slashToken, `/${cmd.cli.name} `);
 		if ("family" in cmd) return void applyMention(slashToken, `/${cmd.family.prefix}:${cmd.family.name} `);
@@ -1375,7 +1404,7 @@
 		return !!p && (!p.cmd.needsChat || Boolean(pane.id));
 	});
 	const slashArgValues = $derived(argumentValuesOf(text));
-	const parts = $derived(tokenizeComposer(text, { modelLabel: ref => modelRefName(app.models, ref), slashCommands: slashCommandNames, slashArgs: slashArgValues, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, files: attached.files.length, paths: pickedPaths }));
+	const parts = $derived(tokenizeComposer(text, { modelLabel: ref => modelRefName(app.models, ref), slashCommands: slashCommandNames, slashArgs: slashArgValues, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mcpServers, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, files: attached.files.length, paths: pickedPaths }));
 
 	function insertAttachmentToken(token: string) {
 		const pos = editor?.isFocused() ? editor.getSelection().start : caret;
@@ -1844,7 +1873,7 @@
 		{#if scheduling}
 			<ScheduleSheet ask={scheduling.ask} newChat={!pane.id} blocked={submitBusy ? null : scheduleBlocked} onsubmit={scheduleDraft} onclose={closeSchedule} />
 		{:else if slashOpen}
-			<SlashMenu items={menuItems} {expandedModel} ontoggleaccounts={toggleAccounts} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : dollar ? msg("모델") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
+			<SlashMenu items={menuItems} {expandedModel} ontoggleaccounts={toggleAccounts} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : dollar ? msg("모델") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? mcpMatches.length ? msg("스킬, MCP 서버, 프롬프트 템플릿") : msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
 		{#if hasQueue}
 			<!-- keyed by session: a height pulled in one conversation does not carry over when the pane switches to another.
@@ -1976,7 +2005,7 @@
 			{/each}
 		</div>
 	{/if}
-	<ExtensionPart part="statusline"><Guard name="statusline" shape="line"><StatusLine /></Guard></ExtensionPart>
+	<ExtensionPart part="statusline"><Guard name="statusline" shape="line"><StatusLine {mcpHere} /></Guard></ExtensionPart>
 	<ExtensionMount slot="composer.bottom" props={{ paneId: pane.id }} />
 </div>
 

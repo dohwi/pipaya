@@ -37,10 +37,11 @@ export interface MenuRow {
 	canMoveDown?: boolean;
 }
 
-/** A built-in command, a skill (`/skill:name`), a prompt template (`/prompt:name`) or a command found by a server extension (`/prefix:name`). */
+/** A built-in command, a skill (`/skill:name`), an MCP server (`/mcp:name`), a prompt template (`/prompt:name`) or a command found by a server extension (`/prefix:name`). */
 export type SlashEntry =
 	| { command: { name: string; aliases?: readonly string[]; args?: string; desc: string; disabledReason?: string } }
 	| { skill: { name: string; description: string } }
+	| { mcp: { name: string; description: string } }
 	| { cli: AcpState["commands"][number] }
 	| { template: { name: string; description: string } }
 	| { family: { prefix: string; label: string; name: string; description: string; args?: string } };
@@ -75,12 +76,13 @@ export const PROMPT_PREFIX = "prompt:";
  * Skills keep bare names (`orchestrate`) for backward compatibility with stored/synced `favSkills`;
  * commands use `/<name>` (`/model`), prompt templates `prompt:<name>`, and extension families `ext:<prefix>:<name>`.
  * None of these namespaces can collide: skill names are `[a-z0-9-]+`, commands start with `/`,
- * templates carry a single `:` (`prompt:`), and extension families carry two (`ext:<prefix>:`).
+ * templates and MCP servers carry a single `:` (`prompt:`, `mcp:`), and extension families carry two (`ext:<prefix>:`).
  */
 export function slashPinKey(entry: SlashEntry): string {
 	if ("skill" in entry) return entry.skill.name;
 	if ("command" in entry) return `/${entry.command.name}`;
 	if ("cli" in entry) return `cli:${entry.cli.name}`;
+	if ("mcp" in entry) return `mcp:${entry.mcp.name}`;
 	if ("template" in entry) return `${PROMPT_PREFIX}${entry.template.name}`;
 	return `ext:${entry.family.prefix}:${entry.family.name}`;
 }
@@ -193,6 +195,12 @@ export function slashRows(entries: readonly SlashEntry[], selectedSkills?: Reado
 				group: starred && !picked ? favGroup : msg("스킬"),
 				pinned: starred,
 				pinKey,
+			};
+		}
+		if ("mcp" in it) {
+			return {
+				id: pinKey, icon: "plug", text: slash(pinKey), desc: it.mcp.description, accent: true,
+				group: starred ? favGroup : msg("MCP 서버"), pinned: starred, pinKey,
 			};
 		}
 		if ("template" in it) {

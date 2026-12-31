@@ -29,6 +29,7 @@ Display → Chat appearance / Footer and Input → Open chat / Terminal start co
 | `language` | `"system"` or a tag the device lists under "Languages it can show" (`"ko"`, `"en"`, or a language-pack tag) |
 | `sound` · `volume` | boolean · 0–200 (100 = base loudness) |
 | `uiScale` | 50–200 in steps of 10 (whole-app zoom, percent) |
+| `mcpAutocomplete` | boolean, on by default. Device → Input → MCP server autocomplete. Only affects suggestions, not manually typed `/mcp:name` references. |
 | `sendKey` | `"enter"` or `"mod-enter"` (Ctrl/⌘+Enter sends) |
 | `cliRunningEnter` | Send during a CLI run: `"steer"` or `"queue"` |
 | `runningEnter` | Send during a non-CLI run: `"steer"` or `"queue"` |

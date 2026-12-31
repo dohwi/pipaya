@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { mcpSummary } from "../../lib/mcp-server";
 	import { onSecond } from "../../lib/visible-clock";
 	import { abortable } from "../../lib/abortable";
 	import { localeTag, t } from "../../lib/i18n";
@@ -123,19 +124,7 @@
 				].join("\n")
 			: "",
 	);
-	// MCP servers connected to this server and the tools they add. Shown dimmed when none is connected, like the other items.
-	let mcp = $state<{ key: string; ready: number; tools: number; failed: number; total: number } | null>(null);
-	$effect(() => {
-		const key = app.serverId ?? "";
-		const api = app.api;
-		app.mcpTick;
-		if (!api) return;
-		return abortable((signal) => api.mcp(signal), {
-			ok: (r) => (mcp = { key, ready: r.ready, tools: r.tools, failed: r.servers.filter(s => s.status === "error").length, total: r.servers.length }),
-			fail: () => { if (mcp?.key === key) mcp = null; },
-		});
-	});
-	const mcpHere = $derived(mcp && mcp.key === (app.serverId ?? "") ? mcp : null);
+	let { mcpHere }: { mcpHere: ReturnType<typeof mcpSummary> | null } = $props();
 	const mcpTip = $derived(
 		mcpHere
 			? [

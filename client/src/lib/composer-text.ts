@@ -1,3 +1,4 @@
+import { mcpMentions } from "@shared/mcp-mentions";
 import { modelMentions } from "@shared/model-mentions";
 import { splitQuote } from "./quote";
 
@@ -176,6 +177,7 @@ export interface Known {
 	/** `prefix:name` of the command-family entries (`/snip:review`) that exist */
 	commands: readonly string[];
 	skills: readonly { name: string }[];
+	mcpServers?: readonly { name: string }[];
 	/** Tokens an extension offers after `@` (without the `@`) */
 	mentions: readonly string[];
 	/** How many images are attached (#image1..#imageN are valid) */
@@ -192,7 +194,7 @@ export interface Known {
 
 /** A run of composer text: plain, or a token drawn as an inline chip matching TokenText. */
 export type ComposerPart = {
-	kind: "text" | "model" | "mention" | "image" | "attachment" | "file" | "skill" | "prompt" | "command";
+	kind: "text" | "model" | "mention" | "image" | "attachment" | "file" | "skill" | "prompt" | "command" | "mcp";
 	text: string;
 	name?: string;
 };
@@ -206,13 +208,18 @@ const MIRROR_CALL = /^\/(?:skill|prompt):([a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9
  * `/prompt:name`, `/prefix:name`). Adjacent plain runs are merged so the DOM renderer sees minimal text nodes.
  */
 export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
-	const refs = modelMentions(text);
+	const refs: { start: number; text: string; ref: string; mcp?: boolean }[] = modelMentions(text);
+	if (known.mcpServers?.length && text.includes("/mcp:")) {
+		const names = new Set(known.mcpServers.map(s => s.name));
+		for (const m of mcpMentions(text)) if (names.has(m.ref)) refs.push({ ...m, mcp: true });
+		refs.sort((a, b) => a.start - b.start);
+	}
 	if (!refs.length) return tokenizeComposerPlain(text, known);
 	const parts: ComposerPart[] = [];
 	let pos = 0;
-	for (const { start, text: token, ref } of refs) {
+	for (const { start, text: token, ref, mcp } of refs) {
 		if (pos < start) parts.push(...tokenizeComposerPlain(text.slice(pos, start), known, pos === 0));
-		parts.push({ kind: "model", text: token, name: known.modelLabel?.(ref) ?? ref });
+		parts.push(mcp ? { kind: "mcp", text: token, name: ref } : { kind: "model", text: token, name: known.modelLabel?.(ref) ?? ref });
 		pos = start + token.length;
 	}
 	if (pos < text.length) parts.push(...tokenizeComposerPlain(text.slice(pos), known, pos === 0));

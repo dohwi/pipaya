@@ -31,6 +31,7 @@ export const DEVICE_PREF_SPECS = {
 	uiScale: { kind: "num", min: 50, max: 200 },
 	expandWork: { kind: "bool" },
 	holdToQueue: { kind: "bool" },
+	mcpAutocomplete: { kind: "bool" },
 	mentionClick: { kind: "enum", values: ["peek", "open"] },
 	graphClick: { kind: "enum", values: ["peek", "open"] },
 	noticeClick: { kind: "enum", values: ["peek", "open"] },

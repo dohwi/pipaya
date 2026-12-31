@@ -185,6 +185,17 @@ describe("splitTokens", () => {
 
 describe("tokenizeComposer", () => {
 	const known = { commands: ["prompt:daily", "snip:fix"], skills: [{ name: "review" }], mentions: ["미나"], images: 2, paths: ["LICENSE", "src/a.ts"] };
+	test("MCP picks keep surrounding text and mark only connected IDs alongside other tokens", () => {
+		const text = "이걸 /mcp:Br 확인";
+		const caret = text.indexOf(" 확인");
+		const picked = replaceMention(text, caret, slashAt(text, caret)!, "/mcp:Browser_2 ");
+		expect(picked.text).toBe("이걸 /mcp:Browser_2 확인");
+		const raw = "/mcp:Browser_2로 $[p/m] /mcp:gone ` /mcp:Browser_2 ` /skill:review";
+		const parts = tokenizeComposer(raw, { ...known, mcpServers: [{ name: "Browser_2" }] });
+		expect(parts.map(p => p.text).join("")).toBe(raw);
+		expect(parts.filter(p => p.kind !== "text").map(p => p.kind)).toEqual(["mcp", "model", "skill"]);
+		expect(parts[0]).toEqual({ kind: "mcp", name: "Browser_2", text: "/mcp:Browser_2" });
+	});
 	test("splits all known token kinds, keeps particles outside, and distinguishes prompts from skills", () => {
 		expect(tokenizeComposer("#image1 #LICENSE #src/b.ts @미나랑 /skill:review로 /prompt:daily /snip:fix #nope", known)).toEqual([
 			{ kind: "image", text: "#image1", name: "1" },

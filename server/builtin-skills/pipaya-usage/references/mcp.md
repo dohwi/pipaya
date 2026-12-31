@@ -2,6 +2,8 @@
 
 MCP (Model Context Protocol) servers are configured on the pipaya server (`settings.mcp_servers` in SQLite) and shared across all sessions. Connected servers expose their tools as `mcp_<server>_<tool>` (up to 200 per server).
 
+Type `/mcp:` anywhere after whitespace or at the start of a message to pick a connected MCP server by ID. A reference such as `/mcp:docs` identifies the server; it neither calls a tool nor grants permission. When asked to use it, scope discovery to that server. Device → Input can turn off these suggestions without disabling manual references.
+
 Native sessions use `mcp_search` when there are more than 15 active tools or their names, descriptions and compact parameter schemas exceed 12,000 UTF-8 bytes. Browse grouped names with no arguments. `server` limits both search and load to one server; `query` filters summaries. Follow `offset` for more. Load only what the next steps need: `mcp_search(server: "docs", load: ["find", "read"])` or `mcp_search(load: ["mcp_docs_find"])`. Tools are callable from the next step. For guide recovery use `mcp_search(server: "docs", guidesOnly: true)` without changing the selection; `loadServer` also loads the entire server.
 
 Use `reset: true` alone to release on-demand schemas, or with `load` to switch tasks in one call. Explicit selections, history, and guide receipts stay intact. A replacement with unknown tools or a batch exceeding the 128 remote schemas per session (including explicit selections) leaves the selection unchanged. Discovery is not capped by session slots.
