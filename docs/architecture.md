@@ -43,7 +43,7 @@ Account limits are memory-only. Ordinary reads join any refresh already running;
 
 ### Goal continuation
 
-`goals.ts` keeps the latest agent checkpoint outside the transcript. The next API run or CLI prompt gets the verified progress and next step as escaped notes, not instructions or consent. A checkpoint never starts a turn or rewrites an in-flight prompt. Three consecutive empty automatic runs or three identical replies without other work stop the loop. Reading the goal or repeating the same checkpoint does not count as work. The server records a reason code rather than copying errors into the goal; the client explains it after refetching on `goals_updated` or reconnect.
+`goals.ts` keeps the latest agent checkpoint outside the transcript. The next API run or CLI prompt gets the verified progress and next step as escaped notes, not instructions or consent. A checkpoint never starts a turn or rewrites an in-flight prompt. A user revision detaches the old run from the new objective: it cannot charge usage, recreate a cleared goal or transfer its failure. Explicit stop and shutdown still take precedence. Three consecutive empty automatic runs or three identical replies without other work stop the loop. Reading the goal or repeating the same checkpoint does not count as work. The server records a reason code rather than copying errors into the goal; the client explains it after refetching on `goals_updated` or reconnect.
 
 ### Model instructions
 

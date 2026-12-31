@@ -244,6 +244,10 @@ export class GoalManager {
 
 	/** User/API `PUT /sessions/:id/goal`: create a new goal, edit an unfinished one in place, or replace unconditionally. */
 	put(sessionId: string, input: PutGoalInput): GoalRecord {
+		return this.setGoal(sessionId, input, false);
+	}
+
+	private setGoal(sessionId: string, input: PutGoalInput, fromAgent: boolean): GoalRecord {
 		const session = this.host.session(sessionId);
 		if (!session) throw notFound(`session "${sessionId}" not found`);
 		const objective = cleanObjective(input.objective);
@@ -272,8 +276,8 @@ export class GoalManager {
 			this.consecutiveLimitAborts.delete(sessionId);
 			this.budgetReported.delete(sessionId);
 			if (this.host.isRunning(sessionId)) {
-				this.attachRun(sessionId, goalId);
-				if (existing && existing.status !== "complete") this.staleRuns.add(sessionId);
+				if (fromAgent) this.attachRun(sessionId, goalId);
+				else this.invalidateRun(sessionId);
 			}
 			const saved = this.get(sessionId)!;
 			this.changed(sessionId, "set");
@@ -320,12 +324,12 @@ export class GoalManager {
 			 WHERE session_id = $sid`,
 		).run({ sid: sessionId, obj: objective, budget: nextBudget, status: nextStatus, now });
 
-		if (objective !== existing.objective && this.host.isRunning(sessionId)) this.staleRuns.add(sessionId);
+		if (objective !== existing.objective && this.host.isRunning(sessionId)) this.invalidateRun(sessionId);
 		if (nextStatus === "active") {
 			this.stalled.delete(sessionId);
 			this.consecutiveLimitAborts.delete(sessionId);
 			if (nextBudget === null || existing.tokensUsed < nextBudget) this.budgetReported.delete(sessionId);
-			if (this.host.isRunning(sessionId) && !this.activeRuns.has(sessionId)) this.attachRun(sessionId, existing.goalId);
+			if (this.host.isRunning(sessionId) && !this.staleRuns.has(sessionId) && !this.activeRuns.has(sessionId)) this.attachRun(sessionId, existing.goalId);
 		} else {
 			this.cancelPending(sessionId);
 		}
@@ -352,13 +356,19 @@ export class GoalManager {
 		return true;
 	}
 
+	private invalidateRun(sessionId: string): void {
+		this.staleRuns.add(sessionId);
+		this.activeRuns.delete(sessionId);
+	}
+
 	/** Agent tool: create a goal only when there is no unfinished goal. */
 	agentCreate(sessionId: string, objective: string, tokenBudget?: number | null): GoalRecord {
+		if (this.staleRuns.has(sessionId)) throw conflict("Goal changed during this run. End this turn without creating it.");
 		const existing = this.get(sessionId);
 		if (existing && existing.status !== "complete") {
 			throw new Error(`An unfinished goal already exists (status: ${existing.status}). Finish, update, or have the user clear it first.`);
 		}
-		return this.put(sessionId, { objective, tokenBudget: tokenBudget ?? null, replace: true });
+		return this.setGoal(sessionId, { objective, tokenBudget: tokenBudget ?? null, replace: true }, true);
 	}
 
 	/** The note for this run is frozen. Do not let it write into a revised goal. */
@@ -489,6 +499,13 @@ export class GoalManager {
 			return;
 		}
 
+		// A user revision owns the next turn, never the old turn's failures or usage.
+		if (stale) {
+			const session = this.host.session(sessionId);
+			if (session && !session.closed) this.scheduleContinue(sessionId);
+			return;
+		}
+
 		// ACP can report just the context gauge. Never spend another automatic turn against a
 		// budget we cannot measure, even if a delegate reported usage during this one.
 		if (tracker?.unmetered && g.tokenBudget !== null && info.status !== "error") {
@@ -526,7 +543,7 @@ export class GoalManager {
 		}
 
 		// Repeating the same narration without tools is not progress. Keep only a fingerprint, never the reply.
-		if (info.origin === "goal" && tracker && !stale && !tracker.hadWork) {
+		if (info.origin === "goal" && tracker && !tracker.hadWork) {
 			const prev = this.stalled.get(sessionId);
 			const hash = tracker.textHash;
 			const count = prev && prev.hash === hash ? prev.count + 1 : 1;

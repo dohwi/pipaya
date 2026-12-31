@@ -403,6 +403,40 @@ describe("GoalManager", () => {
 		});
 	}
 
+	test("clear prevents an old run recreating a goal until the next run", () => {
+		const { goals, running } = setup();
+		goals.put("s1", { objective: "First" });
+		running.add("s1");
+		goals.onRunStarted("s1");
+		goals.clear("s1");
+		expect(() => goals.agentCreate("s1", "Old")).toThrow(HttpError);
+		expect(goals.get("s1")).toBeNull();
+		goals.onRunFinished("s1", { status: "ok", origin: "user" });
+		goals.onRunStarted("s1");
+		goals.agentCreate("s1", "New");
+		expect(goals.checkpoint("s1", "first", "second").progress).toBe("first");
+	});
+
+	for (const mode of ["complete", "edit", "replace"] as const) {
+		test(`a stale run cannot charge, write to or block a user revision: ${mode}`, () => {
+			const { goals, running, tokens, sent, clock } = setup();
+			goals.put("s1", { objective: "First" });
+			running.add("s1");
+			goals.onRunStarted("s1");
+			if (mode === "complete") goals.agentUpdate("s1", "complete");
+			goals.put("s1", { objective: "Second", tokenBudget: 100, replace: mode === "replace" });
+			expect(() => goals.agentUpdate("s1", "complete")).toThrow(HttpError);
+			expect(() => goals.checkpoint("s1", "old", "old")).toThrow(HttpError);
+			tokens.set("s1", 200);
+			goals.onMessageEnd("s1", { role: "assistant", hasToolCalls: true });
+			running.delete("s1");
+			goals.onRunFinished("s1", mode === "edit" ? { status: "error", origin: "goal" } : { status: "aborted", cause: "limit", error: "cycle", origin: "goal" });
+			expect(goals.get("s1")).toMatchObject({ status: "active", tokensUsed: 0 });
+			clock.advance(500);
+			expect(sent).toHaveLength(1);
+		});
+	}
+
 	for (const reset of ["different", "user", "tool", "checkpoint"] as const) {
 		test(`three identical automatic replies stop continuation; ${reset} resets the streak`, () => {
 			const { goals, clock, running, sent } = setup();
