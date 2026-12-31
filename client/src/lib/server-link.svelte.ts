@@ -26,7 +26,7 @@ export interface LinkHooks {
 	/** A verified catalog arrived independently of the session snapshot. */
 	catalog?(link: ServerLink): void;
 	/** An event arrived on this server's stream. */
-	event(link: ServerLink, e: PipayaEvent): void;
+	event(link: ServerLink, e: PipayaEvent, silent: boolean): void;
 	/**
 	 * Sessions are loaded and the stream is open. The catalog may still be loading. `warm` is true for a reconnect that only had to catch up: the
 	 * lists were already there and the events since the last cursor were replayed, so nothing has to be reloaded.
@@ -526,7 +526,7 @@ export class ServerLink {
 	}
 
 	private mobileHidden(): boolean {
-		return !!this.hooks.mobile && typeof document !== "undefined" && document.hidden;
+		return !!this.hooks.mobile && typeof document !== "undefined" && document.hidden === true;
 	}
 
 	private streamDropped(stable: boolean, reopening?: { opened: boolean; fastRetry: boolean }): void {
@@ -550,8 +550,8 @@ export class ServerLink {
 		this.scheduleRetry(reopening?.fastRetry && !reopening.opened);
 	}
 
-	/** Verify the existing SSE path without closing it. A socket that survived backgrounding
-	 * has already delivered live-only changes; no ticket, replay, or secondary reads are needed. */
+	/** Verify the existing SSE path without closing it. A long mobile suspension can lose
+	 * live-only unread marks even if the transport still answers; no new ticket is needed. */
 	async resume(longAway: boolean, networkRestored = false, returning = false): Promise<void> {
 		if (this.stopped || this.mobileHidden()) return;
 		const mobile = !!this.hooks.mobile;
@@ -577,8 +577,12 @@ export class ServerLink {
 				const live = await stream.verify(probe.signal).catch(() => false);
 				if (this.verifying !== probe) return;
 				this.verifying = undefined;
-				if (live && this.unsubscribe === stream) this.lastContact = Date.now();
-				if (live || this.stopped || this.mobileHidden() || !this.online || this.unsubscribe !== stream) return;
+				if (this.stopped || this.mobileHidden() || !this.online || this.unsubscribe !== stream) return;
+				if (live) {
+					this.lastContact = Date.now();
+					if (foreground && longAway) await this.refreshActivity();
+					return;
+				}
 			} else if (!foreground && !longAway && this.stableTimer !== undefined) {
 				// The initial stream_id can land just after onopen, including on the first pageshow.
 				return;
@@ -590,9 +594,18 @@ export class ServerLink {
 		this.reopen(mobile);
 	}
 
-	private applyActivity(activity: ActivityInfo): void {
+	private applyActivity(activity: ActivityInfo, changed: Set<string>, raced: boolean): void {
 		const { running, runStartedAt, awaiting, unread, failed } = activityMaps(activity);
 		const d = this.data;
+		for (const id of changed) {
+			if (d.unread[id]) unread[id] = true;
+			else delete unread[id];
+			if (d.failed[id]) failed[id] = true;
+			else delete failed[id];
+		}
+		if (!sameMap(d.unread, unread)) d.unread = unread;
+		if (!sameMap(d.failed, failed)) d.failed = failed;
+		if (raced) return;
 		// Written one field at a time: a whole new object re-renders every badge that reads the lists.
 		if (!sameMap(d.running, running)) d.running = running;
 		for (const id of Object.keys(d.compacting)) if (!running[id]) delete d.compacting[id];
@@ -603,10 +616,11 @@ export class ServerLink {
 		}
 		if (!sameMap(d.runStartedAt, runStartedAt)) d.runStartedAt = runStartedAt;
 		if (!sameMap(d.awaiting, awaiting)) d.awaiting = awaiting;
-		if (!sameMap(d.unread, unread)) d.unread = unread;
-		if (!sameMap(d.failed, failed)) d.failed = failed;
 	}
 
+	// Only live session_unread (or removal) changes marks. Replay of runs and questions
+	// must not invalidate the marks of every other session in a recovery snapshot.
+	private readonly markReads = new Set<Set<string>>();
 	private activityRevision = 0;
 	/** Invalidates the on-demand work-status list, even when a watched failure has no unread mark. */
 	continuationRevision = $state(0);
@@ -657,7 +671,7 @@ export class ServerLink {
 		};
 	}
 
-	private receive(e: PipayaEvent): void {
+	private receive(e: PipayaEvent, backlogged = false): void {
 		if (e.id && e.id <= this.cursor) return;
 		if (this.creating.size && e.type !== "session_created") {
 			const removed = e.type === "session_deleted";
@@ -676,12 +690,18 @@ export class ServerLink {
 		if (e.type.startsWith("terminal_")) this.terminalRevision++;
 		if (e.type === "run_finished" || e.type === "session_rewound" || e.type === "goals_updated" ||
 			e.type === "question_resolved" || e.type === "compaction_finished" || e.type === "session_updated") this.continuationRevision++;
+		const removed = e.type === "session_deleted" || (e.type === "session_updated" && e.data.closed);
 		if (e.type === "run_started" || e.type === "run_finished" || e.type.startsWith("question_") ||
-			e.type.startsWith("compaction_") || e.type === "session_unread" || e.type === "session_deleted" ||
-			(e.type === "session_updated" && e.data.closed)) this.activityRevision++;
+			e.type.startsWith("compaction_") || e.type === "session_unread" || removed) this.activityRevision++;
+		if (this.markReads.size && (removed || e.type === "session_unread")) {
+			const id = removed ? e.data.id : e.data.sessionId;
+			for (const changed of this.markReads) changed.add(id);
+		}
 		if (e.sessionId === null && e.type === "tool_icons_updated") this.itemIconsTick++;
 		if (e.sessionId === null && e.type === "skills_updated") this.folderIconsTick++;
-		this.hooks.event(this, e);
+		// Fresh OS notifications can still reach a hidden phone. Don't play in-app cues there.
+		const silent = !!this.hooks.mobile && (backlogged || (e.type !== "notification" && this.mobileHidden()));
+		this.hooks.event(this, e, silent);
 	}
 
 	/** Never overwrite a newer live transition with a delayed snapshot. Retry a raced read
@@ -696,17 +716,33 @@ export class ServerLink {
 		}
 	}
 
+	private async readActivity(read: () => Promise<ActivityInfo | null>): Promise<void> {
+		const token = this.token;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const before = this.activityRevision;
+			const changed = new Set<string>();
+			this.markReads.add(changed);
+			try {
+				const activity = await read().catch(() => null);
+				if (token !== this.token || !activity) return;
+				const raced = before !== this.activityRevision;
+				this.applyActivity(activity, changed, raced);
+				if (!raced) return;
+			} finally {
+				this.markReads.delete(changed);
+			}
+		}
+	}
+
 	/** Re-read live activity when an event arrives without enough context to infer whether the session is still busy. */
 	refreshActivity(): Promise<void> {
 		const api = this.boundedApi(10_000);
-		return this.readLive(() => api.activity(), () => this.activityRevision, (a) => this.applyActivity(a));
+		return this.readActivity(() => api.activity());
 	}
 
 	/**
-	 * The events that are never persisted (a read mark, a terminal opening, an extension reloading, a run starting or
-	 * finishing) are the ones a replay cannot bring back, so they are read again here: one small request each, and only
-	 * the state that actually changed is written, so nothing on screen is rebuilt. Without this a wake left the unread
-	 * marks, the terminal tabs and a run that started while the window was away frozen at what they were before.
+	 * Replay cannot restore ephemeral changes such as read marks and terminal openings.
+	 * Read live state separately and write only what changed, without rebuilding the screen.
 	 */
 	private async catchUp(): Promise<void> {
 		const token = this.token;
@@ -719,7 +755,7 @@ export class ServerLink {
 		try {
 			let checked = false;
 			const [, , support] = await Promise.all([
-				this.readLive(async () => {
+				this.readActivity(async () => {
 					// The revision guard retries only activity, not the independent cursor check.
 					if (checked) return api.activity();
 					const head = await api.eventHead().catch(() => null);
@@ -731,7 +767,7 @@ export class ServerLink {
 					}
 					this.lastContact = Date.now();
 					return head?.activity ?? api.activity();
-				}, () => this.activityRevision, a => { if (a) this.applyActivity(a); }),
+				}),
 				this.readLive(() => api.terminals(), () => this.terminalRevision, (rows) => {
 					if (!sameTerminals(this.data.terminals, rows)) this.data.terminals = rows;
 				}),
@@ -788,9 +824,9 @@ export class ServerLink {
 		this.unsubscribe = this.api.subscribe(
 			{
 				onReset: () => this.resetReplay(token),
-				onEvent: (e) => {
+				onEvent: (e, backlogged) => {
 					if (token !== this.token) return;
-					this.receive(e);
+					this.receive(e, backlogged);
 				},
 				onOpen: () => {
 					if (token !== this.token) return;
@@ -942,9 +978,9 @@ export class ServerLink {
 			this.unsubscribe = this.api.subscribe(
 				{
 					onReset: () => this.resetReplay(token),
-					onEvent: (e) => {
+					onEvent: (e, backlogged) => {
 						if (token !== this.token) return;
-						this.receive(e);
+						this.receive(e, backlogged);
 					},
 					onOpen: () => {
 						if (token !== this.token) return;

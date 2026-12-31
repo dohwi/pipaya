@@ -84,7 +84,7 @@ export interface OpenEventContext {
 }
 
 /** Dispatch an event belonging to the currently viewed server, updating reactive state and triggering side effects. */
-export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): void {
+export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent, silent = false): void {
   const sid = e.sessionId;
   workspaceViewer.onEvent(e);
   if (sid) {
@@ -104,6 +104,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
 
   switch (e.type) {
     case "notification": {
+      if (silent) break;
       const data = e.data as { deviceId: string; notification: NotificationSpec & { id: string; at: number } };
       void notifications.receive(data.deviceId, data.notification).catch(() => {});
       break;
@@ -226,7 +227,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
       if (sid) {
         ctx.running[sid] = true;
         delete ctx.compacting[sid];
-        delete ctx.failed[sid];
+        // Only session_unread may clear a mark: a replayed start can predate the snapshot.
         const i = ctx.sessions.findIndex((x) => x.id === sid);
         if (i > 0) {
           const [s] = ctx.sessions.splice(i, 1);
@@ -239,6 +240,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
         ctx.running[sid] = false;
         delete ctx.compacting[sid];
         ctx.awaiting[sid] = 0;
+        if (silent) break;
         const bad = e.data.status === "error";
         const quiet = (e.data.origin === "peer" && ctx.quietPeers) || (e.data.status === "ok" && !!ctx.isGoalActive?.(sid));
         if (e.data.status !== "aborted" && !quiet) ctx.cue(bad ? "failed" : "done");
@@ -249,7 +251,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
       if (sid) {
         const first = !ctx.awaiting[sid];
         ctx.awaiting[sid] = (ctx.awaiting[sid] ?? 0) + 1;
-        if (first) {
+        if (first && !silent) {
           ctx.cue("ask");
           if (announcesQuestion(sid, ctx.activeId)) ctx.announce(sid, "asking");
         }
