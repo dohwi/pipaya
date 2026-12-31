@@ -755,8 +755,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	sessions.setDevicePrefs({
 		list: () => devicePrefs.list(),
 		get: (id) => devicePrefs.get(id),
-		request: (id, change) => {
-			const entry = devicePrefs.request(id, change, "agent");
+		request: (id, change, sessionId) => {
+			const entry = devicePrefs.request(id, change, "agent", false, sessionId ? changes => {
+				// The tool may have stopped waiting, or the session may already have been deleted.
+				if (!store.get(sessionId)) return;
+				bus.commit(() => {
+					bus.publish(sessionId, "app_settings_changed", store.recordSettingsChange(sessionId, changes));
+				});
+			} : undefined);
 			bus.publish(null, "device_prefs_requested", { deviceId: entry.deviceId, id: entry.id }, { ephemeral: true });
 			return entry;
 		},

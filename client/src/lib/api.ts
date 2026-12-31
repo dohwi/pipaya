@@ -817,10 +817,10 @@ export class Api {
 
 	/* ---------- device preferences an agent may change (theme, shortcuts, ...) ---------- */
 	reportDevicePrefs = (deviceId: string, report: import("./device-prefs").DevicePrefsReport) =>
-		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean; trackChanges?: boolean })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
 	pendingDevicePrefs = (deviceId: string) =>
-		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
-	ackDevicePrefs = (deviceId: string, id: string, result: { applied: string[]; skipped: { key: string; reason: string }[] }) =>
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean; trackChanges?: boolean })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
+	ackDevicePrefs = (deviceId: string, id: string, result: import("./device-prefs").ApplyResult) =>
 		this.req<{ ok: boolean }>("POST", `/device-prefs/${encodeURIComponent(deviceId)}/changes/${encodeURIComponent(id)}/ack`, result, AbortSignal.timeout(5000));
 
 	/* ---------- settings that belong to this server ---------- */

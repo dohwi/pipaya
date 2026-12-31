@@ -436,6 +436,7 @@ export const en: Record<string, string> = {
 	"{subject} 대화 홈을 변경했습니다": "{subject} changed the chat home",
 	"{subject} 작업 폴더를 변경했습니다": "{subject} changed the working folder",
 	"{subject} 작업 폴더를 원래대로 되돌렸습니다": "{subject} restored the original working folder",
+	"앱 설정 변경\u0004activity": "changed app settings",
 	"대화 홈 변경\u0004activity": "changed chat home",
 	"사용자": "You",
 	"폴더 복귀": "restored folder",

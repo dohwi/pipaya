@@ -2,9 +2,11 @@
 
 Some settings live in the app on each device, not on the server: theme, language, app zoom, notification sound,
 keyboard shortcuts, terminal look, footer items, send key, click behaviour, reduced motion, voice-input ducking, the
-account-limit strip, and the device's new-chat default connection. The server never stores them, but every open app
-reports its values to the server, and an agent can ask that app to change them. The app applies a change with the same
-setters as Settings, saves it on that device, and shows the user a short notice.
+account-limit strip, and the device's new-chat default connection. Each open app reports its current values to the
+server in memory. It applies agent requests with the same setters as Settings, saves the result locally and shows a
+short notice. Confirmed `app_settings` changes also leave a persistent marker in the requesting chat, even if the
+device confirms after the tool stops waiting. The marker shows changed settings and simple before/after values;
+shortcuts, terminal, footer and connection settings are named without their contents. Older apps confirm names only.
 
 ## With the `app_settings` tool (preferred)
 

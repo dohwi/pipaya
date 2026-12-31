@@ -1,9 +1,9 @@
-import type { WorkdirChange } from "@shared/events";
+import type { SettingsChange, WorkdirChange } from "@shared/events";
 import type { AssistantItem, ChatItem, EntryItem, NoticeItem, UserItem } from "./types";
 
-type Unit = { kind: "workdir"; item: WorkdirChange } | { kind: "user"; item: UserItem } | { kind: "notice"; item: NoticeItem } | { kind: "entry"; item: EntryItem } | { kind: "turn"; items: AssistantItem[] };
-const keyOf = (u: Unit) => u.kind === "turn" ? u.items[0]!.key : u.kind === "workdir" ? `wd${u.item.id}` : u.item.key;
-export const timestampOf = (u: Unit) => u.kind === "turn" ? u.items[0]!.ts : u.kind === "workdir" ? u.item.at : u.item.ts;
+type Unit = { kind: "settings"; item: SettingsChange } | { kind: "workdir"; item: WorkdirChange } | { kind: "user"; item: UserItem } | { kind: "notice"; item: NoticeItem } | { kind: "entry"; item: EntryItem } | { kind: "turn"; items: AssistantItem[] };
+const keyOf = (u: Unit) => u.kind === "turn" ? u.items[0]!.key : u.kind === "workdir" ? `wd${u.item.id}` : u.kind === "settings" ? `prefs${u.item.id}` : u.item.key;
+export const timestampOf = (u: Unit) => u.kind === "turn" ? u.items[0]!.ts : u.kind === "workdir" || u.kind === "settings" ? u.item.at : u.item.ts;
 
 interface Row {
 	key: string;
@@ -23,7 +23,7 @@ export function transcriptRows() {
 	/** The rows returned last time: a reply that only grew keeps every key in place, so they are matched by position. */
 	let last: Row[] = [];
 	let repeats = new Uint8Array(0);
-	return (items: readonly ChatItem[], renders: (type: string) => boolean, running = false, changes: readonly WorkdirChange[] = []): Row[] => {
+	return (items: readonly ChatItem[], renders: (type: string) => boolean, running = false, changes: readonly (WorkdirChange | SettingsChange)[] = []): Row[] => {
 		const units: Unit[] = [];
 		const seen = new Set<string>();
 		// Most updates keep the same prefix. Build a lookup only if the order actually changes.
@@ -55,12 +55,13 @@ export function transcriptRows() {
 			turn = [];
 		};
 		// Tool results consume seq numbers but have no row. Break a grouped answer at the
-		// first visible message after each move, including multiple switches in one gap.
+		// first visible message after each marker, including multiple changes in one gap.
 		let next = 0;
 		const insertChanges = (through: number) => {
 			while (next < changes.length && changes[next]!.seq <= through) {
 				flush();
-				add({ kind: "workdir", item: changes[next++]! });
+				const item = changes[next++]!;
+				add("changes" in item ? { kind: "settings", item } : { kind: "workdir", item });
 			}
 		};
 		for (const item of items) {

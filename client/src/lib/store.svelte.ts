@@ -2991,7 +2991,7 @@ class AppStore {
       return true;
     }
     const chat = this.chat;
-    if (cur && !this.groupOf(cur.id) && chat?.ready && !chat.loadError && !chat.hasEarlier && !chat.items.length && !chat.workdirChanges.length && !chat.running && !chat.compacting) {
+    if (cur && !this.groupOf(cur.id) && chat?.ready && !chat.loadError && !chat.hasEarlier && !chat.items.length && !chat.workdirChanges.length && !chat.settingsChanges.length && !chat.running && !chat.compacting) {
       // Keep the old folder and its editor authoritative until the new session actually opens.
       void this.startChat(this.effectiveOf(cur.id), { cwd: rel, replaceEmpty: cur.id });
       return true;
@@ -3508,7 +3508,7 @@ class AppStore {
         // No transcript does not mean no user data. Keep a drafted tab in its original folder,
         // even if typing or an attachment arrived during the create request.
         const old = this.chatOf(replaceEmpty);
-        if (old?.ready && !old.loadError && !old.hasEarlier && !old.items.length && !old.workdirChanges.length && !old.running && !old.compacting &&
+        if (old?.ready && !old.loadError && !old.hasEarlier && !old.items.length && !old.workdirChanges.length && !old.settingsChanges.length && !old.running && !old.compacting &&
           !this.isSending(replaceEmpty) && !this.groupOf(replaceEmpty) && !inWindow(sid, replaceEmpty) &&
           !this.closeHoldFor(replaceEmpty, sid, this.schedules.of(sid, replaceEmpty).count) &&
           !hasDraft(replaceEmpty, sid) && !freshDraft(draftStorageKey(sid, replaceEmpty)) && !freshDraft(replaceEmpty)) {

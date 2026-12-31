@@ -3,7 +3,7 @@ import Type from "typebox";
 import type { DevicePrefsStore } from "../device-prefs.ts";
 import { HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
-import { errors } from "../schemas.ts";
+import { DevicePrefDeltas, errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
 const DeviceId = Type.String({ minLength: 1, maxLength: 80, pattern: "^[a-zA-Z0-9._-]+$" });
@@ -27,7 +27,7 @@ const Change = Type.Object({
 	values: Type.Optional(Type.Record(Type.String({ maxLength: 40 }), Type.Unknown(), { description: "Preferences to set; terminal and footer may name only the fields to change" })),
 	keybindings: Type.Optional(Type.Record(Type.String({ maxLength: 40 }), Type.Union([Type.String({ maxLength: 80 }), Type.Null()]), { description: "action id -> combo, \"\" to unbind, null for the default" })),
 }, { additionalProperties: false });
-const Pending = Type.Object({ id: Type.String(), deviceId: Type.String(), createdAt: Type.Integer(), by: Type.String(), quiet: Type.Optional(Type.Boolean()), ...Change.properties });
+const Pending = Type.Object({ id: Type.String(), deviceId: Type.String(), createdAt: Type.Integer(), by: Type.String(), quiet: Type.Optional(Type.Boolean()), trackChanges: Type.Optional(Type.Boolean()), ...Change.properties });
 const ChangeBody = Type.Object({ ...Change.properties, quiet: Type.Optional(Type.Boolean({ description: "Apply without the notice on the device" })) }, { additionalProperties: false });
 const Result = Type.Object({
 	id: Type.String(),
@@ -36,6 +36,7 @@ const Result = Type.Object({
 	skipped: Type.Array(Type.Object({ key: Type.String(), reason: Type.String() })),
 });
 const Ack = Type.Object({
+	changes: Type.Optional(DevicePrefDeltas),
 	applied: Type.Array(Type.String({ maxLength: 80 }), { maxItems: 200 }),
 	skipped: Type.Array(Type.Object({ key: Type.String({ maxLength: 80 }), reason: Type.String({ maxLength: 300 }) }), { maxItems: 200 }),
 }, { additionalProperties: false });

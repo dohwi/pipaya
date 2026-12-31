@@ -82,6 +82,14 @@ export const ACTION_ID = /^[a-zA-Z][a-zA-Z0-9]{0,39}$/;
 export const COMBO = /^(?:Mod\+)?(?:Alt\+)?(?:Shift\+)?[A-Z0-9][A-Za-z0-9]{0,19}(?:\+[A-Z0-9][A-Za-z0-9]{0,19}){0,2}$/;
 export const LANG_TAG = /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/;
 
+/** Only bounded preference values belong on the transcript; never copy a device report. */
+export type DevicePrefValue = string | number | boolean;
+export interface DevicePrefDelta {
+	key: string;
+	before?: DevicePrefValue;
+	after?: DevicePrefValue;
+}
+
 /** What an agent asks a device to change. `keybindings`: combo, `""` to unbind, `null` back to the default. */
 export interface DevicePrefChange {
 	values?: Partial<Record<DevicePrefKey, unknown>>;

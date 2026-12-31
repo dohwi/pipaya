@@ -1,4 +1,4 @@
-import type { WorkdirChange } from "./shared/events.ts";
+import type { SettingsChange, WorkdirChange } from "./shared/events.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { parseJson } from "./json-column.ts";
 import type { Database, Statement } from "bun:sqlite";
@@ -600,6 +600,22 @@ export class SessionStore {
 		return this.get(id);
 	}
 
+	recordSettingsChange(sessionId: string, changes: SettingsChange["changes"]): SettingsChange {
+		const seq = this.nextSeq(sessionId), at = Date.now();
+		const result = this.db.query(`INSERT INTO session_settings_changes (session_id, seq, changes, created_at)
+			VALUES (?, ?, ?, ?)`).run(sessionId, seq, JSON.stringify(changes), at);
+		return { id: Number(result.lastInsertRowid), seq, at, changes };
+	}
+
+	settingsChanges(sessionId: string): SettingsChange[] {
+		const rows = this.db.query(`SELECT id, seq, created_at AS "at", changes FROM session_settings_changes
+			WHERE session_id = ? ORDER BY id`).all(sessionId) as (Omit<SettingsChange, "changes"> & { changes: string })[];
+		return rows.flatMap(row => {
+			const changes = parseJson<SettingsChange["changes"]>(row.changes, []);
+			return Array.isArray(changes) && changes.length ? [{ ...row, changes }] : [];
+		});
+	}
+
 	/** Called inside the same commit as active_dir and the two replay events. `meta` is optional: a caller that has nothing
 	 * to say about the move stores no actor, which reads back the same way as a record written before that column existed. */
 	recordWorkdirChange(
@@ -758,9 +774,10 @@ export class SessionStore {
 		this.stmtBumpHistoryRevision.run({ id: sessionId });
 	}
 
-	/** Retrying or recalling reuses message numbers. Keep folder markers before the replacement. */
+	/** Retrying or recalling reuses message numbers. Keep transcript markers before the replacement. */
 	private replacedTail(sessionId: string): void {
 		const seq = this.nextSeq(sessionId);
+		this.db.query("UPDATE session_settings_changes SET seq = ? WHERE session_id = ? AND seq > ?").run(seq, sessionId, seq);
 		this.db.query("UPDATE session_workdir_changes SET seq = ? WHERE session_id = ? AND seq > ?").run(seq, sessionId, seq);
 		this.stmtBumpHistoryRevision.run({ id: sessionId });
 	}
@@ -789,6 +806,7 @@ export class SessionStore {
 			this.stmtDeleteMessagesFrom.run({ sid: sessionId, fromSeq });
 			this.stmtDeleteCompactionsFrom.run({ sid: sessionId, fromSeq });
 			// A change exactly at the boundary happened before the first removed prompt.
+			this.db.query("DELETE FROM session_settings_changes WHERE session_id = ? AND seq > ?").run(sessionId, fromSeq);
 			this.db.query("DELETE FROM session_workdir_changes WHERE session_id = ? AND seq > ?").run(sessionId, fromSeq);
 			this.stmtTouch.run({ id: sessionId, t: Date.now() });
 			this.stmtBumpHistoryRevision.run({ id: sessionId });
@@ -1154,6 +1172,9 @@ export class SessionStore {
 				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo
 				${upToSeq === undefined ? "" : "AND upto_seq >= 0 AND id IN (SELECT MIN(id) FROM session_compactions WHERE session_id = $from GROUP BY upto_seq, created_at, summary)"} ORDER BY id`)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER });
+			this.db.query(`INSERT INTO session_settings_changes (session_id, seq, changes, created_at)
+				SELECT ?, seq, changes, created_at FROM session_settings_changes WHERE session_id = ? AND seq <= ? ORDER BY id`)
+				.run(toId, fromId, upToSeq ?? Number.MAX_SAFE_INTEGER);
 			this.db.query(`INSERT INTO session_workdir_changes (session_id, seq, from_dir, to_dir, back, created_at, actor, peer_id, peer_name, home)
 				SELECT ?, seq, from_dir, to_dir, back, created_at, actor, peer_id, peer_name, home FROM session_workdir_changes WHERE session_id = ? AND seq <= ? ORDER BY id`)
 				.run(toId, fromId, upToSeq ?? Number.MAX_SAFE_INTEGER);

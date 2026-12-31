@@ -3,7 +3,7 @@ import type { AssistantItem, ToolRun, UserItem } from "./types";
 export type TranscriptUnit =
 	| { kind: "user"; item: Pick<UserItem, "ts" | "goal" | "switched"> }
 	| { kind: "turn"; items: Pick<AssistantItem, "ts" | "durationMs" | "streaming" | "blocks">[] }
-	| { kind: "notice" | "entry" | "workdir" };
+	| { kind: "notice" | "entry" | "workdir" | "settings" };
 
 export interface PromptDuration {
 	/** Wall-clock milliseconds from the prompt's timestamp to the end of its completed work. */

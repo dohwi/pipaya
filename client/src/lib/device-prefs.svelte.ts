@@ -91,18 +91,19 @@ export class DevicePrefsLink {
 		} catch { /* offline */ }
 	}
 
-	private async applyOne(target: Target, p: DevicePrefChange & { id: string; quiet?: boolean }) {
+	private async applyOne(target: Target, p: DevicePrefChange & { id: string; quiet?: boolean; trackChanges?: boolean }) {
 		const key = `${target.serverId}\0${p.id}`;
 		if (this.targets.get(target.serverId) !== target || this.applying.has(key)) return;
 		const previous = this.done.get(key);
 		if (previous) { await target.api.ackDevicePrefs(this.deviceId(), p.id, previous).catch(() => {}); return; }
 		this.applying.add(key);
 		try {
-			const result = applyDevicePrefChange(this.host, target.serverId, p);
+			// A newer server asks for a diff (`trackChanges`); a repeated delivery acks this same stored result.
+			const result = applyDevicePrefChange(this.host, target.serverId, p, p.trackChanges === true);
 			this.done.set(key, result);
 			if (this.done.size > 50) this.done.delete(this.done.keys().next().value!);
 			await target.api.ackDevicePrefs(this.deviceId(), p.id, result).catch(() => {});
-			if (result.applied.length && !p.quiet) this.notice(t("에이전트가 앱 설정을 바꿨습니다"));
+			if ((result.changes ?? result.applied).length && !p.quiet) this.notice(t("에이전트가 앱 설정을 바꿨습니다"));
 			void this.reportTo(target);
 		} finally {
 			this.applying.delete(key);

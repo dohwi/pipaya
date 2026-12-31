@@ -84,9 +84,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	const detail = (record: ReturnType<SessionManager["get"]>, chat: boolean) => {
 		const pending = questions.list(record.id);
 		const changes = store.workdirChanges(record.id);
+		const settingsChanges = store.settingsChanges(record.id);
 		return {
 			status: sessions.statusFor(record, pending.length),
 			...(changes.length ? { workdirChanges: changes } : {}),
+			...(settingsChanges.length ? { settingsChanges } : {}),
 			...(chat ? { chat: { questions: pending, ...store.chatExtras(record.id) } } : {}),
 			...sessions.detailMetrics(record),
 			compaction: { supported: true, autoEnabled: compactionSettings.forModel(record).auto },

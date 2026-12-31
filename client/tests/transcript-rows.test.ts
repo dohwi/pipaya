@@ -108,3 +108,12 @@ test("multiple moves between prompts keep their order, the preceding reply keeps
 	expect(workdirNames("/a/app", "/b/app")).toEqual({ from: "a/app", to: "b/app" });
 	expect(workdirNames("/", "C:\\work\\project")).toEqual({ from: "/", to: "project" });
 });
+
+test("settings and moves share a boundary without colliding, including across hidden tool results", () => {
+	const derive = transcriptRows();
+	const settings = { id: move.id, seq: move.seq, at: 6, changes: [{ key: "sound", before: true, after: false }] };
+	const rows = derive([user(0), reply(1), reply(3)], hide, false, [move, settings]);
+	expect(rows.map(r => r.key)).toEqual(["u0", "a1", "wd1", "prefs1", "a3"]);
+	expect(rows[0]?.span).toHaveLength(5);
+	expect(rows[4]?.last).toBe(true);
+});

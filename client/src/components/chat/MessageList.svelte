@@ -22,6 +22,7 @@
 	import type { ChatState } from "../../lib/chat.svelte";
 	import { loadBackTo, rowOfSeq } from "../../lib/chat-history";
 	import type { MessageTarget } from "../../lib/store/ui-overlay.svelte";
+	import { settingLabel, settingValue } from "../../lib/settings-marker";
 	import { transcriptRows, timestampOf, workdirNames } from "../../lib/transcript-rows";
 	import EntryCard from "../extensions/EntryCard.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -473,7 +474,7 @@
 	const waitingFirst = $derived(view.running && chat.ready && view.items[view.items.length - 1]?.kind === "user");
 
 	const reconcileRows = transcriptRows();
-	const rows = $derived(reconcileRows(view.items, type => !!extensions.messageRendererFor(type), view.running, chat.visibleWorkdirChanges));
+	const rows = $derived(reconcileRows(view.items, type => !!extensions.messageRendererFor(type), view.running, chat.visibleChanges));
 
 	function heading(ts: number, previousTs: number) {
 		if (!ts) return null;
@@ -539,7 +540,21 @@
 				{#if day}<div class="day" data-pane-space role="separator" aria-label={day}><span>{day}</span></div>{/if}
 				<div class="unit" data-pane-space data-row={seq != null ? `m${seq}` : row.key} data-seq={seq} data-prompt={row.span ? "" : undefined} class:live={end && chat.running}>
 					<svelte:boundary>
-						{#if u.kind === "workdir"}
+						{#if u.kind === "settings"}
+							<div class="cont change settings" role="group" aria-label={t("에이전트가 앱 설정을 바꿨습니다")} data-tip={fullTime(u.item.at)} use:tapTitle={"readout"}>
+								<span class="change-summary">
+									<span class="cl"><Icon name="settings" /><span class="actor">{t("에이전트")}</span><span class="dot" aria-hidden="true">·</span>{tc("activity", "앱 설정 변경")}</span>
+									{#each u.item.changes as d}
+										<span class="pref">
+											{settingLabel(d.key)}
+											{#if d.before !== undefined && d.after !== undefined}
+												<span>{settingValue(d.key, d.before)} → <strong>{settingValue(d.key, d.after)}</strong></span>
+											{/if}
+										</span>
+									{/each}
+								</span>
+							</div>
+						{:else if u.kind === "workdir"}
 							{@const change = u.item}
 							{@const names = workdirNames(change.from, change.to)}
 							{@const peer = change.actor === "peer" && change.peerName ? `@${change.peerName}` : ""}
@@ -550,7 +565,7 @@
 							{@const actor = change.actor === "user" ? t("사용자") : change.actor === "agent" ? t("에이전트") : change.actor === "system" ? t("시스템") : ""}
 							{@const full = `${change.from} → ${change.to}`}
 							{@const detail = `${full} · ${fullTime(change.at)}`}
-							<div class="cont workdir" role="group" aria-label={`${sentence} · ${detail}`} data-tip={detail}>
+							<div class="cont change workdir" role="group" aria-label={`${sentence} · ${detail}`} data-tip={detail}>
 								<span class="change-summary">
 									<span class="cl" class:returning={change.back && !change.home}>
 										<Icon name={change.home ? "folder" : change.back ? "reply" : "fork"} />
@@ -785,11 +800,11 @@
 		gap: 4px;
 	}
 	/* The marker still needs to stand apart from tool activity when the paths wrap. */
-	.workdir {
+	.change {
 		container: folder-change / inline-size;
 	}
-	.workdir::before,
-	.workdir::after {
+	.change::before,
+	.change::after {
 		min-width: 12px;
 		background: color-mix(in srgb, var(--info) 32%, transparent);
 	}
@@ -807,13 +822,13 @@
 		font-size: var(--fs-xs);
 		line-height: 20px;
 	}
-	.workdir .cl {
+	.change .cl {
 		min-width: 0;
 		font-weight: 500;
 		word-break: keep-all;
 		overflow-wrap: anywhere;
 	}
-	.workdir .cl > :global(svg) {
+	.change .cl > :global(svg) {
 		flex: none;
 		align-self: flex-start;
 		margin-top: 2px; /* centre the 16px icon on the first 20px line */
@@ -821,6 +836,19 @@
 		height: 16px;
 		color: var(--info);
 	}
+	.pref {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		flex-wrap: wrap;
+		gap: 0 8px;
+		max-width: 100%;
+		text-align: center;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+		color: var(--text-dim);
+	}
+	.pref strong { color: var(--text); font-weight: 600; }
 	.returning > :global(svg) {
 		translate: 0 -1px; /* the reply hook's ink sits 1px below the label at 16px */
 	}
@@ -837,7 +865,7 @@
 		.change-summary {
 			flex-direction: column;
 		}
-		.workdir .cl, .paths { max-width: 100%; }
+		.change .cl, .paths { max-width: 100%; }
 	}
 	.peer :global(.tok) { top: 0; font-size: inherit; }
 	.paths {

@@ -161,6 +161,70 @@ describe("applying a change", () => {
 	});
 });
 
+describe("what an agent's change really changed (trackChanges)", () => {
+	beforeEach(() => mem.clear());
+
+	test("without it the ack stays the old wire: no changes key at all", () => {
+		const r = applyDevicePrefChange(host(), "s1", { values: { theme: "dark" } });
+		expect(Object.keys(r).sort()).toEqual(["applied", "skipped"]);
+		expect("changes" in r).toBe(false);
+		expect(applyDevicePrefChange(host(), "s1", { values: { theme: "dark" } }, false)).not.toHaveProperty("changes");
+	});
+
+	test("scalars carry the real before and after, in the request's order", () => {
+		const h = host();
+		h.prefs.applyFull({ theme: "light", sound: true, volume: 100 });
+		const r = applyDevicePrefChange(h, "s1", { values: { theme: "dark", sound: false, volume: 0, uiScale: 120, limitAlert: 30, sendKey: "mod-enter", accentColor: "teal" } }, true);
+		expect(r.skipped).toEqual([]);
+		expect(r.applied).toEqual(["theme", "sound", "volume", "uiScale", "limitAlert", "sendKey", "accentColor"]);
+		expect(r.changes).toEqual([
+			{ key: "theme", before: "light", after: "dark" },
+			{ key: "sound", before: true, after: false },
+			{ key: "volume", before: 100, after: 0 },
+			{ key: "uiScale", before: 100, after: 120 },
+			{ key: "limitAlert", before: 10, after: 30 },
+			{ key: "sendKey", before: "enter", after: "mod-enter" },
+			{ key: "accentColor", before: "blue", after: "teal" },
+		]);
+	});
+
+	test("language is a scalar too", () => {
+		setLangPref("system");
+		const r = applyDevicePrefChange(host(), "s1", { values: { language: "en" } }, true);
+		expect(r.changes).toEqual([{ key: "language", before: "system", after: "en" }]);
+		setLangPref("system");
+	});
+
+	test("objects, launch default and shortcuts name the key alone; skipped and unchanged stay out", () => {
+		const h = host();
+		const r = applyDevicePrefChange(h, "s1", {
+			values: { terminal: { fontSize: 16 }, footer: { hidden: ["cost"] }, launchDefault: { provider: "openai" }, theme: "system", colour: "red" } as never,
+			keybindings: { newChat: "Mod+Shift+K", findChat: DEFAULT_BINDINGS.findChat, stop: "Mod+L", nope: "Mod+U" },
+		}, true);
+		expect(r.applied).toEqual(["terminal", "footer", "launchDefault", "theme", "keybindings.newChat", "keybindings.findChat"]);
+		expect(r.skipped.map((s) => s.key).sort()).toEqual(["colour", "keybindings.nope", "keybindings.stop"]);
+		expect(r.changes).toEqual([{ key: "terminal" }, { key: "footer" }, { key: "launchDefault" }, { key: "keybindings.newChat" }]);
+	});
+
+	test("nothing really changed: an empty list, invalid values and values already set", () => {
+		const h = host();
+		h.prefs.applyFull({ theme: "dark" });
+		const r = applyDevicePrefChange(h, "s1", { values: { theme: "dark", volume: 201 }, keybindings: { newChat: DEFAULT_BINDINGS.newChat } }, true);
+		expect(r.applied).toEqual(["theme", "keybindings.newChat"]);
+		expect(r.skipped.map((s) => s.key)).toEqual(["volume"]);
+		expect(r.changes).toEqual([]);
+	});
+
+	test("a shortcut that displaced another names only the requested key", () => {
+		const h = host();
+		expect(h.prefs.bindings.newChat).toBe("Mod+N");
+		const r = applyDevicePrefChange(h, "s1", { keybindings: { findChat: "Mod+N" } }, true);
+		expect(h.prefs.bindings.newChat).toBe("");
+		expect(r.applied).toEqual(["keybindings.findChat (taken from newChat)"]);
+		expect(r.changes).toEqual([{ key: "keybindings.findChat" }]);
+	});
+});
+
 describe("accent colour", () => {
 	beforeEach(() => mem.clear());
 	// The root element is what the CSS reads (data-accent-color); it belongs to the page, not to storage.
@@ -279,7 +343,7 @@ test("detached links cannot apply a response; repeated delivery acknowledges the
 	const h = host(), notices: string[] = [], acks: unknown[] = [];
 	h.prefs.applyFull({ theme: "light" });
 	const link = new DevicePrefsLink(h, () => "this-device", (text: string) => notices.push(text));
-	const pending = [{ id: "c", values: { theme: "dark", volume: 201 }, quiet: true }];
+	const pending = [{ id: "c", values: { theme: "dark", volume: 201 }, quiet: true, trackChanges: true }];
 	const api = {
 		reportDevicePrefs: async () => ({ pending: [] }),
 		pendingDevicePrefs: async () => ({ pending }),
@@ -301,8 +365,12 @@ test("detached links cannot apply a response; repeated delivery acknowledges the
 		await Bun.sleep(0);
 		expect(h.prefs.theme).toBe("light");
 		expect(acks).toHaveLength(2);
-		expect(acks[0]).toMatchObject({ applied: ["theme"], skipped: [{ key: "volume" }] });
+		expect(acks[0]).toMatchObject({ changes: [{ key: "theme", before: "light", after: "dark" }], applied: ["theme"], skipped: [{ key: "volume" }] });
 		expect(acks[1]).toEqual(acks[0]);
+		pending[0] = { id: "same", values: { theme: "light", volume: 201 }, quiet: false, trackChanges: true };
+		link.onEvent("s1", { deviceId: "this-device" });
+		await Bun.sleep(0);
+		expect(acks[2]).toMatchObject({ applied: ["theme"], changes: [] });
 		expect(notices).toEqual([]);
 	} finally { link.dispose(); mem.clear(); }
 });

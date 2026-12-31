@@ -105,7 +105,7 @@
 	const isTerm = $derived(isTerminalId(id));
 	const restoring = $derived(!id && (!app.serverId || app.restoringPane));
 	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
-	const centered = $derived(!restoring && !isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.workdirChanges.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
+	const centered = $derived(!restoring && !isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.workdirChanges.length && !chat.settingsChanges.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
 	const activity = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	// Opening a pane acknowledges done/failed. Keep the result in this header for the visit,
 	// without keeping the session unread or masking the next run.

@@ -139,19 +139,25 @@ describe("SessionStore.setActiveDir", () => {
 	test("markers respect the copied prefix, rewind boundary and deletion", () => {
 		const store = new SessionStore(openDb(":memory:"));
 		for (const id of ["src", "dst"]) store.create({ id, title: id, name: id, purpose: "", cwd: main, provider: "p", model: "m", thinkingLevel: "off", systemPrompt: "", tools: [], parentId: null, closed: false, createdAt: 1, updatedAt: 1 });
+		const pref = store.recordSettingsChange("src", [{ key: "theme" }]);
 		const first = store.recordWorkdirChange("src", main, wt, false, { actor: "peer", peerName: "planner", peerId: "p", home: true });
 		store.appendMessage("src", 0, { role: "user", content: "hello", timestamp: 100 });
 		store.recordWorkdirChange("src", wt, main, true);
+		store.recordSettingsChange("src", [{ key: "volume" }]);
 		store.copyMessages("src", "dst", 0);
+		expect(store.settingsChanges("dst").map(c => c.changes)).toEqual([pref.changes]);
 		expect(store.workdirChanges("dst")).toMatchObject([{ seq: 0, to: wt, actor: "peer", peerName: "planner", peerId: "p", home: true }]);
 		store.deleteLastMessage("src");
 		expect(store.workdirChanges("src").map(c => c.seq)).toEqual([0, 0]);
 		store.appendMessage("src", 0, { role: "user", content: "retry", timestamp: 110 });
 		store.recordWorkdirChange("src", main, wt, false);
+		store.recordSettingsChange("src", [{ key: "sound" }]);
 		store.truncateFrom("src", 0);
+		expect(store.settingsChanges("src")).toMatchObject([pref, { seq: 0, changes: [{ key: "volume" }] }]);
 		expect(store.workdirChanges("src")).toMatchObject([first, { seq: 0, back: true }]);
 		store.delete("dst");
 		expect(store.workdirChanges("dst")).toEqual([]);
+		expect(store.settingsChanges("dst")).toEqual([]);
 	});
 });
 
