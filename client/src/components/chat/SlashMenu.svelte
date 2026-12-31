@@ -57,15 +57,16 @@
 		{#if item.group && item.group !== items[i - 1]?.group}
 			<div class="head" class:first={i === 0} role="presentation">{t(item.group)}</div>
 		{/if}
+		{@const unavailable = !!item.model && !!item.disabledReason}
 		<!-- The row is a div so the pick button and the star button are siblings (no button inside a button). -->
-		<div class="row" class:account={!!item.accountOf} class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
+		<div class="row" class:account={!!item.accountOf} class:on={i === index && !unavailable} role="presentation" data-i={i} onmousemove={() => { if (!unavailable) onhover(i); }}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
-			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} data-tip={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
+			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index && !unavailable} aria-disabled={item.disabledReason ? "true" : undefined} data-tip={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
 				<span class="glyph">
 					{#if item.sessionId}
 						<SessionMentionLogo id={item.sessionId} size={14} fallback />
 					{:else if item.model}
-						<ModelLogo provider={item.model.provider} model={item.model.id} icon={item.model.icon} size={14} colored />
+						<ModelLogo provider={item.model.provider} model={item.model.id} icon={item.model.icon} size={14} colored={!unavailable} />
 					{:else}
 						<Icon name={item.icon ?? "terminal"} />
 					{/if}
@@ -308,6 +309,8 @@
 		font-size: var(--fs-sm);
 		color: var(--text-faint);
 	}
+	.models .cmd[aria-disabled="true"] :is(.glyph, .n, .d) { color: var(--disabled-fg); }
+	.models .cmd[aria-disabled="true"] .glyph { filter: grayscale(1); }
 	.models .glyph {
 		display: grid;
 		place-items: center;

@@ -27,8 +27,6 @@ export function modelRows(query: string, models: readonly ModelInfo[], providers
 	const providerName = (id: string) => providers.find(p => p.id === id)?.name || id;
 	for (const { model, listings, name, group: provider } of chatModelOptions(catalog, providerName)) {
 		if (needle && !listings.some(m => `${name} ${m.name} ${refOf(m)} ${m.account ?? m.accountName ?? ""} ${provider}`.toLowerCase().includes(needle))) continue;
-		const starred = listings.some(m => fav.has(`${m.provider}\0${m.id}`));
-		const group = starred ? msg("즐겨찾기") : msg("모델");
 		const accounts = isAcpProvider(model.provider) ? listings.filter(m => !m.acpAuto) : [];
 		const ready = accounts.filter(m => {
 			if (m.accountSpent && m.accountSpent.until > now) return false;
@@ -43,6 +41,9 @@ export function modelRows(query: string, models: readonly ModelInfo[], providers
 			const signedOut = accounts.some(m => m.accountSpent?.reason === "auth" && m.accountSpent.until > now);
 			blocked = signedOut ? msg("로그인 필요") : msg("잔량 없음");
 		}
+		// Keep disabled favorites at the tail of the regular group without changing saved stars.
+		const starred = !blocked && listings.some(m => fav.has(`${m.provider}\0${m.id}`));
+		const group = starred ? msg("즐겨찾기") : msg("모델");
 		// Policy badges are informational: a restricted model is still useful as a reference.
 		const badge = blocked ?? badgeOf(target);
 		const row: MenuRow = { id, text: name, model: target, desc: target.account || provider, badge, disabledReason: blocked, group };
