@@ -47,10 +47,13 @@
 	<section class="srv band" data-block={`server:${n.server.id}`} data-server="" class:carried={srvMark.carried} class:before={srvMark.before} class:after={srvMark.after} class:cur={n.current} class:off class:stale={n.stale && !off}>
 		<div class="srvhead grabbable" class:folded={sfold} use:sb.dirSource={{ kind: "server", serverId: "", path: n.server.id, paths: [], disabled: single || off || Boolean(n.server.local), menu: (pt) => sb.headMenuAt(pt, n, null, n.server.id) }}>
 			<button class="srvtoggle" disabled={off} onclick={() => app.sidebar.toggleFolded(n.server.id)} aria-expanded={!sfold} data-tip={(n.state === "online" ? "" : `${t(statusText[n.state])}\n`) + (n.root ? `${n.server.baseUrl}\n${n.root}` : n.server.baseUrl)}>
-				<span class="chev" class:folded={sfold}><Icon name="chevron-down" /></span>
 				<span class="sicon {n.state}"><Icon name="server" /></span>
 				<span class="sname">{app.serverLabel(n.server)}</span>
-				{#if off}<span class="sstat {n.state}">{t(statusText[n.state])}</span>{/if}
+				{#if off}
+					<span class="sstat {n.state}">{t(statusText[n.state])}</span>
+				{:else}
+					<span class="chev" class:folded={sfold}><Icon name="chevron-down" /></span>
+				{/if}
 				{#if sfold && !off && (n.state === "online" || n.loaded)}<span class="cbadge tint {ACTIVITY_TONE[sstate.state]}" data-tip={sstate.label || t("{n}개", { n: n.total })} aria-label={sstate.label || undefined}>{sstate.count}</span>{/if}
 			</button>
 			{#if !off}
@@ -98,31 +101,22 @@
 
 <style>
 
-	/* A server is a section, not another surface. Keep the measured column origins
-	   (17px and 21px) without relying on a painted 1px border. */
+	/* Bleed the header to both edges without changing the tree's column origins. */
 	.srv.band {
-		--start: 9px;
-		--end: 13px;
+		--start: 17px;
+		--end: 21px;
 		position: relative;
-		margin: 0 8px;
-		padding: 0 var(--end) 4px var(--start);
+		padding: 0 var(--end) 8px var(--start);
 	}
-	:global(:where(.side) .srv.before::before),
-	:global(:where(.side) .srv.after::after) {
+	/* There is no gap between consecutive folded headers. Paint the drop line inside the edge. */
+	.srv.before::before,
+	.srv.after::after {
 		left: 0;
 		right: 0;
+		z-index: 6;
 	}
-	:global(:where(.side) .srv.before::before) {
-		top: -5px;
-	}
-	:global(:where(.side) .srv.after::after) {
-		bottom: -5px;
-	}
-	:global(:where(.side) .srv.band + .srv.band) {
-		margin-top: 8px;
-		padding-top: 8px;
-		box-shadow: inset 0 1px var(--border);
-	}
+	.srv.before::before { top: 0; }
+	.srv.after::after { bottom: 0; }
 	/* the rows are the copy kept from the last visit: drawn at once, a step quieter until the server confirms them */
 	.srv.stale > .fold {
 		color: var(--text-dim);
@@ -142,15 +136,21 @@
 		display: flex;
 		align-items: center;
 		margin: 0 calc(-1 * var(--end)) 4px calc(-1 * var(--start));
-		padding: 0 var(--end) 0 var(--start);
-		border-radius: var(--radius-sm);
+		position: sticky;
+		top: 0;
+		z-index: 5; /* above tree guides, selection and the scroll fade */
+		padding: 0 var(--end) 0 12px;
+		background: color-mix(in srgb, var(--text) 4%, var(--bg-side));
+		box-shadow: inset 0 -1px var(--border);
 	}
 	/* At high zoom trim the section gutters, never the tree steps. */
 	@container sidebar-list (width < 212px) {
-		.srv.band { margin-inline: 4px; --start: 5px; --end: 9px; }
+		.srv.band { --start: 9px; --end: 13px; }
+		.srvhead { padding-left: 4px; }
+		.srvhead .sicon { margin-right: 0; }
 	}
 	@container sidebar-list (width < 168px) {
-		.srv.band { margin-inline: 0; --start: 1px; }
+		.srv.band { --start: 1px; --end: 9px; }
 	}
 	.srvhead:last-child { margin-bottom: 0; }
 	.srv:has(> .srvhead:last-child) { padding-bottom: 0; }
@@ -164,7 +164,7 @@
 	}
 	@media (hover: hover) {
 		.srvhead:global([data-hovered]) {
-			background: color-mix(in srgb, var(--text) 6%, var(--bg-side));
+			background: color-mix(in srgb, var(--text) 7%, var(--bg-side));
 		}
 	}
 	/* pressing the name or the "+" darkens the whole strip one more step; the global row tint (a lighter square inside the strip) is switched off here */
@@ -188,41 +188,29 @@
 		min-width: 0;
 		display: flex;
 		align-items: center;
-		gap: 6px; /* alignment, not spacing: the same column step as .dirtoggle (chevron 14 + 6 = 20) */
-		height: 32px;
-		padding: 0 4px 0 4px; /* chevron and icon sit in the folder rows' columns (same 4px as .dirtoggle) */
+		gap: 4px;
+		height: var(--server-head-h);
+		padding: 0 4px;
 		text-align: left;
-		color: var(--text-dim);
-	}
-	@media (pointer: coarse) {
-		.srvtoggle {
-			height: 40px; /* touch rows are 40px, like .dirtoggle */
-		}
+		color: var(--text);
 	}
 	/* Folded: leave room only for the count and the new-chat button. */
 	:global(:where(.side) .srvhead.folded .srvtoggle) {
 		padding-right: 0;
 	}
-	/* In a multi-server list retain a visible indication of the connected workspace. */
-	:global(:where(.side) .srv.cur:not(.off):not(:only-of-type) .srvtoggle) {
-		color: var(--text);
+	.srv.off .srvtoggle {
+		color: var(--text-dim);
 	}
-	:global(:where(.side) .srv.off .srvtoggle) {
-		color: var(--text-faint);
-	}
-	/* the icon takes the folder-icon column, so the name lines up with the directory names */
 	.sicon {
-		position: relative;
 		display: grid;
 		flex: none;
-		width: 14px;
-		height: 14px;
-		color: var(--text-faint);
+		width: 16px;
+		height: 16px;
+		margin-right: 4px; /* 8px to the title, 4px from the title to the chevron */
+		color: var(--text-dim);
 	}
-	/* the status is the server icon's colour, and only a problem gets one: online stays faint (no news), red offline, amber needs
-	   attention, blinking while checking. A problem also says itself in words after the name (.sstat), so colour is never the only cue */
-	.sicon.online {
-		color: var(--text-faint);
+	.srv.cur .sicon.online {
+		color: var(--text);
 	}
 	.sicon.offline {
 		color: var(--danger);
@@ -240,13 +228,16 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: var(--fs-xs);
-		font-weight: 600;
+		font-size: var(--fs-md);
+		font-weight: 650;
 		line-height: 20px;
 	}
 	.sstat {
 		flex: none;
 		margin-left: 4px;
+		max-width: 70%; /* leave room for the name beside a translated error */
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-size: var(--fs-2xs);
 		font-weight: 600;
 		line-height: 16px; /* whole-pixel line box, centred on the name like the handle (ui/Handle) */
@@ -292,8 +283,8 @@
 		max-width: 100%;
 	}
 	.sicon :global(svg) {
-		width: 14px;
-		height: 14px;
+		width: 16px;
+		height: 16px;
 		stroke-width: 1.9;
 	}
 	/* a block being dragged fades */
@@ -307,15 +298,10 @@
 		-webkit-touch-callout: none;
 	}
 	@media (hover: hover) {
-	.srvhead.folded {
-		position: relative;
-	}
 	:global(:where(.side) .srvhead.folded .dirnew) {
 		position: absolute;
 		top: 50%;
 		translate: 0 -50%;
-	}
-	:global(:where(.side) .srvhead.folded .dirnew) {
 		right: var(--end);
 	}
 	.srvhead.folded .cbadge {

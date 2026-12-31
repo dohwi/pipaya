@@ -303,6 +303,19 @@ with sync_playwright() as pw:
             final = target.bounding_box()
             assert line['x'] + line['width'] == target.locator('.lead').bounding_box()['x']-4, 'single checkout tail'
             assert abs(line['y'] + line['height'] - final['y'] - final['height']/2) < 0.5, 'single checkout guide'
+            # A chat just under the pinned heading is geometrically in the viewport but not readable.
+            covered = inline.nth(10)
+            covered.evaluate('''row => {
+                const list = row.closest('.list');
+                list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - 2;
+            }''')
+            head = page.locator('section.srv .srvhead').first.bounding_box()
+            top = page.locator('.side .list').first.bounding_box()['y']
+            assert abs(head['y'] - top) < 1 and head['height'] == 36
+            assert top <= covered.bounding_box()['y'] < top + head['height']
+            page.evaluate("id => demo.revealMovedRow('demo', id)", covered.get_attribute('data-sidebar-tab'))
+            page.wait_for_function('''row => row.getBoundingClientRect().top >=
+                row.closest('.srv').querySelector('.srvhead').getBoundingClientRect().bottom''', arg=covered.element_handle())
             page.mouse.move(700, 50)
             check_guide(page)
         if viewport == 320:
