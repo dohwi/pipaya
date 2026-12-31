@@ -96,6 +96,34 @@ test("a 413 leaves the oldest pictures out of the request, keeps the new attachm
 	expect(upstream.requests.slice(next).map((r) => imagesIn(r.body))).toEqual([2]);
 });
 
+test("a truncated attachment stays in history but never reaches the provider, even on the next turn", async () => {
+	const id = (await api("POST", "/sessions", { cwd: ws })).json.id;
+	const from = upstream.requests.length;
+	const cut = { ...image, data: image.data.slice(0, -20) };
+	expect((await api("POST", `/sessions/${id}/messages`, { text: "these two", images: [cut, image] })).status).toBe(202);
+	await idle(id);
+	await send(id, "continue", false);
+	const requests = upstream.requests.slice(from).map((r) => r.body);
+	expect(requests.map(imagesIn)).toEqual([1, 1]);
+	for (const request of requests) {
+		expect(textIn(request)).toContain(image.data);
+		expect(textIn(request)).toContain("truncated");
+	}
+	expect(storedImages(await stored(id))).toBe(2);
+});
+
+test("an upstream image EOF that escaped local checks can recover without losing the new attachment", async () => {
+	const id = await sessionWithPictures(1);
+	maxImages = 1;
+	refusal = () => Response.json({ message: "input_image image_url could not parse image: unexpected end of file", type: "invalid_request_error", param: null, code: null }, { status: 400 });
+	const from = upstream.requests.length;
+	await send(id, "new picture");
+	expect(upstream.requests.slice(from).map((r) => imagesIn(r.body))).toEqual([2, 1]);
+	const history = await stored(id);
+	expect(history.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+	expect(storedImages(history)).toBe(2);
+});
+
 test("an explicit picture-count 400 also recovers, leaving all old pictures out in the second step", async () => {
 	const id = await sessionWithPictures();
 	maxImages = 1;

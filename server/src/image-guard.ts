@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { sniffImage } from "./image-file.ts";
+import { hasImageEnd, sniffImage } from "./image-file.ts";
 import { DEFAULT_LIMITS, type ResizeLimits } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
 
@@ -32,7 +32,7 @@ function remember(key: string, val: Block | null): void {
 
 async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Promise<Block> {
 	const data = block.data;
-	if (typeof data !== "string") return block;
+	if (typeof data !== "string" || !data) return placeholder("missing image data");
 	if (signal?.aborted) return block;
 
 	const key = fingerprint(data, limits);
@@ -45,6 +45,11 @@ async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Pr
 
 	const bytes = Buffer.from(data, "base64");
 	const info = sniffImage(bytes);
+	if (info && !hasImageEnd(bytes, info.mimeType)) {
+		const note = placeholder("truncated or malformed image data");
+		remember(key, note);
+		return { ...note };
+	}
 	const oversize = !info?.width || !info.height || info.width > limits.maxWidth || info.height > limits.maxHeight || data.length >= limits.maxBytes;
 	if (!oversize) {
 		remember(key, null);
@@ -61,7 +66,7 @@ async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Pr
 }
 
 /** Note that replaces a picture left out of a request after the provider refused the request's pictures. */
-export const OMITTED_IMAGE_NOTE = "[image omitted: an earlier picture was left out of this request because the provider refused the request's size or picture count]";
+export const OMITTED_IMAGE_NOTE = "[image omitted: an earlier picture was left out of this request because the provider refused the request size or its pictures]";
 
 /**
  * A stable name for the n-th picture of a message, the same whichever projection the message came from (a fresh object

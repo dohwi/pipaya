@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as photon from "@silvia-odwyer/photon-node";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { sniffImage } from "../src/image-file.ts";
+import { hasImageEnd, sniffImage } from "../src/image-file.ts";
 import { fitImagesInContext, imageKeys, OMITTED_IMAGE_NOTE, omitImages, omittableImageKeys } from "../src/image-guard.ts";
 
 const png = (w: number, h: number) => Buffer.from(new photon.PhotonImage(new Uint8Array(w * h * 4).fill(200), w, h).get_bytes());
@@ -18,6 +18,39 @@ describe("fitImagesInContext", () => {
 	test("small pictures and the same array pass through untouched", async () => {
 		const input = [msg("user", png(100, 100))];
 		expect(await fitImagesInContext(input)).toBe(input);
+	});
+
+	test("a readable header does not let truncated pictures through on this or later turns", async () => {
+		const photo = new photon.PhotonImage(new Uint8Array(8 * 8 * 4).fill(255), 8, 8);
+		const jpeg = Buffer.from(photo.get_bytes_jpeg(85));
+		photo.free();
+		const gif = Buffer.from("R0lGODdhAgACAIEAAACAAAAAAAAAAAAAACwAAAAAAgACAAAIBgABCAQQEAA7", "base64");
+		const webp = Buffer.from("UklGRjoAAABXRUJQVlA4IC4AAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+82mX/mwIGaH0wf+mkeNI8aR8poAA", "base64");
+		for (const bytes of [png(8, 8), jpeg, gif, webp]) {
+			const cut = bytes.subarray(0, -1);
+			const info = sniffImage(cut)!;
+			expect(info.width).toBeGreaterThan(0);
+			const input = [msg("toolResult", cut), msg("user", bytes), msg("user", cut)];
+			for (const m of input) Object.assign(imageOf(m), { mimeType: info.mimeType });
+			for (let turn = 0; turn < 2; turn++) {
+				const out = await fitImagesInContext(input);
+				expect(imageOf(out[0]!)).toMatchObject({ type: "text", text: expect.stringContaining("truncated") });
+				expect(out[1]).toBe(input[1]);
+				expect(imageOf(out[2]!)).toEqual(imageOf(out[0]!));
+			}
+			expect(imageOf(input[0]!).data).toBe(cut.toString("base64"));
+		}
+	});
+
+	test("end markers in metadata do not hide truncation; trailing bytes after an intact picture are allowed", () => {
+		const jpeg = Buffer.from("ffd8ffe10006ffd90000ffda000200", "hex");
+		expect(hasImageEnd(jpeg, "image/jpeg")).toBe(false);
+		expect(hasImageEnd(Buffer.concat([jpeg, Buffer.from([0xff, 0xd9, 0])]), "image/jpeg")).toBe(true);
+		const picture = png(4, 4);
+		expect(hasImageEnd(Buffer.concat([picture, Buffer.alloc(4)]), "image/png")).toBe(true);
+		const gif = Buffer.from("R0lGODdhAgACAIEAAACAAAAAAAAAAAAAACwAAAAAAgACAAAIBgABCAQQEAA7", "base64");
+		const comment = Buffer.from([0x21, 0xfe, 1, 0x3b]);
+		expect(hasImageEnd(Buffer.concat([gif.subarray(0, -1), comment]), "image/gif")).toBe(false);
 	});
 
 	test("a model limit above 2000 is capped", async () => {
