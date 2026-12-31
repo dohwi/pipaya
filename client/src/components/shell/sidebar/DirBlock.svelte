@@ -351,29 +351,33 @@
 		position: absolute;
 		z-index: 1; /* above opaque row hover washes, below drag indicators */
 		pointer-events: none;
-		border-left: 1px solid var(--tree-line);
 		bottom: 0;
 	}
 	.trunk {
+		border-left: 1px solid var(--tree-line);
 		left: 11px; /* parent chevron centre relative to the 17px content edge */
 		top: calc(var(--mid) + 12px);
 	}
 	.guide {
 		left: -9px; /* same axis after the single 20px step */
 		top: calc(-1 * var(--bridge));
+		width: 10px; /* halfway to the child chevron */
 		height: calc(var(--mid) + var(--bridge) - 4px); /* stop at the folder elbow, regardless of its chats */
 	}
 	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
 		height: auto;
 	}
+	/* Share an origin: at fractional zoom a -1px offset need not match a snapped 1px border. */
+	.guide::before,
 	.guide::after {
 		content: "";
 		position: absolute;
-		left: -1px; /* share the trunk stroke */
+		inset: 0;
+		border-left: 1px solid var(--tree-line);
+	}
+	.guide::after {
 		top: calc(var(--mid) + var(--bridge) - 8px);
 		height: 8px;
-		width: 10px;
-		border-left: 1px solid var(--tree-line);
 		border-bottom: 1px solid var(--tree-line);
 		border-bottom-left-radius: var(--radius-xs);
 	}
