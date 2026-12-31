@@ -29,8 +29,8 @@
 	 * What the user sent: attached pictures and files, who it came from when another session sent it, a quoted answer,
 	 * the text (an extension command's note can fold it), and copy / reply / branch buttons under the bubble.
 	 *
-	 *  working  this is the prompt the agent is busy answering (the bubble glows in the model's thinking colour)
-	 *  glow     that colour's level, when the model reasons
+	 *  working  this is the prompt the agent is busy answering (the bubble has a blue working border)
+	 *  level    the thinking level exposed to bubble extensions
 	 */
 	let {
 		item,
@@ -190,9 +190,9 @@
 
 <!-- a tap shows this message's buttons on a touch screen (reveal.svelte.ts); the buttons themselves are reachable on their own -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="row user" data-part="message.user" class:headed={!!header || scheduled} class:fresh={item.fresh} class:shown={reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
+<div class="row user" data-part="message.user" data-pane-space class:headed={!!header || scheduled} class:fresh={item.fresh} class:shown={reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
 	<ExtensionPart part="message.user.bubble" props={{ item, working, level, paneId: pane.id }} children={bubble} />
-	<div class="actions chat-actions">
+	<div class="actions chat-actions" data-pane-space>
 		<IconButton icon={copied.done ? "check" : "copy"} label={t("메시지 복사")} tip size="sm" onclick={() => void copied.copy(item.text, item.images)} />
 		{#if !pane.readonly && header && !("server" in header && header.server)}
 			<IconButton icon="reply" label={t("답장")} tip size="sm" onclick={() => onreply(header.body, header.from)} />

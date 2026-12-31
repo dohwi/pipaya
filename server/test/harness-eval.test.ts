@@ -393,6 +393,29 @@ describe("end-to-end harness evaluation suite", () => {
 		} finally { scripted.stop(); }
 	});
 
+	test("a goal tool checkpoint is visible over HTTP and carried into the next prompt, not the current prefix", async () => {
+		const note = { progress: "Verified parser", nextStep: "Test formatter" };
+		const upstream = startScriptedUpstream((_, index) => index === 0
+			? { toolCalls: [{ id: "cp", name: "goal", args: { action: "checkpoint", ...note } }] }
+			: { text: "Turn finished." });
+		try {
+			const provider = "goal-checkpoint";
+			await api("PUT", `/configuration/providers/${provider}`, echoProviderBody(upstream.baseUrl));
+			const { id } = (await api("POST", "/sessions", { cwd: ws, provider, model: ECHO_MODEL.id })).json;
+			const url = `/sessions/${id}/goal`;
+			await api("PUT", url, { objective: "Finish tests" });
+			await app.sessions.send(id, { text: "check progress" });
+			await app.sessions.idle();
+			expect((await api("GET", `/goals?sessionId=${id}`)).json.goals[0]).toMatchObject({ ...note, status: "active" });
+			expect(JSON.stringify(upstream.requests[1].messages)).not.toContain("<progress>");
+			await app.sessions.send(id, { text: "continue", origin: "goal" });
+			await app.sessions.idle();
+			await api("PATCH", url, { status: "paused" });
+			expect(JSON.stringify(upstream.requests[2].messages)).toContain("<progress>Verified parser</progress>");
+			expect(JSON.stringify(upstream.requests[2].messages)).toContain("<next_step>Test formatter</next_step>");
+		} finally { upstream.stop(); }
+	});
+
 	test("goal cache-prefix stability: entire message prefix stays byte-identical across multi-turn goal runs", async () => {
 		let turn = 0;
 		const goalUpstream = startScriptedUpstream(() => {

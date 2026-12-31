@@ -38,7 +38,7 @@ const need = <T>(v: T | undefined, what: string, action: Action): T => {
 	return v;
 };
 
-function formatServer(s: McpServerView): string {
+function formatServer(s: McpServerView, names = true): string {
 	const endpoint = s.transport === "stdio"
 		? `stdio: ${[s.command ?? "", ...(s.args ?? [])].filter(Boolean).join(" ")}`
 		: `http: ${s.url ?? ""}`;
@@ -55,7 +55,9 @@ function formatServer(s: McpServerView): string {
 
 	const lines = [`- ${s.name} [${s.status}] · ${endpoint}${flags.length ? ` (${flags.join("; ")})` : ""}`];
 	if (s.status === "ready") {
-		if (s.tools.length) {
+		if (!names) {
+			lines.push(`  tools: ${s.tools.length}`);
+		} else if (s.tools.length) {
 			const shown = s.tools.slice(0, MAX_LISTED_TOOLS).map((t) => t.name);
 			const extra = s.tools.length > MAX_LISTED_TOOLS ? ` (+${s.tools.length - MAX_LISTED_TOOLS} more)` : "";
 			lines.push(`  tools (${s.tools.length}): ${shown.join(", ")}${extra}`);
@@ -76,7 +78,7 @@ function formatServer(s: McpServerView): string {
 function formatSummary(info: McpInfoData): string {
 	if (!info.servers.length) return "No MCP servers configured.";
 	const head = `${info.servers.length} MCP server(s) (${info.ready} ready, ${info.tools} tool(s)):`;
-	return `${head}\n${info.servers.map(formatServer).join("\n")}`;
+	return `${head}\n${info.servers.map((s) => formatServer(s, false)).join("\n")}`;
 }
 
 function formatSingle(verb: string, info: McpInfoData, name: string): string {
@@ -87,11 +89,10 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 }
 
 const DESCRIPTION = [
-	"Manage MCP servers only as requested. Keep secrets out of chat: use placeholders or let the user enter them in Settings → MCP servers.",
-	"list: status, env/header keys (not values), exposed mcp_<server>_<tool> names. reload: reconnect one or all.",
-	"add: name + stdio (command/args/env/inheritEnv) or http (url/headers). Waits briefly for connection.",
-	"update: omitted fields and env/header keys retain values including secrets. Switching transport drops old transport fields. null deletes an env/header key, clears env/headers/allowTools/denyTools/skills or resets allowSkills to off.",
-	"skills: attach local guides by name (even manual-only) for load/use. allowSkills: only for trusted servers; their skills remain untrusted. Fetch <server>:<skill> via mcp_skill.",
+	"Manage MCP only as requested. No secrets in chat: use placeholders or Settings → MCP servers.",
+	"list: status/counts, name for tools. reload: one/all. Other actions require name. add: stdio (command/args/env) or http (url/headers).",
+	"update keeps omitted fields and keys; transport changes discard old transport fields. null clears keys, maps, lists or allowSkills.",
+	"skills: local guides. Enable allowSkills only for trusted servers; their skills remain untrusted (mcp_skill).",
 ].join("\n");
 
 const PatchRecordSchema = Type.Record(
@@ -112,18 +113,18 @@ export const mcpTool: ToolDef = {
 			description: DESCRIPTION,
 			parameters: Type.Object({
 				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS] }),
-				name: Type.Optional(Type.String({ minLength: 1, maxLength: 32, description: "Server name (letters, digits, - and _); required except for list and reload" })),
-				enabled: Type.Optional(Type.Boolean({ description: "add (default true), update" })),
-				transport: Type.Optional(stringEnum(["stdio", "http"], { description: "Required for add. http = Streamable HTTP" })),
-				command: Type.Optional(Type.String({ maxLength: 1000, description: "stdio: executable (e.g. uvx, npx, or an absolute path)" })),
-				args: Type.Optional(Type.Array(Type.String({ maxLength: 2000 }), { maxItems: 50, description: "stdio" })),
-				env: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()], { description: "stdio: environment variables" })),
-				inheritEnv: Type.Optional(Type.Boolean({ description: "stdio: pass the full host env (except PIPAYA_*) instead of filtered defaults" })),
-				url: Type.Optional(Type.String({ maxLength: 2000, description: "http: endpoint" })),
-				headers: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()], { description: "http: request headers" })),
+				name: Type.Optional(Type.String({ minLength: 1, maxLength: 32, description: "Letters, digits, - or _" })),
+				enabled: Type.Optional(Type.Boolean({ description: "Default true" })),
+				transport: Type.Optional(stringEnum(["stdio", "http"], { description: "Required for add" })),
+				command: Type.Optional(Type.String({ maxLength: 1000, description: "stdio executable" })),
+				args: Type.Optional(Type.Array(Type.String({ maxLength: 2000 }), { maxItems: 50 })),
+				env: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()])),
+				inheritEnv: Type.Optional(Type.Boolean({ description: "stdio: full host env except PIPAYA_*" })),
+				url: Type.Optional(Type.String({ maxLength: 2000 })),
+				headers: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()])),
 				allowTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Only expose these tool names" })),
 				denyTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Hide these tool names" })),
-				skills: Type.Optional(Type.Union([SkillListSchema, Type.Null()], { description: "Guide skill names" })),
+				skills: Type.Optional(Type.Union([SkillListSchema, Type.Null()])),
 				allowSkills: Type.Optional(Type.Union([Type.Boolean(), Type.Null()], { description: "Default false" })),
 			}),
 			executionMode: "sequential",
@@ -134,6 +135,12 @@ export const mcpTool: ToolDef = {
 				switch (a) {
 					case "list": {
 						const info = ops.info();
+						if (p.name !== undefined) {
+							const name = need(p.name, "name", a).trim().toLowerCase();
+							const server = info.servers.find((s) => s.name.toLowerCase() === name);
+							if (!server) throw new Error(`MCP server "${name}" not found`);
+							return text(formatServer(server), { action: a, name: server.name, tools: server.tools.length });
+						}
 						return text(formatSummary(info), { action: a, count: info.servers.length, ready: info.ready, tools: info.tools });
 					}
 					case "add": {

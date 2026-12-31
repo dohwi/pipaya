@@ -575,10 +575,10 @@
 
 	.progress { display: flex; flex-direction: column; gap: 4px; }
 	.progress-head { display: flex; justify-content: space-between; gap: 12px; font-size: var(--fs-sm); }
-	progress { width: 100%; height: 8px; border: 0; border-radius: var(--radius-pill); overflow: hidden; appearance: none; background: var(--bg-active); accent-color: var(--accent); }
+	progress { width: 100%; height: 8px; border: 0; border-radius: var(--radius-pill); overflow: hidden; appearance: none; background: var(--bg-active); accent-color: var(--primary); }
 	progress::-webkit-progress-bar { background: var(--bg-active); }
-	progress::-webkit-progress-value { background: var(--accent); border-radius: var(--radius-pill); }
-	progress::-moz-progress-bar { background: var(--accent); border-radius: var(--radius-pill); }
+	progress::-webkit-progress-value { background: var(--primary); border-radius: var(--radius-pill); }
+	progress::-moz-progress-bar { background: var(--primary); border-radius: var(--radius-pill); }
 
 	/* A stat's value is a headline number or short address: one size for every stat (cells in a row look alike), and it
 	   shrinks to fit its own cell (container query) before it ever wraps. A value with no break point at all (an address
@@ -631,10 +631,6 @@
 
 	.button-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 	.btn { height: auto; min-height: var(--control-h-sm); max-width: 100%; padding: 4px 12px; border-radius: var(--radius-control); font-size: var(--fs-sm); line-height: 20px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
-	.btn.primary { background: var(--accent); color: var(--accent-fg); }
-	@media (hover: hover) {
-		.btn.primary:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) { background: var(--accent-hover); }
-	}
 	.btn.secondary { background: var(--bg-elev); border-color: var(--border-strong); color: var(--text); }
 	@media (hover: hover) {
 		.btn.secondary:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) { background: var(--bg-hover); }

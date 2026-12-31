@@ -182,7 +182,7 @@
 	}
 	:global(:where(.side) .members .tree-path) {
 		position: absolute;
-		left: 50.25px; /* the rule's column: x 68 like .branch (46.25px from a row's left, x 21); .members starts 4px further left, at x 17 */
+		left: 30.25px; /* x 48: same centre as the fold control and .branch */
 		top: -2px; /* up into the gap under the group row, where the first pane's rule starts */
 		z-index: 3; /* above the rows' quiet rules (z 2, which overlap each other by 1px), which are above the selection wash (z 1) */
 		width: 12px;

@@ -6,7 +6,11 @@
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
 	import { gitDisplayRoot, isManualRoot, projectHomeDir, projectKey } from "../../../lib/projects";
-	import { asWorkdir, parentPath } from "../../../lib/sidebar-model";
+	import { dropTarget } from "../../../lib/dnd.svelte";
+	import ListButton from "./ListButton.svelte";
+	import FolderTabs from "./FolderTabs.svelte";
+	import PinMark from "../../ui/PinMark.svelte";
+	import { asWorkdir, dirKey, parentPath } from "../../../lib/sidebar-model";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import Icon from "../../ui/Icon.svelte";
 	import InlineRenameField from "../../ui/InlineRenameField.svelte";
@@ -16,17 +20,26 @@
 	import { markOf } from "../../../lib/project-icons.svelte";
 
 	/**
-	 * A project: a parent directory, a git repository (its main checkout and worktrees under one header, each
+	 * A project: a git repository (its main checkout and worktrees under one header, each
 	 * named by its branch), or folders the user put together by hand (`manual`, each under its own name). The header folds
-	 * the whole project; "+" starts something in the main checkout, or in a hand-made project's first folder. Right click
+	 * the whole project; "+" uses the displayed checkout or the project home. Right click
 	 * or a long press opens its menu (rename, undo a hand-made one). A hand-made project stays listed until it is undone:
 	 * with no folder to show it is a lone header, like an empty pinned folder.
 	 */
-	let { n, root, dirs, parent = false }: { n: SidebarNode; root: string; dirs: Dir[]; parent?: boolean } = $props();
+	let { n, root, dirs, inline = false }: { n: SidebarNode; root: string; dirs: Dir[]; inline?: boolean } = $props();
 
 	const sb = getSidebarCtx();
 	const key = $derived(projectKey(n.server.id, root));
-	const empty = $derived(dirs.length === 0);
+	const single = $derived(inline ? dirs[0] : undefined);
+	const empty = $derived(!dirs.length || single?.tabs.length === 0);
+	const folderKey = $derived(single ? dirKey(n.server.id, single.path) : "");
+	const branch = $derived(single && (n.repos[single.path]?.branch || sb.shortLabel(n, single.path)));
+	const folderName = $derived(single && (app.sidebar.dirName(n.server.id, single.path) || branch));
+	const pinned = $derived(single && app.sidebar.isPinned(n.server.id, single.path));
+	function folderMenu(e: MouseEvent, path: string) {
+		const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		sb.headMenuAt({ x: rect.left, y: rect.bottom, key: !e.detail }, n, path, folderKey);
+	}
 	const folded = $derived(empty || sb.isFolded(key));
 	const manual = $derived(isManualRoot(root));
 	const label = $derived(n.projectLabels.get(root));
@@ -39,11 +52,10 @@
 	/** The same mark the repository's folder had while it was listed alone; a hand-made project has its name's letter, never one member's logo */
 	const face = $derived(manual ? { id: root, name, seed: name } : markOf(root, root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
 	const custom = $derived(app.links[n.server.id]?.sidebarIcons?.[root]);
-	/** Where "+" starts: a hand-made project's chosen workdir (or first explicit folder), else the git repo's main checkout. */
+	/** Where "+" starts: a hand-made project's chosen workdir (or first explicit folder), else the visible checkout or the git repo's main checkout. */
 	const home = $derived(
 		projectHomeDir({
 			root,
-			parent,
 			dirs,
 			repos: n.repos,
 			manualDirs,
@@ -70,7 +82,7 @@
 </script>
 
 <div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:carried={mark.carried} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
-	<div class="dir proj grabbable" class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "project", serverId: n.server.id, path: root, paths: [], disabled: n.blocks.length < 2, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
+	<div class="dir proj grabbable" class:over={!!single && sb.marks.over(folderKey)} use:dropTarget={{ accepts: single ? sb.acceptsOnDir(n, single.path) : () => false, hover: sb.hover(folderKey), drop: sb.dropOnDir(n, home) }} class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "project", serverId: n.server.id, path: root, paths: [], disabled: n.blocks.length < 2, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
 		{#if empty}
 			<span class="projfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
 		{:else}
@@ -78,9 +90,16 @@
 				<span class="chev" class:folded><Icon name="chevron-down" /></span>
 			</button>
 		{/if}
-		{#if sb.projectRename.is(key)}
+		{#if single && sb.dirRename.is(folderKey)}
 			<div class="dirtoggle projtoggle">
-				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual || parent ? [] : dirs} fallback="repo" /></span>
+				<span class="dicon"><Icon name="fork" /></span>
+				<InlineRenameField variant="heading" value={sb.dirRename.draft} maxlength={60}
+					oninput={(v) => (sb.dirRename.draft = v)} oncommit={() => sb.commitDirRename(n, home)}
+					oncancel={() => sb.dirRename.cancel()} stopClick stopKeys />
+			</div>
+		{:else if sb.projectRename.is(key)}
+			<div class="dirtoggle projtoggle">
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" />{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -95,26 +114,37 @@
 				</span>
 			</div>
 		{:else}
-			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : empty ? undefined : app.sidebar.toggleFolded(key))} aria-disabled={empty ? "true" : undefined} aria-current={shown ? "true" : undefined} data-tip={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
-				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual || parent ? [] : dirs} fallback="repo" /></span>
+			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : empty ? undefined : app.sidebar.toggleFolded(key))} aria-disabled={empty ? "true" : undefined} aria-current={shown ? "true" : undefined} data-tip={single ? sb.pretty(n, home) : manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" />{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
 					{#if twin && above}
 						<span class="dparent mono twin" use:tailKeepLast={twinHints}></span>
 					{/if}
 				</span>
-				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" data-tip={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
 			</button>
+			{#if single}
+				<button class="checkout mono"
+					use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: single.path, paths: n.paths, disabled: n.blocks.length < 2, menu: (pt) => sb.headMenuAt(pt, n, home, folderKey) }}
+					onclick={(e) => folderMenu(e, home)} aria-haspopup="menu" aria-label={`${folderName} · ${sb.pretty(n, home)}`}
+					data-tip={`${branch} · ${sb.pretty(n, home)}`}>
+					<Icon name="fork" /><span use:tailKeepLast={folderName ?? ""}></span>
+				</button>
+				<ListButton serverId={n.server.id} filter={{ cwd: single.path }} name={t("닫은 대화 목록")} tip={t("이 폴더의 닫은 대화 목록")} />
+			{/if}
+			{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" data-tip={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
 		{/if}
-		{#if folded || dirs.length !== 1 || home !== dirs[0]?.path}
-			<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
-		{/if}
+		<NewButton {n} historyCwd={single?.path} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded}
-		<div class="fold projdirs" in:collapseIn out:collapseOut>
-			{#each dirs as d (d.path)}
-				<DirBlockView {n} {d} inProject={manual || parent ? "manual" : "git"} />
-			{/each}
+		<div class="fold" class:single-tabs={!!single} class:projdirs={!single} in:collapseIn out:collapseOut>
+			{#if single}
+				<FolderTabs {n} d={single} />
+			{:else}
+				{#each dirs as d (d.path)}
+					<DirBlockView {n} {d} inProject={manual ? "manual" : "git"} />
+				{/each}
+			{/if}
 		</div>
 	{/if}
 </div>
@@ -143,7 +173,7 @@
 	.projblock.before::before,
 	.projblock.after::after {
 		left: 0;
-		right: 8px; /* ends at the card content edge (8px inside the block highlight, matching .dirblock) */
+		right: 8px; /* ends at the section content edge (8px inside the block highlight, matching .dirblock) */
 	}
 	.projblock.before::before {
 		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the project */
@@ -192,8 +222,7 @@
 		border-radius: var(--radius-sm);
 		padding: 0 4px 0 6px; /* alignment: the gap the chevron used to keep to the icon (14 + 6 = the 20px column step, x 28 -> 48) */
 		text-align: left;
-		color: var(--text-dim);
-		transition: color var(--motion-fast) var(--ease-std);
+		color: var(--text);
 	}
 	.proj.grabbable {
 		-webkit-user-select: none;
@@ -203,21 +232,13 @@
 	.proj.folded .projtoggle {
 		padding-right: 0; /* the count takes the "+" column, as on a folded folder */
 	}
-	.proj.cur .projtoggle,
-	.proj.shown .projtoggle {
-		color: var(--text);
-	}
 	/* the tab bar lists the whole project (or its folded row holds the open tab): its name reads as the open place */
 	.proj.cur .dname,
 	.proj.shown .dname {
 		font-weight: 700;
 	}
-	@media (hover: hover) {
-		.proj:global([data-hovered]) .projtoggle {
-			color: var(--text);
-		}
-	}
 	.dicon {
+		position: relative;
 		display: grid;
 		flex: none;
 		width: 14px;
@@ -253,13 +274,38 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-size: var(--fs-sm);
-		font-weight: 500;
+		font-weight: 600;
 		line-height: 20px; /* whole-pixel line box */
 	}
-	/* a folder's tabs inside a project hang one column further in, under the branch icon (x 68 -> 88) */
-	.projdirs :global(.dirblock > .fold) {
-		padding-left: 20px; /* match the directory heading */
+	.single-tabs {
+		display: flow-root;
+		margin-right: -8px; /* contain the tab highlight inside the fold */
+		padding-right: 8px;
 	}
+	.proj.over {
+		outline: 1px solid var(--accent);
+		outline-offset: -1px;
+		background: var(--accent-soft);
+	}
+	.checkout {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		min-width: 0;
+		max-width: 38%;
+		padding: 0 4px;
+		align-self: stretch;
+		font-size: var(--fs-xs);
+		color: var(--text-dim);
+		border-radius: var(--radius-sm);
+	}
+	.checkout > :global(svg) { flex: none; width: 12px; height: 12px; }
+	.checkout span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+	@media (hover: hover) {
+		.checkout:hover { color: var(--text); background: var(--bg-hover); }
+	}
+	.checkout:active { background: var(--bg-press); }
+	.proj > :global(.cbadge) { flex: none; }
 	@media (pointer: coarse) {
 		.projtoggle,
 		.projfold {
@@ -279,7 +325,7 @@
 		.proj.folded .cbadge {
 			transition: opacity var(--motion-fast) var(--ease-std);
 		}
-		.proj.folded:global([data-hovered]) .cbadge,
+		.proj.folded:is(:global([data-hovered]), :has(:global(:focus-visible))) .cbadge,
 		.proj.folded:has(:global(.dirnew.on)) .cbadge {
 			opacity: 0;
 		}

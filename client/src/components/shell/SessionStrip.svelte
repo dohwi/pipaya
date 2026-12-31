@@ -30,6 +30,12 @@
 		void (app.terminal(done.id) ? app.renameTerminal(done.id, done.name) : app.rename(done.id, done.name));
 	}
 
+	function openMember(id: string) {
+		if (app.focusSeparatePane(app.serverId, id)) return;
+		workspaceViewer.deactivateFile();
+		void app.openSession(id);
+	}
+
 	/** Long press / right click on a chip: the same entries as the sidebar's row for it, except the ones that dissolve the group. */
 	function chipMenu(pt: Point, id: string, title: string) {
 		openContextMenu(pt, `chip:${id}`, memberMenu(id, title, (tid, name) => rename.start(tid, name)));
@@ -71,7 +77,7 @@
 				<span class="gitem">
 				<button class="gchip wide tap" use:chatIntent={!open && !app.terminal(x.id) ? (phase) => {
 					if (!drag.id && app.serverId && app.link?.online) app.prefetchChat(app.serverId, x.id, phase);
-				} : undefined} tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => (workspaceViewer.deactivateFile(), app.openSession(x.id))} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} data-tip="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}{drafting ? ` · ${t('작성 중')}` : ''}">
+				} : undefined} tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => openMember(x.id)} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} data-tip="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}{drafting ? ` · ${t('작성 중')}` : ''}">
 					{#if app.terminal(x.id)}<span class="tico"><Icon name="terminal" /></span>{:else}<AgentBadge id={x.id} state={st} size={16} />{/if}
 					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{sessionTitle(x.title)}</span>{#if drafting}<span class="gdraft" aria-hidden="true"><DraftMark /></span>{/if}
 				</button>

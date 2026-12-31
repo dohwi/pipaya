@@ -750,6 +750,7 @@ export class SessionManager {
 		return {
 			get: () => g.get(selfId),
 			create: (objective, tokenBudget) => g.agentCreate(selfId, objective, tokenBudget),
+			checkpoint: (progress, nextStep) => g.checkpoint(selfId, progress, nextStep),
 			update: (status) => g.agentUpdate(selfId, status),
 		};
 	}
@@ -849,16 +850,9 @@ export class SessionManager {
 		let set = this.loadedMcpTools.get(sessionId);
 		if (set) return set;
 		set = new Set<string>();
-		for (const row of this.store.toolResults(sessionId, MCP_SEARCH_TOOL)) {
-			const details = (row.message as { details?: { loaded?: unknown } }).details;
-			if (Array.isArray(details?.loaded)) {
-				for (const name of details.loaded) {
-					if (typeof name === "string" && name) {
-						set.delete(name); // A later reload supersedes a load before removal.
-						set.add(name);
-					}
-				}
-			}
+		for (const name of this.store.loadedToolNames(sessionId, MCP_SEARCH_TOOL)) {
+			set.delete(name); // A later reload supersedes a load before removal.
+			set.add(name);
 		}
 		if (this.mcp && set.size) this.mcp.pruneStaleLoadedTools(set);
 		// Historical loads can span several different catalogs. Prefer recent loads after filtering stale names.
@@ -879,22 +873,24 @@ export class SessionManager {
 	}
 
 	/** Reserve the entire batch synchronously, before any guide lookup can yield to another load. */
-	private loadSessionMcpTools(sessionId: string, names: readonly string[]) {
-		if (!names.length || sessionId === "preview") return { loaded: [], alreadyLoaded: [] };
+	private loadSessionMcpTools(sessionId: string, names: readonly string[], reset = false) {
+		if ((!names.length && !reset) || sessionId === "preview") return { loaded: [], alreadyLoaded: [] };
 		const chosen = this.store.context(sessionId)?.tools ?? this.store.get(sessionId)?.tools ?? [];
-		const selected = this.sessionMcpSelection(sessionId, chosen);
+		// Check the entire replacement against explicit selections before discarding any prior loads.
+		const selected = this.sessionMcpSelection(reset ? "preview" : sessionId, chosen);
 		const loaded: string[] = [];
 		const alreadyLoaded: string[] = [];
 		for (const name of new Set(names)) (selected.has(name) ? alreadyLoaded : loaded).push(name);
 		const remaining = MAX_SESSION_MCP_TOOLS - selected.size;
 		if (loaded.length > remaining) return { loaded: [], alreadyLoaded, remaining };
-		if (loaded.length) {
+		if (reset || loaded.length) {
 			const set = this.getLoadedMcpTools(sessionId);
+			if (reset) set.clear();
 			for (const name of loaded) set.add(name);
 			const live = this.live.get(sessionId);
 			if (live) live.toolsDirty = true;
 		}
-		return { loaded, alreadyLoaded };
+		return { loaded, alreadyLoaded, reset };
 	}
 
 	/**
@@ -949,7 +945,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * The `<mcp_guides>` block when the session is in non-deferred mode (<= 15 MCP tools). Uses enabled server config
+	 * The `<mcp_guides>` block when the session is in non-deferred mode (small catalogs). Uses enabled server config
 	 * (not transient connection state) so reconnects don't churn the system prompt cache. Empty in deferred mode (where
 	 * guides are delivered on demand inside `mcp_search` results to keep prompts small).
 	 */
@@ -2626,8 +2622,13 @@ export class SessionManager {
 		const uploadDir = isAcpProvider(fresh.provider) ? cwd : workDirOf(fresh);
 
 		const content: ({ type: "text"; text: string } | ImageContent)[] = [{ type: "text", text: input.text }, ...extraParts];
-		const moved = this.workdirOps.takeNote(id);
-		if (moved) content.push({ type: "text", text: `${HINT_OPEN}${moved}</pipaya-hint>` });
+		const appendMoveNote = () => {
+			const moved = this.workdirOps.takeNote(id);
+			if (moved) content.push({ type: "text", text: `${HINT_OPEN}${moved}</pipaya-hint>` });
+			return moved;
+		};
+		const continuation = input.origin === "goal" && requestedMode === "prompt";
+		const moved = continuation ? undefined : appendMoveNote();
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
 		if (!cliCommand) for (const hint of modelHints(input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
@@ -2799,6 +2800,10 @@ export class SessionManager {
 				if (signal) await raceAbort(hook, signal).catch((e) => { if (!signal.aborted) throw e; });
 				else await hook;
 				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
+			}
+			if (continuation) {
+				if (live.stopCause) return;
+				appendMoveNote();
 			}
 			await this.startPrompt(id, live, message);
 		}, question ? undefined : message, undefined, recallCandidate);
@@ -3107,7 +3112,8 @@ export class SessionManager {
 	private abortChat(id: string): boolean {
 		this.get(id);
 		// Suggestions are left alone: a run or compaction already hid them, and a repeated stop must not drop restored ones.
-		const stopped = this.stopPreparingAcpSends(id);
+		const pendingGoal = this.goals?.stopPending(id) ?? false;
+		const stopped = this.stopPreparingAcpSends(id) || pendingGoal;
 		// Terminal transcript import is history synchronization, not a prompt. Do not discard it on Stop.
 		const live = this.live.get(id);
 		if (!live) return stopped;
@@ -5262,7 +5268,7 @@ export class SessionManager {
 			...defs,
 			[MCP_SEARCH_TOOL]: this.mcp.searchToolDef({
 				getLoaded: () => this.sessionMcpSelection(sid, chosen),
-				load: (names) => this.loadSessionMcpTools(sid, names),
+				load: (names, reset) => this.loadSessionMcpTools(sid, names, reset),
 				getGuidedServers: () => (sid === "preview" ? new Set<string>() : this.getGuidedMcpServers(sid)),
 				markGuidedServers: (servers) => this.markDeliveredMcpGuides(sid, servers),
 				resolveSkills: (names) => {
@@ -5487,11 +5493,12 @@ export class SessionManager {
 					const m = event.message;
 					if (m.role === "assistant") {
 						const blocks = Array.isArray(m.content) ? m.content : [];
-						const hasToolCalls = blocks.some((b) => b?.type === "toolCall");
-						const textLength = blocks.reduce((sum, b) => sum + (b?.type === "text" ? String(b.text ?? "").trim().length : 0), 0);
-						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, textLength,
+						// Reading the goal or re-saving an unchanged checkpoint is not progress.
+						const hasToolCalls = blocks.some((b) => b?.type === "toolCall" && b.name !== GOAL_TOOL);
+						const text = hasToolCalls ? "" : blocks.map((b) => b?.type === "text" ? b.text : "").join("").trim();
+						this.goals.onMessageEnd(sessionId, { role: "assistant", hasToolCalls, text,
 							unmetered: m.api === "acp" && m.stopReason !== "toolUse" && !m.usage?.totalTokens });
-					} else if (m.role === "toolResult") {
+					} else if (m.role === "toolResult" && m.toolName !== GOAL_TOOL) {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}
 				}

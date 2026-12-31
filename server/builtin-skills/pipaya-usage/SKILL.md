@@ -45,6 +45,10 @@ Use a direct interactive user turn. A home change follows the server owner appro
 5. **Edit the server's own home.** `~/.agents/` and `~/.pipaya/` belong to the user the *server* runs as (which may be a different machine or container from where a tool runs); confirm before editing.
 6. **Do what was asked, then say what changed.** Apply a requested change yourself unless the user wants instructions, access is unavailable, or the change needs credentials or approval. Read the current value first, change only what was asked, and report the old value and the new one.
 
+## Session goals
+
+Open `/goal` for the latest progress, next step and any stop reason. `/goal pause` prevents another automatic turn; `/goal resume` continues the same objective. Editing the objective clears its checkpoint. In the dialog, **Save** keeps a paused goal stopped; **Save and resume** applies edits and continues together. At milestones or before blocking an active goal, use `goal(action: "checkpoint", progress, nextStep)` with verified results and the next action or input needed, up to 500 characters each. This replaces the previous note; it is neither a completion claim nor approval to act.
+
 ## Result links in chat
 
 In replies, link a directory inside the current working directory as `[Results](out/)` to expand it in the file explorer. For individual files use `[Report](out/report.pdf)` or `[Source](src/app.ts#L42)`. Encode spaces as `%20`. Right-click or long-press a path to copy it, show its location or add it to the draft. Files the viewer can display open directly; for unsupported files use the download action. Links do not switch the session’s working directory.

@@ -207,10 +207,10 @@ describe("accent colour", () => {
 			expect(new Preferences().accentColor).toBe(hex);
 			expect(accentAttr()).toBe(hex);
 		}
-		expect(style.getPropertyValue("--custom-info-light")).toBe("#000000");
-		expect(style.getPropertyValue("--custom-info-dark")).toStartWith("rgb(");
+		expect(style.getPropertyValue("--custom-primary-light")).toBe("#000000");
+		expect(style.getPropertyValue("--custom-primary-dark")).toStartWith("rgb(");
 		h.prefs.setAccentColor("rose");
-		expect(style.getPropertyValue("--custom-info-dark")).toBe("");
+		expect(style.getPropertyValue("--custom-primary-dark")).toBe("");
 	});
 
 	test("old, malformed or missing stored values are blue", () => {

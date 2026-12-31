@@ -135,7 +135,12 @@ describe("required guides: manager", () => {
 			await m.mcp.waitFor("docs", 10_000);
 			const hit = await m.mcp.instructionsBeforeCall("docs");
 			if (typeof hit !== "object") throw new Error("expected instructions");
-			expect(hit.guides![0]!.block).toContain('read the rest with `mcp_skill(name: "docs:alpha")`');
+			expect(hit.guides![0]!.block).toContain(`offset: ${MCP_REQUIRED_GUIDE_MAX_CHARS})`);
+			const skill = m.mcp.skillToolDef().create("/");
+			const tail = await skill.execute("tail", { name: "docs:alpha", offset: MCP_REQUIRED_GUIDE_MAX_CHARS });
+			expect(tail.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("x".repeat(500)) });
+			expect(JSON.stringify(tail.content)).not.toContain("x".repeat(1000));
+			expect(tail.details).not.toHaveProperty("instructed");
 			expect(hit.guides![0]!.block.length).toBeLessThan(MCP_REQUIRED_GUIDE_MAX_CHARS + 2_000);
 		} finally {
 			srv.stop();

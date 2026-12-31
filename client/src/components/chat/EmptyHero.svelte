@@ -23,7 +23,7 @@
 	<StartActions />
 {/snippet}
 {#if paneId}
-	<div class="intro"><ExtensionPart part="pane.empty" props={{ paneId }} children={fallback} /></div>
+	<div class="intro" data-pane-space><ExtensionPart part="pane.empty" props={{ paneId }} children={fallback} /></div>
 {:else}
 	<div class="intro" data-part="welcome"><ExtensionPart part="pane.welcome" children={fallback} /></div>
 {/if}

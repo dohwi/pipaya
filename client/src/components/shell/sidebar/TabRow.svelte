@@ -70,7 +70,7 @@
 	/* tree line: a rule down from the book's centre; each pane gets a short elbow with a 3px corner (near right angle) (the last one ends the rule) */
 	.branch {
 		position: absolute;
-		left: 46.25px; /* the 1.5px stroke's centre (x 21 + 46.25 + 0.75) sits on the book icon's column, x 68 */
+		left: 26.25px; /* centre the 1.5px stroke on the fold control at x 48 */
 		top: 0;
 		bottom: 0;
 		width: 12px;

@@ -8,9 +8,26 @@
 	 * The "+" of a server or folder header: opens a menu to start a conversation or a terminal there. `key` identifies the
 	 * place so the open menu keeps its button highlighted; `name` is what it says it is for.
 	 */
-	let { n, workdir, key, name, tip }: { n: SidebarNode; workdir: string; key: string; name: string; tip: string } = $props();
+	let { n, workdir, key, name, tip, historyCwd }: {
+		n: SidebarNode;
+		workdir: string;
+		key: string;
+		name: string;
+		tip: string;
+		historyCwd?: string;
+	} = $props();
 
 	const sb = getSidebarCtx();
 </script>
 
-<button class="dirnew tap" class:on={sb.menuId === newKey(key)} onpointerenter={(e) => sb.hoverNew(e, n, workdir, key)} onpointerleave={(e) => sb.leaveMenu(e)} onclick={(e) => sb.clickNew(e, n, workdir, key)} aria-label={t("{name}에서 새로 만들기", { name })} aria-haspopup="menu" aria-expanded={sb.menuId === newKey(key)} data-tip={tip}><Icon name="plus" /></button>
+<button
+	class="dirnew tap"
+	class:on={sb.menuId === newKey(key)}
+	onpointerenter={(e) => sb.hoverNew(e, n, workdir, key, historyCwd)}
+	onpointerleave={(e) => sb.leaveMenu(e)}
+	onclick={(e) => sb.clickNew(e, n, workdir, key, historyCwd)}
+	aria-label={t("{name}에서 새로 만들기", { name })}
+	aria-haspopup="menu"
+	aria-expanded={sb.menuId === newKey(key)}
+	data-tip={tip}
+><Icon name="plus" /></button>

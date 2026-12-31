@@ -224,7 +224,7 @@ function stepRow(step: 1 | -1) {
   if (app.sidebar.collapsed && !viewport.narrow) {
     return goTo(stepRailTarget(stepBands(), stepCurrent(), step), t("이동할 다른 작업 폴더가 없습니다"));
   }
-  goTo(stepRowTarget(stepBands(), app.sidebar.folded, (server, path) => app.dirFolded(server, path), stepCurrent(), step), t("이동할 다른 줄이 없습니다"));
+  goTo(stepRowTarget(stepBands(), app.sidebar.folded, (server, path) => app.dirFolded(server, path), stepCurrent(), step, (sid, id) => app.outsideSplit(sid, id)), t("이동할 다른 줄이 없습니다"));
 }
 
 /** Previous / next workspace (a folder row in the sidebar: a plain folder or a worktree in a project), across servers. When collapsed on desktop, walks the rail's visible tiles. */
@@ -240,7 +240,8 @@ function stepWorkspace(step: 1 | -1) {
  * pane. From a new chat (nothing focused) forward starts at the first tab, back at the last.
  */
 function stepTab(step: 1 | -1, index?: number) {
-  const paneIds = app.stripDirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).filter((id) => app.shows(id));
+  const paneIds = app.stripDirs.flatMap((d) => d.tabs.flatMap(tabPanes))
+    .filter((id) => app.shows(id) && (!app.serverId || !app.outsideSplit(app.serverId, id)));
   const fileKeys = workspaceViewer.openFiles.map((p) => `file:${p}`);
   const order = [...paneIds, ...fileKeys];
   const current = workspaceViewer.activeFile ? `file:${workspaceViewer.activeFile}` : app.activeId;
@@ -270,7 +271,7 @@ export function recordSessionVisit(server: string, session: string | null) {
 
 function isPageUsable(p: Page): boolean {
   const l = app.links[p.server];
-  return !!l && !!p.session && (l.sessionById.has(p.session) || l.data.terminals.some((x) => x.id === p.session));
+  return !!l && !!p.session && !app.outsideSplit(p.server, p.session) && (l.sessionById.has(p.session) || l.data.terminals.some((x) => x.id === p.session));
 }
 
 /** Step backward or forward through visited conversations/terminals (across servers). Returns true when a page opened. */
@@ -330,6 +331,7 @@ export const resetMouseNav = () => {
 function lastSession() {
   const id = app.previousId;
   const server = app.previousServer;
+  if (id && app.focusSeparatePane(server, id)) return;
   if (id && server && server !== app.serverId) {
     const d = app.links[server]?.data;
     if (d && (d.sessions.some((s) => s.id === id) || d.terminals.some((x) => x.id === id))) return app.openIn(server, { session: id });
@@ -349,6 +351,7 @@ function nextAttention() {
   });
   const to = attentionTarget(bands, { server: app.serverId, id: app.activeId });
   if (!to) return void app.toast(t("확인할 대화가 없습니다"), "error");
+  if (app.focusSeparatePane(to.server, to.id)) return;
   if (to.server !== app.serverId) app.openIn(to.server, { session: to.id });
   else focusPane(to.id);
 }
@@ -357,7 +360,7 @@ function nextAttention() {
 function focusToward(edge: Edge) {
   const g = app.activeGroup;
   if (!g || !app.activeId) return;
-  const id = paneToward(g.layout, app.activeId, edge);
+  const id = paneToward(app.splitLayout(g), app.activeId, edge);
   if (id && app.shows(id)) {
     app.zoomId = null; // a zoomed pane covers its neighbours: shrink back so the newly selected one is visible
     void app.openSession(id);
@@ -368,7 +371,7 @@ function cyclePane(step: 1 | -1, mode: "focus" | "swap") {
   const g = app.activeGroup;
   const current = app.activeId;
   if (!g || !current) return;
-  const id = adjacentPane(g.layout, current, step, (x) => app.shows(x));
+  const id = adjacentPane(app.splitLayout(g), current, step, (x) => app.shows(x));
   if (!id) return;
   app.zoomId = null;
   if (mode === "swap") {
@@ -503,6 +506,13 @@ export function foldAllSidebar(collapse: boolean, serverId?: string) {
   if (active?.closest("[data-part=sidebar]")) {
     for (let b = active.closest(".projblock, .dirblock"); b; b = b.parentElement?.closest(".projblock, .dirblock") ?? null) {
       if (b.querySelector(":scope > .fold")?.contains(active)) block = b;
+    }
+    // Path rows are siblings in the DOM. A nested header itself also disappears on collapse.
+    const nested = active.closest<HTMLElement>(".dirblock.nested");
+    if (nested && (!serverId || serverId === nested.dataset.server)) {
+      let root = nested.previousElementSibling;
+      while (root?.matches(".dirblock.nested")) root = root.previousElementSibling;
+      if (root?.matches(".dirblock")) block = root;
     }
   }
   const changed = collapse ? app.collapseAllSidebar(serverId) : app.expandAllSidebar(serverId);

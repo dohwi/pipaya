@@ -28,12 +28,4 @@
 	:global(:where(.side) .srvhead.folded .foldall) {
 		display: none;
 	}
-	@media (pointer: coarse) {
-		/* touch: 20 wide x the row high, shifted 8px left so it ends where the list button's box starts (x 218): the boxes touch, never overlap */
-		:global(:where(.side) .dirnew.foldall.tap::after) {
-			width: 20px;
-			height: 40px;
-			transform: translate(calc(-50% - 8px), -50%);
-		}
-	}
 </style>

@@ -491,21 +491,21 @@
 		width: 32px;
 		height: 32px;
 		border-radius: var(--radius-sm);
-		background: var(--accent);
-		color: var(--accent-fg);
+		background: var(--primary);
+		color: var(--primary-fg);
 		transition:
 			opacity var(--motion-fast) var(--ease-std),
 			background-color var(--motion-feedback) var(--ease);
 	}
 	@media (hover: hover) {
-		.go:hover:enabled { background: var(--accent-hover); }
+		.go:hover:enabled { background: var(--primary-hover); }
 	}
 	.go:disabled {
 		opacity: 0;
 		pointer-events: none; /* nothing to send yet: the arrow appears once there is text */
 	}
 	.go:is(:active, :global([data-touch-press])):not(:disabled) {
-		background: color-mix(in srgb, var(--accent) 78%, var(--accent-fg));
+		background: var(--primary-press);
 	}
 	.go :global(svg) {
 		width: 16px;

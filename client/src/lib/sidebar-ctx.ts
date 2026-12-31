@@ -75,8 +75,8 @@ export interface SidebarCtx {
 	rowMenuAt(pt: Point, n: SidebarNode, target: MenuTarget, member: boolean): () => void;
 	headMenuAt(pt: Point, n: SidebarNode, path: string | null, key: string): () => void;
 	leaveMenu(e: PointerEvent): void;
-	hoverNew(e: PointerEvent, n: SidebarNode, path: string, key: string): void;
-	clickNew(e: MouseEvent, n: SidebarNode, path: string, key: string): void;
+	hoverNew(e: PointerEvent, n: SidebarNode, path: string, key: string, historyCwd?: string): void;
+	clickNew(e: MouseEvent, n: SidebarNode, path: string, key: string, historyCwd?: string): void;
 	/** Renaming */
 	startRename(id: string, title: string, serverId?: string): void;
 	commitRename(): void;

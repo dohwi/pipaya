@@ -45,8 +45,8 @@ import { projectLabel } from "./rail-model";
 import { barProjectRoot } from "./bar-dirs";
 import { SCHEDULED_DIR, isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, manualRoot, sidebarTree, projectKey, projectLanding, withEmptyProjects, type SidebarBlock } from "./projects";
-import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, rowFolds, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
-import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
+import { branchKey, collectSidebarFoldTargets, connectionState, dirKey, hiddenByFolder, nestKey, rowFolds, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
+import { MAX_PANES, append, filterPanes, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
 import { extensionUpdates } from "./extension-updates.svelte";
@@ -1103,6 +1103,28 @@ class AppStore {
     return this.activeId ? this.groupOf(this.activeId) : undefined;
   }
 
+  /** Only a tiled group lends a detached pane's space to its neighbours. Keep the return controls
+   * when every member is out, and never change the shared group or its tab/strip membership. */
+  splitLayout(g: Group, server = this.serverId): Layout {
+    if (!server || this.conversation || viewport.narrow || this.isFull(g.id)) return g.layout;
+    return filterPanes(g.layout, id => !inWindow(server, id)) ?? g.layout;
+  }
+
+  outsideSplit(server: string, id: string): boolean {
+    if (!inWindow(server, id)) return false;
+    const g = this.groupOf(id, server);
+    return !!g && !layoutHas(this.splitLayout(g, server), id);
+  }
+
+  /** A click on a member hidden from the grid should raise its window, not select an invisible pane. */
+  focusSeparatePane(server: string | null, id: string): boolean {
+    if (!server || !this.outsideSplit(server, id)) return false;
+    void routeWindow("open", { server, session: id }).then(ok => {
+      if (!ok) this.toast(t("세션 창을 열 수 없습니다"), "error");
+    });
+    return true;
+  }
+
   /** The focused session when it is a chat (what the server counts as read while this window is in front). */
   get readableId(): string | null {
     if (this.liveChatPeekId) return this.liveChatPeekId;
@@ -1116,7 +1138,7 @@ class AppStore {
     if (this.activeId && !isTerminalId(this.activeId)) out.add(this.activeId);
     const g = this.activeGroup;
     if (g && !viewport.narrow)
-      for (const id of panesOf(g.layout)) if (this.session(id)) out.add(id);
+      for (const id of panesOf(this.splitLayout(g))) if (this.session(id)) out.add(id);
     return [...out];
   }
 
@@ -1150,7 +1172,7 @@ class AppStore {
     if (this.graphOpen) return this.graphPeek && this.graphPeek.session === this.activeId && this.graphPeek.server === this.serverId ? [this.activeId] : [];
     const g = this.activeGroup;
     const out = new Set<string>(this.activeId ? [this.activeId] : []);
-    if (g && !viewport.narrow) for (const id of panesOf(g.layout)) if (this.shows(id)) out.add(id);
+    if (g && !viewport.narrow) for (const id of panesOf(this.splitLayout(g))) if (this.shows(id)) out.add(id);
     if (this.liveChatPeekId) out.add(this.liveChatPeekId);
     return [...out];
   }
@@ -2692,7 +2714,7 @@ class AppStore {
     const blocks = this.blocksByServer[serverId] ?? [];
     const block = blocks.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path));
     if (block?.kind === "project") {
-      return projectLabel({ root: block.root, parent: block.parent, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
+      return projectLabel({ root: block.root, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
         customName: this.sidebar.projectName(serverId, block.root), manualName: overrides.projects?.find((p) => manualRoot(p.id) === block.root)?.name }).name;
     }
     const manual = overrides.projects?.find((p) => p.dirs.includes(path));
@@ -2721,17 +2743,25 @@ class AppStore {
    */
   private sidebarShape(serverId: string): number[] {
     const rows = (d: DirBlock, inProject: boolean) => 1 + (this.sidebar.isDirFolded(dirKey(serverId, d.path), inProject) ? 0 : d.tabs.length);
-    const base = (this.blocksByServer[serverId] ?? []).map((b) =>
-      b.kind === "dir" ? rows(b.dir, false) : 1 + (this.sidebar.folded.includes(projectKey(serverId, b.root)) ? 0 : b.dirs.reduce((k, d) => k + rows(d, true), 0)),
-    );
+    const folded = this.sidebar.folded;
+    const base = (this.blocksByServer[serverId] ?? []).filter(b => !hiddenByFolder(b, serverId, folded)).map(b => {
+      if (b.kind === "project") {
+        if (folded.includes(projectKey(serverId, b.root))) return 1;
+        return 1 + (b.inline ? b.dirs[0]!.tabs.length : b.dirs.reduce((k, d) => k + rows(d, true), 0));
+      }
+      if (b.descendants) return 1 + (folded.includes(branchKey(serverId, b.dir.path)) ? 0 : b.dir.tabs.length);
+      return rows(b.dir, false);
+    });
     const sched = this.scheduledDirByServer[serverId];
     return sched ? [...base, rows(sched, false)] : base;
   }
 
   /** Folder `path` of a server lists no tabs under its row: folded by hand, or never opened (outside a project they start folded). */
   dirFolded(serverId: string, path: string): boolean {
-    const inProject = (this.blocksByServer[serverId] ?? []).some((b) => b.kind === "project" && b.dirs.some((d) => d.path === path));
-    return this.sidebar.isDirFolded(dirKey(serverId, path), inProject);
+    const block = this.blocksByServer[serverId]?.find(b => b.kind === "dir" ? b.dir.path === path : b.dirs.some(d => d.path === path));
+    if (block?.kind === "project" && block.inline) return this.sidebar.folded.includes(projectKey(serverId, block.root));
+    if (block?.kind === "dir" && block.descendants) return this.sidebar.folded.includes(branchKey(serverId, path));
+    return this.sidebar.isDirFolded(dirKey(serverId, path), block?.kind === "project");
   }
 
   /** The same folders in the order the sidebar draws them (a project's folders together), for everything that walks them. */
@@ -2841,7 +2871,7 @@ class AppStore {
 
   /**
    * The project whose folders' tabs the bar lists, or null: the one picked in the sidebar while it holds the open folder,
-   * and on a phone its Git or manual project even when none was picked. Parent-only groups require an explicit pick.
+   * and on a phone its Git or manual project even when none was picked. Plain folders never combine tabs by path.
    */
   get barProject(): { serverId: string; root: string } | null {
     const sid = this.serverId;
@@ -2879,9 +2909,14 @@ class AppStore {
 
   /** A sidebar row selects its own folder, even when its pane is already open. Tab-bar clicks keep the project. */
   openSidebarTab(serverId: string, pane: string, group?: string) {
+    if (!group && this.focusSeparatePane(serverId, pane)) return;
     this.tabProject = null;
     if (group && serverId === this.serverId) this.openTab(group);
-    else this.openIn(serverId, { session: pane });
+    else {
+      const g = group && this.groupOf(pane, serverId);
+      const target = g ? panesOf(this.splitLayout(g, serverId))[0] : pane;
+      this.openIn(serverId, { session: target ?? pane });
+    }
   }
 
   /** Show a folder: the tab last used in it, else its first one. `serverId` other than the open one switches server. */
@@ -2904,7 +2939,7 @@ class AppStore {
     const tab = last ?? dir.tabs[0];
     if (!tab) return;
     if (!ov) return this.openTab(tab.id);
-    const pane = tab.kind === "group" ? tabPanes(tab)[0] : tab.id;
+    const pane = tab.kind === "group" ? tabPanes(tab).find(id => !this.outsideSplit(serverId, id)) : tab.id;
     if (pane) void this.openIn(serverId, { session: pane });
   }
 
@@ -2913,7 +2948,7 @@ class AppStore {
     const g = this.groups.find((x) => x.id === id);
     if (!g) return void this.openSession(id);
     this.revealRow(id);
-    const panes = panesOf(g.layout).filter((x) => this.shows(x));
+    const panes = panesOf(this.splitLayout(g)).filter((x) => this.shows(x));
     const last = this.lastPane[id];
     const to = last && panes.includes(last) ? last : panes[0];
     if (to) void this.openSession(to);
@@ -3589,11 +3624,12 @@ class AppStore {
     if (!sid) return;
     // the folder as the sidebar lists it (a group's is the one it was placed under), else the pane's own directory
     const path = tabOf(this.dirs, id)?.dir.path ?? this.memberDir(id);
-    const project = path ? this.blocksByServer[sid]?.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path)) : undefined;
+    const block = path ? this.blocksByServer[sid]?.find(b => b.kind === "dir" ? b.dir.path === path : b.dirs.some(d => d.path === path)) : undefined;
+    if (block?.kind === "dir" && block.section) this.sidebar.reveal(branchKey(sid, block.section));
     // when the tab bar shows the whole project, its folded header already stands for it (like a folded folder), so keep the fold as the user left it
     const bar = this.barProject;
-    if (project?.kind === "project" && !(bar?.serverId === sid && bar.root === project.root)) {
-      this.sidebar.reveal(projectKey(sid, project.root));
+    if (block?.kind === "project" && !(bar?.serverId === sid && bar.root === block.root)) {
+      this.sidebar.reveal(projectKey(sid, block.root));
     }
     const tab = tabOf(this.dirs, id)?.tab;
     if (tab?.kind === "session" && tab.under) this.sidebar.reveal(nestKey(tab.under));

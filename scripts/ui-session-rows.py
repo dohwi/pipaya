@@ -2,8 +2,11 @@
 """Run with memcap -- python3 scripts/ui-session-rows.py after .agents/bin/dev-up.sh.
 Exercise the real sidebar with in-memory sessions only; no server credentials or data required.
 """
+from io import BytesIO
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = next(line.split('=', 1)[1] for line in (ROOT / 'tmp/dev/env').read_text().splitlines() if line.startswith('CLIENT_PORT='))
@@ -45,13 +48,12 @@ CHECK = """rows => {
     const zoom = rect(rows[0].querySelector('.lead')).width / 16;
     for (const dir of project.querySelectorAll('.dirblock > .dir')) {
         step(projectIcon, dir.querySelector('.chev'), 'folder chevron', 0);
-        step(projectIcon, dir.querySelector('.dicon'), 'folder icon');
+        step(projectIcon, dir.querySelector('.dicon'), 'folder icon', 1);
     }
     for (const row of rows) {
         const dir = row.closest('.dirblock').querySelector('.dir .dicon');
-        const isChild = row.matches('.member') && !row.closest('.grp.railed .panes');
         const lead = row.querySelector('.lead');
-        step(dir, lead, row.dataset.sidebarTab, isChild ? 2 : 1);
+        step(dir, lead, row.dataset.sidebarTab);
         const fold = row.querySelector('.gfold');
         if (fold) step(dir, fold, 'session chevron', 0);
         const edge = rect(row.closest('.srv')).right;
@@ -79,6 +81,42 @@ CHECK = """rows => {
     return errors;
 }"""
 
+def check_guide(page):
+    # A bounding box can be correct even when a row wash covers the line. Check the
+    # painted trunk through the hovered row and its last elbow at the folder heading.
+    page.evaluate("""() => {
+        const link = demo.links.demo;
+        const paths = ['/work', '/work/a', '/work/b'];
+        demo.sidebar.pinned = {demo: []};
+        demo.sidebar.openDirs = paths.map(p => 'demo' + String.fromCharCode(0) + p);
+        link.repos = Object.fromEntries(paths.map(p => [p, null]));
+        link.data.groups = [];
+        link.data.sessions = paths.map((cwd, i) => ({...link.data.sessions[0], cwd, id:'line'+i, name:'line'+i}));
+    }""")
+    root = page.locator('[data-block="dir:/work"]')
+    last = page.locator('[data-block="dir:/work/b"]')
+    expect(last.locator('.item')).to_be_visible()
+    root.locator('.item').hover()
+    page.evaluate('() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(()=>{})))')
+    guide = last.locator('.guide').bounding_box()
+    trunk = root.locator('.trunk').bounding_box()
+    heading = last.locator('.dir').bounding_box()
+    chat = last.locator('.item').bounding_box()
+    previous = page.locator('[data-block="dir:/work/a"] .item').bounding_box()
+    assert abs(heading['y'] - previous['y'] - previous['height'] - 5) < 0.5, 'folder gap'
+    assert abs(chat['y'] - heading['y'] - heading['height'] - 1) < 0.5, 'first chat gap'
+    x, y = round(guide['x']), round(heading['y'] + heading['height']/2) - 1
+    start = round(trunk['y']) + 2
+    image = Image.open(BytesIO(page.screenshot())).convert('RGB')
+    color = image.getpixel((x, start))
+    assert color != image.getpixel((x-2, start))
+    def ink(i, j):
+        return max(abs(a-b) for a, b in zip(image.getpixel((i, j)), color)) < 20
+    assert all(ink(x, j) for j in range(start, y-5)), 'interrupted folder guide'
+    assert all(ink(i, y) for i in range(x+5, x+10)), 'missing final elbow'
+    assert not any(ink(x, j) for j in range(y+2, round(chat['y'] + chat['height']))), 'guide extends into chat'
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
     for viewport in (1440, 820, 390, 320):
@@ -88,6 +126,26 @@ with sync_playwright() as pw:
         rows = page.locator('.srv .item.tab')
         rows.nth(4).wait_for()
         assert page.locator('.item.member').count() == 3
+        # A state change reuses the same logo and keeps the title column fixed.
+        expect(rows.locator('.lead .agent')).to_have_count(5)
+        expect(rows.locator('.lead .agent.working')).to_have_count(2)
+        expect(rows.locator('.lead .agent.idle')).to_have_count(3)
+        logo = page.locator('.item[data-sidebar-tab="x0"] .lead .agent').element_handle()
+        page.evaluate("demo.links.demo.data.running.x0 = false")
+        expect(rows.locator('.lead .agent.idle')).to_have_count(4)
+        assert logo.evaluate("el => el.isConnected && el.classList.contains('idle')")
+        page.evaluate("demo.links.demo.data.running.x0 = true")
+        expect(rows.locator('.lead .agent.working')).to_have_count(2)
+        if viewport < 900:
+            folder = page.locator('.dirblock').first
+            expect(folder.locator('.listbtn')).to_be_hidden()
+            add = folder.locator('.dirnew:not(.listbtn)')
+            assert add.bounding_box()['width'] == 36
+            page.evaluate('() => {demo.prepareChat=()=>{};demo.openSessions=(s,f)=>window.historySelection=[s,f.cwd]}')
+            add.tap()
+            history = page.locator('[role="menuitem"]:visible').nth(2)
+            history.tap()
+            assert page.evaluate('window.historySelection') == ['demo', folder.get_attribute('data-block')[4:]]
         assert page.locator('.item .draft').count() == 1
         page.evaluate('document.fonts.ready')
         handles = rows.locator('.who')
@@ -123,8 +181,7 @@ with sync_playwright() as pw:
             row.locator('input').wait_for()
             assert row.locator('input').bounding_box()['width'] >= 40
             row.locator('input').press('Escape')
-        # Expanded split tabs have no header: their panes stay on the main rail and their children
-        # still step in by one column. The elbow must end before the child's icon at every zoom.
+        # A split tab's panes and their children share the same column. The elbow ends before the icon.
         page.evaluate("""() => {
             const pane = sessionId => ({type:'pane',sessionId});
             demo.links.demo.data.groups = [{id:'split',name:'Split',createdAt:1,updatedAt:1,
@@ -136,9 +193,28 @@ with sync_playwright() as pw:
         pane = group.locator('.panes .item.member .lead').first
         lead = child.locator('.lead').bounding_box()
         elbow = child.locator('.branch').bounding_box()
-        zoom = lead['width'] / 16
-        assert abs(lead['x'] - pane.bounding_box()['x'] - 20 * zoom) < 1, (viewport, lead, elbow)
+        assert abs(lead['x'] - pane.bounding_box()['x']) < 1, (viewport, lead, elbow)
         assert elbow['x'] + elbow['width'] <= lead['x'] + 1, (viewport, lead, elbow)
+        # Inline checkouts render their tabs directly under the project. A moved chat
+        # must still be revealed, even when another chat is selected.
+        if viewport == 1440:
+            page.evaluate("""() => {
+                const link = demo.links.demo;
+                demo.sidebar.pinned = {demo: ['/repo']};
+                link.data.groups = [];
+                link.data.sessions = Array.from({length: 42}, (_, i) => ({
+                    ...link.data.sessions[0], id: 'test' + i, name: 'test' + i, createdAt:i, updatedAt:i,
+                }));
+            }""")
+            inline = page.locator('.projblock .single-tabs .item')
+            inline.nth(41).wait_for(timeout=4000)
+            target = inline.last
+            page.locator('.side .list').first.evaluate('el => el.scrollTop = 0')
+            assert target.bounding_box()['y'] > 900
+            page.evaluate("id => demo.revealMovedRow('demo', id)", target.get_attribute('data-sidebar-tab'))
+            expect(target).to_be_in_viewport(ratio=0.95)
+            page.mouse.move(700, 50)
+            check_guide(page)
         page.close()
     browser.close()
 print('Session rows: PASS')

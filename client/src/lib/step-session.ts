@@ -1,6 +1,6 @@
 import { tabPanes, type DirBlock } from "./nav";
 import { projectKey, type SidebarBlock } from "./projects";
-import { groupKey, nestKey } from "./sidebar-model";
+import { groupKey, hiddenByFolder, nestKey } from "./sidebar-model";
 
 /** One server as the sidebar lists it. `hidden`: the whole band is unreadable (offline, refused) or not loaded yet. */
 export interface StepServer {
@@ -45,6 +45,7 @@ function pushDirRows(
 	folded: readonly string[],
 	dirFolded: (server: string, path: string) => boolean,
 	anchor?: { server: string | null; dir: string | null },
+	outsideSplit?: (server: string, id: string) => boolean,
 ) {
 	const isAnchor = !!anchor && anchor.server === server && anchor.dir === d.path;
 	const panes = d.tabs.flatMap((t) => tabPanes(t));
@@ -62,7 +63,12 @@ function pushDirRows(
 		const groupFolded = t.kind === "group" && folded.includes(groupKey(t.id));
 		const under = t.kind === "session" ? t.under : undefined;
 		const tucked = !!under && (folded.includes(nestKey(under)) || folded.includes(groupKey(under)));
-		tabPanes(t).forEach((id, i) => rows.push({ server, ids: [id], hidden: off || tucked || (groupFolded && i > 0) }));
+		let represented = false;
+		for (const id of tabPanes(t)) {
+			const hidden = off || tucked || (groupFolded && represented) || !!outsideSplit?.(server, id);
+			rows.push({ server, ids: [id], hidden });
+			if (!hidden) represented = true;
+		}
 	}
 }
 
@@ -70,7 +76,7 @@ function pushDirRows(
  * Previous / next row of the sidebar (server band → project / folder → tab → pane), across servers. A folded project is
  * one row: stepping onto it opens the whole project in the tab bar (`project`), and the walk goes on from there to the
  * next row. A folded folder is one row: stepping onto it opens its last-used/first pane (`dir`). An open project's rows
- * are its folders' rows; an open folder's rows are its tabs (a split tab's panes, only the first while the split tab is
+ * are its folders' rows; an open folder's rows are its tabs (a split tab's local panes, only the first while the split tab is
  * folded). Empty folders/projects and folded or unreadable servers (when several are listed) are passed by; the walk
  * starts from the open row even when it is hidden. It wraps. Returns null when there is no other row to go to.
  */
@@ -80,6 +86,7 @@ export function stepRowTarget(
 	dirFolded: (server: string, path: string) => boolean,
 	current: StepCurrent,
 	step: 1 | -1,
+	outsideSplit?: (server: string, id: string) => boolean,
 ): StepTarget | null {
 	const single = servers.length < 2;
 	const rows: { server: string; ids: string[]; hidden: boolean; dir?: string; project?: string; anchorDir?: string; anchorDirs?: string[] }[] = [];
@@ -95,11 +102,11 @@ export function stepRowTarget(
 						rows.push({ server: s.id, ids: [], hidden: true, anchorDirs: b.dirs.map((d) => d.path) });
 					}
 				} else {
-					for (const d of b.dirs) pushDirRows(rows, s.id, d, off, folded, dirFolded, anchor);
+					for (const d of b.dirs) pushDirRows(rows, s.id, d, off, folded, dirFolded, anchor, outsideSplit);
 				}
 				continue;
 			}
-			pushDirRows(rows, s.id, b.dir, off, folded, dirFolded, anchor);
+			pushDirRows(rows, s.id, b.dir, off || hiddenByFolder(b, s.id, folded), folded, dirFolded, anchor, outsideSplit);
 		}
 	}
 	if (!rows.length) return null;
@@ -157,7 +164,7 @@ export function stepWorkspaceTarget(
 				continue;
 			}
 			const panes = b.dir.tabs.flatMap((t) => tabPanes(t));
-			if (panes.length) blocks.push({ server: s.id, panes, hidden: off, dir: b.dir.path });
+			if (panes.length) blocks.push({ server: s.id, panes, hidden: off || hiddenByFolder(b, s.id, folded), dir: b.dir.path });
 			else if (anchor && anchor.server === s.id && anchor.dir === b.dir.path) {
 				blocks.push({ server: s.id, panes: [], hidden: true, dir: b.dir.path });
 			}

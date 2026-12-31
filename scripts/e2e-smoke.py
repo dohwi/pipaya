@@ -519,6 +519,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             assert metric.bounding_box() == bounds, "metric moved on hover"
             page.mouse.move(1, 1)
 
+        def pane_space_menu():
+            messages = page.locator('[data-part="messages"]')
+            menu = page.get_by_role("menu")
+            # The transcript gutter belongs to this conversation, not to a split group.
+            messages.click(position={"x": 6, "y": 12}, button="right")
+            expect(menu.get_by_role("menuitem", name="세션 설정", exact=True)).to_be_visible()
+            expect(menu.get_by_text("그룹에서 빼기")).to_have_count(0)
+            expect(menu.get_by_text("크게 보기")).to_have_count(0)
+            page.keyboard.press("Escape")
+            expect(menu).to_have_count(0)
+            for target in [page.get_by_text("Echo: hello smoke", exact=True), composer()]:
+                target.click(button="right")
+                expect(menu).to_have_count(0)
+
         def folder_menu():
             tree = page.locator('[data-part="workspace-tree"]')
             tree.get_by_role("button", name="파일 뷰어 펼치기").click()
@@ -3040,6 +3054,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             first, second = [page.locator(f'[data-pane="{sid}"]') for sid in (left, right)]
             for pane in (first, second):
                 expect(pane.locator(".followup-btn")).to_have_text(choices)
+            # A hold beside the other conversation's messages must target that pane on release.
+            gutter = second.locator('[data-part="messages"]')
+            touch = {"pointerId": 7, "pointerType": "touch", "isPrimary": True, "clientX": 400, "clientY": 200}
+            gutter.dispatch_event("pointerdown", touch)
+            page.wait_for_timeout(450)
+            expect(page.get_by_role("menu")).to_have_count(0)
+            gutter.dispatch_event("pointerup", touch)
+            menu = page.get_by_role("menu")
+            expect(menu.get_by_text("그룹에서 빼기", exact=True)).to_be_visible()
+            menu.get_by_text("이름 바꾸기", exact=True).click()
+            expect(second.locator("input.inline-rename")).to_be_focused()
+            page.keyboard.press("Escape")
             editor = first.locator("[data-composer]")
             editor.fill("/")
             expect(first.get_by_role("listbox")).to_be_visible()
@@ -3355,7 +3381,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(mark).to_have_text("Q")
 
         def parent_folder_rail():
-            # The same non-git folder must keep its icon when a parent header appears.
+            # Siblings stay separate. A real parent can fold them without taking their icons or tabs.
             parent = work / "data/workspace/rail-demo"
             folder = parent / "team-tools"
             folder.mkdir(parents=True, exist_ok=True)
@@ -3366,14 +3392,66 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA rail", "cwd": str(folder)})
                 api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": {"text": "Z"}})
                 group = page.locator(f'[data-part="sidebar"] [data-block="project:{parent}"]')
-                child = group.locator(".dirblock .dirtoggle")
+                row = page.locator(f'[data-part="sidebar"] [data-block="dir:{folder}"]')
+                child = row.locator(".dirtoggle")
                 expect(child.locator(".tile")).to_have_text("Z")
-                expect(group.locator(".proj .dirnew")).to_have_count(0)
+                expect(group).to_have_count(0)
+                sibling = parent / "team-docs"
+                sibling.mkdir(exist_ok=True)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA sibling", "cwd": str(sibling)})
+                sibling_row = page.locator(f'[data-part="sidebar"] [data-block="dir:{sibling}"]')
+                expect(sibling_row).to_be_visible()
+                expect(group).to_have_count(0)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA parent", "cwd": str(parent)})
+                parent_row = page.locator(f'[data-part="sidebar"] [data-block="dir:{parent}"]')
+                expect(row).to_have_class(re.compile(r"\bnested\b"))
+                expect(sibling_row).to_have_class(re.compile(r"\bnested\b"))
+                expect(group).to_have_count(0)
+                header = parent_row.locator(".dir")
+                header.hover()
+                expect(header.locator(".dirnew:not(.listbtn)")).to_have_css("opacity", "1")
+                header.locator(".dirfold").click()
+                expect(row).to_have_count(0)
+                expect(sibling_row).to_have_count(0)
+                header.locator(".dirfold").click()
+                expect(child.locator(".tile")).to_have_text("Z")
+                if row.locator(".dirfold").get_attribute("aria-expanded") != "true":
+                    child.press("ArrowRight")
+                expect(row.locator(".item .lead").first).to_be_visible()
+                # One child step only. A deeper path uses a relative heading, not another indent.
+                deep = folder / "lib/icons"
+                deep.mkdir(parents=True, exist_ok=True)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA deep", "cwd": str(deep)})
+                sub = page.locator(f'[data-part="sidebar"] [data-block="dir:{deep}"]')
+                expect(sub.locator(".prefix")).to_have_text("lib/")
+                expect(sub.locator(".leaf")).to_have_text("icons")
+                expect(sub.locator(".dirtoggle")).to_have_accessible_name(re.compile(r"team-tools/lib/icons"))
+                sub.locator(".dirtoggle").press("ArrowRight")
+                expect(sub.locator(".item .lead").first).to_be_visible()
+                xs = [block.locator(".item .lead").first.bounding_box()["x"] for block in (parent_row, row, sub)]
+                assert abs(xs[1] - xs[0] - 20) < 0.5 and abs(xs[2] - xs[1]) < 0.5, xs
+                expect(parent_row.locator(".trunk")).to_have_count(1)
+                expect(sub.locator(".guide")).to_have_count(1)
+                # An expanded last folder ends the guide at its heading, not at a chat.
+                assert sub.evaluate("""row => {
+                    const guide = row.querySelector('.guide');
+                    const line = guide.getBoundingClientRect();
+                    const elbow = getComputedStyle(guide, '::after');
+                    const heading = row.querySelector('.dir').getBoundingClientRect();
+                    const end = line.top + parseFloat(elbow.top) + parseFloat(elbow.height);
+                    return line.bottom <= end && Math.abs(end - (heading.top + heading.bottom) / 2) < 1;
+                }""")
+                plus_x = [block.locator(".dirnew:not(.listbtn)").bounding_box()["x"] for block in (parent_row, row, sub)]
+                assert max(plus_x) - min(plus_x) < 0.5, plus_x
+                child.press("ArrowLeft")
+                expect(sub.locator(".item .lead").first).to_be_visible()
+                child.press("ArrowLeft")
+                expect(header.locator(".dirtoggle")).to_be_focused()
                 child.click()
-                rail = page.locator('[data-part="rail"] .agent.member[aria-label^="team-tools"]')
+                rail = page.locator('[data-part="rail"] .agent.dir[aria-label^="team-tools"]')
                 expect(rail.locator(".tile")).to_have_text("Z")
                 api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": None})
-                expect(rail.locator(".ini")).to_have_text("TT")
+                expect(rail.locator(".tile")).to_have_text("T")
             finally:
                 page.unroute(api_base + "/fs/repos", no_repo)
 
@@ -3400,6 +3478,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 route.fulfill(response=response, json=view)
 
             pp.route(api_base + "/voice", voice)
+            pp.add_init_script("localStorage.setItem('pipaya.accentColor', JSON.stringify('violet'))")
             pp.add_init_script(f"localStorage.setItem('pipaya.active.smoke', JSON.stringify({json.dumps(sid)}))")
             pp.goto(client_url + "/")
             pane = pp.locator(f'[data-pane="{sid}"]')
@@ -3470,12 +3549,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     return {left, end: [box.right - x, box.bottom - y]};
                 }""")
 
+            # The device colour belongs to the action, not the working indicator.
+            violet, blue = pp.evaluate("""() => ['violet', 'blue'].map(name => {
+                const sample = document.body.appendChild(document.createElement('span'));
+                sample.style.color = `var(--preset-${name})`;
+                const color = getComputedStyle(sample).color;
+                sample.remove();
+                return color;
+            })""")
             for width in (320, 341, 390, 480, 481, 820):
                 pp.set_viewport_size({"width": width, "height": 900})
                 empty = toolbar()
                 editor.fill("ㄴ")
                 expect(bar.locator(".slot:not(.folded) .send")).to_be_visible()
                 typed = toolbar()
+                expect(bar.locator('.send.on')).to_have_css('background-color', violet)
                 editor.fill("")
                 expect(bar.locator(".slot.folded")).to_have_count(1)
                 assert empty == typed == toolbar(), f"composer moved at {width}px: {empty} → {typed}"
@@ -3484,6 +3572,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(stop).to_be_visible()
             editor.fill("일단은 지금")
             expect(bar.locator(".mode.secondary")).to_be_visible()
+            expect(bar.locator('.mode.primary')).to_have_css('background-color', violet)
+            expect(pp.locator('.agent.working').first).to_have_css('color', blue)
+            box = pane.locator('[data-part="composer.box"].glow-working')
+            expect(box).to_have_css('--glow', pp.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--preset-blue').trim()"))
             pp.wait_for_function("bar => !bar.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)", arg=bar.element_handle())
             for width in (320, 341, 362, 390, 420, 421, 480, 362):
                 pp.set_viewport_size({"width": width, "height": 487})
@@ -3608,6 +3700,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
+            step("b0. chat gutters open the session menu without taking over text or input", pane_space_menu)
             step("b0m. folder transfers stay behind More", folder_menu)
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
@@ -3638,7 +3731,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
-            step("e6p. parent-group folder icon matches the rail", parent_folder_rail)
+            step("e6p. listed folders nest once and keep their rail icons", parent_folder_rail)
             step("e7. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None

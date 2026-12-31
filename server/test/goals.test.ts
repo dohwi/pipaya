@@ -7,7 +7,7 @@ import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { HttpError } from "../src/errors.ts";
 import { CONTINUATION_PROMPT, GoalManager, type GoalHost, type GoalTimers } from "../src/goals.ts";
-import { MAX_GOAL_OBJECTIVE } from "../src/shared/goals.ts";
+import { MAX_GOAL_CHECKPOINT, MAX_GOAL_OBJECTIVE } from "../src/shared/goals.ts";
 
 const T0 = 1_700_000_000_000;
 
@@ -77,7 +77,7 @@ function setup(opts: { sessions?: Record<string, { closed: boolean }>; running?:
 		continueDelayMs: 250,
 		onChange: (c) => changes.push(c),
 	});
-	return { db, clock, sessions, running, tokens, sent, steered, changes, goals };
+	return { db, clock, sessions, running, tokens, sent, steered, changes, goals, host };
 }
 
 describe("GoalManager", () => {
@@ -157,7 +157,7 @@ describe("GoalManager", () => {
 
 		// Second message in the same turn does not duplicate the steering warning.
 		tokens.set("s1", 11_000);
-		goals.onMessageEnd("s1", { role: "assistant", textLength: 40 });
+		goals.onMessageEnd("s1", { role: "assistant", text: "wrapping up" });
 		expect(steered).toHaveLength(1);
 
 		running.delete("s1");
@@ -273,6 +273,231 @@ describe("GoalManager", () => {
 		expect(changed).toEqual(["s1:updated"]);
 		expect(restarted.recoverOnBoot()).toBe(0);
 	});
+
+	test("checkpoint stores trimmed progress and nextStep, and rejects blank or overlong values", () => {
+		const { goals } = setup();
+		goals.put("s1", { objective: "Ship checkpoints" });
+		goals.cancelPending("s1");
+
+		goals.checkpoint("s1", "  read goals.ts  ", "  wire the route  ");
+		expect(goals.get("s1")!).toMatchObject({ progress: "read goals.ts", nextStep: "wire the route" });
+
+		expect(() => goals.checkpoint("s1", "   ", "next")).toThrow(HttpError);
+		expect(() => goals.checkpoint("s1", "progress", "   ")).toThrow(HttpError);
+		expect(() => goals.checkpoint("s1", "a".repeat(MAX_GOAL_CHECKPOINT + 1), "next")).toThrow(HttpError);
+		expect(() => goals.checkpoint("s1", "progress", "b".repeat(MAX_GOAL_CHECKPOINT + 1))).toThrow(HttpError);
+		// A rejected checkpoint leaves the stored one untouched.
+		expect(goals.get("s1")!).toMatchObject({ progress: "read goals.ts", nextStep: "wire the route" });
+
+		// Exactly the maximum is accepted (the limit is counted after trimming).
+		goals.checkpoint("s1", ` ${"a".repeat(MAX_GOAL_CHECKPOINT)} `, ` ${"b".repeat(MAX_GOAL_CHECKPOINT)} `);
+		expect(goals.get("s1")!).toMatchObject({
+			progress: "a".repeat(MAX_GOAL_CHECKPOINT),
+			nextStep: "b".repeat(MAX_GOAL_CHECKPOINT),
+		});
+	});
+
+	test("systemNote escapes checkpoint progress and nextStep for CLI and native runs", () => {
+		const { goals } = setup();
+		goals.put("s1", { objective: "Escape notes" });
+		goals.cancelPending("s1");
+		goals.checkpoint("s1", "moved <parser> & tests", "next: <review> & merge");
+		for (const managesContext of [true, false]) {
+			const note = goals.systemNote("s1", { managesContext })!;
+			expect(note).toContain("moved &lt;parser&gt; &amp; tests");
+			expect(note).toContain("next: &lt;review&gt; &amp; merge");
+			expect(note).not.toContain("moved <parser> & tests");
+			expect(note).not.toContain("next: <review> & merge");
+		}
+	});
+
+	test("checkpoints survive pause, resume, recoverOnBoot and budget-only edits", () => {
+		const { goals, db, sessions, clock } = setup();
+		goals.put("s1", { objective: "Keep notes", tokenBudget: 10_000 });
+		goals.cancelPending("s1");
+		goals.checkpoint("s1", "wrote parser", "wire routes");
+
+		goals.patch("s1", { status: "paused" });
+		expect(goals.get("s1")!).toMatchObject({ status: "paused", progress: "wrote parser", nextStep: "wire routes" });
+
+		goals.patch("s1", { status: "active" });
+		goals.patch("s1", { tokenBudget: 20_000 });
+		goals.cancelPending("s1");
+		expect(goals.get("s1")!).toMatchObject({ tokenBudget: 20_000, progress: "wrote parser", nextStep: "wire routes" });
+
+		const restarted = new GoalManager(
+			db,
+			{ session: (id) => sessions[id], isRunning: () => false, tokens: () => 0, send: async () => {}, steer: () => false },
+			{ now: clock.now, timers: clock.timers },
+		);
+		expect(restarted.recoverOnBoot()).toBe(1);
+		expect(restarted.get("s1")!).toMatchObject({ status: "paused", progress: "wrote parser", nextStep: "wire routes" });
+	});
+
+	test("checkpoint is rejected while paused and accepted again after resume", () => {
+		const { goals } = setup();
+		goals.put("s1", { objective: "Paused goal" });
+		goals.cancelPending("s1");
+		goals.patch("s1", { status: "paused" });
+
+		expect(() => goals.checkpoint("s1", "progress", "next")).toThrow(HttpError);
+		expect(goals.get("s1")!.status).toBe("paused");
+		expect(goals.get("s1")!.progress).toBeUndefined();
+		expect(goals.get("s1")!.nextStep).toBeUndefined();
+
+		goals.patch("s1", { status: "active" });
+		goals.cancelPending("s1");
+		goals.checkpoint("s1", "progress", "next");
+		expect(goals.get("s1")!).toMatchObject({ status: "active", progress: "progress", nextStep: "next" });
+	});
+
+	test("editing the objective or replacing the goal clears the checkpoint", () => {
+		const { goals } = setup();
+		goals.put("s1", { objective: "First" });
+		goals.cancelPending("s1");
+		goals.checkpoint("s1", "half done", "finish it");
+
+		const edited = goals.put("s1", { objective: "First, rescoped" });
+		expect(edited.objective).toBe("First, rescoped");
+		expect(goals.get("s1")!.progress).toBeUndefined();
+		expect(goals.get("s1")!.nextStep).toBeUndefined();
+
+		goals.cancelPending("s1");
+		goals.checkpoint("s1", "half done", "finish it");
+		const replaced = goals.put("s1", { objective: "Replacement", replace: true });
+		expect(replaced.status).toBe("active");
+		expect(goals.get("s1")!.progress).toBeUndefined();
+		expect(goals.get("s1")!.nextStep).toBeUndefined();
+	});
+
+	test("a revised objective cannot be completed or checkpointed by the old run", () => {
+		const { goals, running } = setup();
+		goals.put("s1", { objective: "First" });
+		running.add("s1");
+		goals.onRunStarted("s1");
+		goals.checkpoint("s1", "A", "B");
+		expect(goals.patch("s1", { objective: "Second" }).progress).toBeUndefined();
+		expect(() => goals.checkpoint("s1", "stale", "notes")).toThrow(HttpError);
+		expect(() => goals.agentUpdate("s1", "complete")).toThrow(HttpError);
+		goals.onRunFinished("s1", { status: "ok", origin: "goal" });
+		goals.onRunStarted("s1");
+		expect(goals.checkpoint("s1", "new", "next").progress).toBe("new");
+	});
+
+	for (const change of ["clear", "blocked"] as const) {
+		test(`a ${change} goal cannot be overwritten by its old run after replacing the tracker`, () => {
+			const { goals, running } = setup();
+			goals.put("s1", { objective: "First" });
+			running.add("s1");
+			goals.onRunStarted("s1");
+			if (change === "clear") {
+				goals.clear("s1");
+				goals.put("s1", { objective: "Second" });
+			} else {
+				goals.agentUpdate("s1", "blocked");
+				goals.patch("s1", { objective: "Second", status: "active" });
+			}
+			expect(() => goals.checkpoint("s1", "old", "note")).toThrow(HttpError);
+			expect(() => goals.agentUpdate("s1", "complete")).toThrow(HttpError);
+			expect(goals.get("s1")).toMatchObject({ objective: "Second", status: "active" });
+		});
+	}
+
+	for (const action of ["clear", "edit", "pause", "shutdown", "stop"] as const) {
+		test(`a continuation waiting for compaction is invalidated by ${action}`, async () => {
+			const { goals, clock, host } = setup();
+			const pending: (() => void)[] = [];
+			const accepted: string[] = [];
+			host.send = async (id, input) => {
+				await new Promise<void>(resolve => pending.push(resolve));
+				input.onAccepted();
+				accepted.push(id);
+			};
+			goals.put("s1", { objective: "First" });
+			clock.advance(500);
+			if (action === "clear") goals.clear("s1");
+			if (action === "edit") goals.patch("s1", { objective: "Second" });
+			if (action === "pause") goals.patch("s1", { status: "paused" });
+			if (action === "shutdown") goals.stop();
+			if (action === "stop") {
+				expect(goals.stopPending("s1")).toBe(true);
+				expect(goals.get("s1")?.status).toBe("paused");
+			}
+			clock.advance(500);
+			pending.shift()!();
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(accepted).toEqual([]);
+			if (action === "edit") {
+				expect(goals.get("s1")?.status).toBe("active");
+				pending.shift()!();
+				await Promise.resolve();
+				expect(accepted).toEqual(["s1"]);
+			}
+		});
+	}
+
+	test("clear prevents an old run recreating a goal until the next run", () => {
+		const { goals, running } = setup();
+		goals.put("s1", { objective: "First" });
+		running.add("s1");
+		goals.onRunStarted("s1");
+		goals.clear("s1");
+		expect(() => goals.agentCreate("s1", "Old")).toThrow(HttpError);
+		expect(goals.get("s1")).toBeNull();
+		goals.onRunFinished("s1", { status: "ok", origin: "user" });
+		goals.onRunStarted("s1");
+		goals.agentCreate("s1", "New");
+		expect(goals.checkpoint("s1", "first", "second").progress).toBe("first");
+	});
+
+	for (const mode of ["complete", "edit", "replace"] as const) {
+		test(`a stale run cannot charge, write to or block a user revision: ${mode}`, () => {
+			const { goals, running, tokens, sent, clock } = setup();
+			goals.put("s1", { objective: "First" });
+			running.add("s1");
+			goals.onRunStarted("s1");
+			if (mode === "complete") goals.agentUpdate("s1", "complete");
+			goals.put("s1", { objective: "Second", tokenBudget: 100, replace: mode === "replace" });
+			expect(() => goals.agentUpdate("s1", "complete")).toThrow(HttpError);
+			expect(() => goals.checkpoint("s1", "old", "old")).toThrow(HttpError);
+			tokens.set("s1", 200);
+			goals.onMessageEnd("s1", { role: "assistant", hasToolCalls: true });
+			running.delete("s1");
+			goals.onRunFinished("s1", mode === "edit" ? { status: "error", origin: "goal" } : { status: "aborted", cause: "limit", error: "cycle", origin: "goal" });
+			expect(goals.get("s1")).toMatchObject({ status: "active", tokensUsed: 0 });
+			clock.advance(500);
+			expect(sent).toHaveLength(1);
+		});
+	}
+
+	for (const reset of ["different", "user", "tool", "checkpoint"] as const) {
+		test(`three identical automatic replies stop continuation; ${reset} resets the streak`, () => {
+			const { goals, clock, running, sent } = setup();
+			goals.put("s1", { objective: "Loop guard" });
+			const run = (text: string, origin: "goal" | "user" = "goal", hasToolCalls = false) => {
+				running.add("s1");
+				goals.onRunStarted("s1");
+				if (reset === "checkpoint") goals.checkpoint("s1", text, "Next");
+				goals.onMessageEnd("s1", { role: "assistant", text, hasToolCalls });
+				running.delete("s1");
+				goals.onRunFinished("s1", { status: "ok", origin });
+			};
+			run("Same");
+			run("Same");
+			run(reset === "different" || reset === "checkpoint" ? "Different" : "Same", reset === "user" ? "user" : "goal", reset === "tool");
+			if (reset === "checkpoint") run("Same"); // changed note, then three identical notes
+			run("Same");
+			run("Same");
+			expect(goals.get("s1")!.status).toBe("active");
+			run("Same");
+			expect(goals.get("s1")).toMatchObject({ status: "blocked", stopReason: "repeated" });
+			expect(clock.pending.size).toBe(0);
+			clock.advance(1000);
+			expect(sent).toHaveLength(0);
+			expect(goals.patch("s1", { status: "active" }).stopReason).toBeUndefined();
+		});
+	}
 });
 
 describe("goals HTTP routes and lifecycle", () => {

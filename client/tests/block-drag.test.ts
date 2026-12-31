@@ -89,6 +89,7 @@ function setupDrag(opts: {
 
 	return {
 		node,
+		action,
 		setNodeTop: (top: number) => { nodeTop = top; },
 		handle,
 		starts,
@@ -99,6 +100,21 @@ function setupDrag(opts: {
 }
 
 describe("blockDrag lifecycle", () => {
+	test("an inline branch drag never starts the surrounding project drag", () => {
+		const h = setupDrag({ src: { kind: "project", path: "/repo" } });
+		const branch = h.node.ownerDocument.createElement("button");
+		h.node.append(branch);
+		const inner = h.action(branch, { kind: "dir", serverId: "s1", path: "/checkout", paths: [], disabled: false });
+		branch.dispatchEvent(ptr("pointerdown"));
+		win.dispatchEvent(ptr("pointermove", { y: 114 }));
+		expect(h.starts).toHaveLength(1);
+		expect(h.getState().currentDrag).toBe("dir:/checkout");
+		win.dispatchEvent(ptr("pointerup", { y: 114 }));
+		expect(h.moves).toHaveLength(1);
+		inner.destroy();
+		h.handle.destroy();
+	});
+
 	test("normal drop calls onStart once, move once, and onEnd once with committed drop", () => {
 		const h = setupDrag();
 		h.node.dispatchEvent(ptr("pointerdown", { x: 50, y: 100 }));

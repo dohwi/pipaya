@@ -204,8 +204,8 @@
 		height: 18px;
 	}
 	.done {
-		background: var(--ok);
-		color: var(--ok-fg);
+		background: var(--primary);
+		color: var(--primary-fg);
 	}
 	.done :global(svg) {
 		width: 20px;
@@ -218,7 +218,7 @@
 			color: var(--danger);
 		}
 		.done:hover {
-			background: color-mix(in srgb, var(--ok) 88%, var(--text));
+			background: var(--primary-hover);
 		}
 	}
 	.cancel:is(:active, :global([data-touch-press])) {
@@ -226,7 +226,7 @@
 		color: var(--danger);
 	}
 	.done:is(:active, :global([data-touch-press])) {
-		background: color-mix(in srgb, var(--ok) 76%, var(--text));
+		background: var(--primary-press);
 	}
 	@container (max-width: 480px) {
 		.rec-row {

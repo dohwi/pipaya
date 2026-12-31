@@ -18,7 +18,8 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
             elevation is var(--shadow-overlay) on a light non-modal overlay (a hairline `inset 0 0 0 1px` ring is not elevation)
   quiet-ui  neutral routine feedback and controls
   working   agent activity uses its own blue, independent of the device accent
-  info-ring a blue information outline used as selection or focus instead of a neutral control state
+  activity  working status stays blue regardless of the device accent
+  info-ring an information or primary outline used as selection or focus instead of a neutral control state
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (use --motion-* tokens)
@@ -27,6 +28,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
+  paneframe split panes reserve a hairline and use a neutral focus border, never an activity tone
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
   workdir   distinguish working folder changes from tool rows even when paths wrap
   rowfit    session branch / parent label shrink together; preserve sidebar depth; work-status logos span both lines
@@ -163,6 +165,9 @@ def main():
     defined_tokens = collect_defined_tokens()
     hits, allowed = [], []
     app_css = (SRC / "app.css").read_text(encoding="utf-8")
+    for block in re.findall(r'\[data-accent-color[^{}]*\{([^{}]*)\}', app_css):
+        if re.search(r"--info(?:-soft)?\s*:", block):
+            hits.append(("client/src/app.css", "activity", "Change --primary, not working status blue"))
     for token in ("--font", "--font-input", "--mono"):
         if not re.search(rf"^\s*{token}:\s*[^,;]+,\s*var\(--font-ko\)", app_css, re.M):
             hits.append((f"client/src/app.css ({token})", "hangul", "Use var(--font-ko) after the primary face"))
@@ -198,7 +203,7 @@ def main():
                         (allowed if ok else hits).append((where, "z-index", line.strip()))
             nc = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
             for m in re.finditer(r'''(?:\.(?:[\w-]+-)?working\b|\[data-activity=["']working["']\])[^{}]*\{([^{}]*)\}''', nc):
-                if re.search(r"var\(--(?:info|accent)(?:-soft)?\)", m[1]):
+                if re.search(r"var\(--(?:info|accent|primary)(?:-soft)?\)", m[1]):
                     line_no = offset + nc[:m.start()].count("\n") + 1
                     hits.append((f"{f.relative_to(ROOT)}:{line_no}", "working", "Use --working, not the device accent"))
             # Blocking dialogs share the global scrim, including its reduced-transparency fallback.
@@ -209,6 +214,15 @@ def main():
                     axis = "width" if m[1] == "div.col" else "height"
                     if re.search(rf"\b{axis}\s*:", m[2]) and "var(--split-grip-length)" not in m[2]:
                         hits.append((str(f.relative_to(ROOT)), "grip", f"Use --split-grip-length for {m[1]} {axis}"))
+            if f.name == "Pane.svelte":
+                if not re.search(r"\.pane\.grouped\s*\{[^{}]*\bborder:\s*1px solid\b", nc) or not re.search(
+                    r"\.pane\.focused\s*\{[^{}]*\bborder-color:\s*var\(--accent-hover\)", nc
+                ):
+                    hits.append((str(f.relative_to(ROOT)), "paneframe", "Keep split frames at 1px with neutral focus above activity"))
+                for state, tone in (("working", "working"), ("asking", "warn"), ("done", "ok"), ("failed", "danger")):
+                    header = rf'\[data-activity="{state}"\]\s+\.bar\s*\{{[^{{}}]*background:\s*var\(--{tone}-soft\)'
+                    if not re.search(header, nc):
+                        hits.append((str(f.relative_to(ROOT)), "paneframe", f"Keep --{tone}-soft on the {state} header regardless of focus"))
             if f.name in {"AssistantMessage.svelte", "MessageList.svelte"}:
                 row = "interrupt" if f.name == "AssistantMessage.svelte" else "notice-row"
                 if not re.search(rf"\.{row}\s*\{{[^{{}}]*container:\s*notice-actions\s*/\s*inline-size", nc):
@@ -220,6 +234,13 @@ def main():
                 narrow = re.search(r"@container\s+folder-change\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc)
                 if not narrow or not re.search(r"\.change-summary\s*\{[^{}]*flex-direction:\s*column", narrow[1]):
                     hits.append((str(f.relative_to(ROOT)), "workdir", "Stack paths below the action at narrow chat widths"))
+            if f.name in QUIET_UI:
+                for selector, rule in re.findall(r"([^{}]+)\{([^{}]*)\}", nc):
+                    if re.search(r"var\(--primary(?:-[a-z]+)?\)", rule) and not (
+                        (f.name == "VoiceRecording.svelte" and selector.strip().startswith(".done")) or
+                        (f.name == "QuestionReply.svelte" and selector.strip().startswith(".go"))
+                    ):
+                        hits.append((str(f.relative_to(ROOT)), "quiet-ui", "Reserve primary for the main action"))
             if f.name == "StatusItem.svelte":
                 base = re.search(r"\.b\s*\{([^{}]+)\}", nc)
                 if not base or not all(rule in base[1] for rule in ("padding: 4px 8px", "background: var(--bg-group)", "border-radius:")):
@@ -239,11 +260,28 @@ def main():
                 logo = re.search(r"\.task\s+\.hit\s*>\s*:global\(\.agent\)\s*\{([^}]*)\}", nc)
                 if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
+            if f.name in {"DirBlock.svelte", "ProjectBlock.svelte"}:
+                if f.name == "DirBlock.svelte" and re.search(r"\.dirblock[^{}]*:has\([^{}]*\.fold\)[^{}]*>\s*\.guide\s*\{", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End the folder guide at the heading independently of its chats"))
+                # One inset for the child heading and its whole list, never one per path component.
+                if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock:not\(:last-child\)\s*>\s*\.fold\s*\{[^{}]*padding-bottom:\s*4px\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate an open folder from its next sibling inside the fold"))
+                if f.name == "DirBlock.svelte" and not re.search(r"\.relative\s+\.leaf\s*\{[^{}]*flex-shrink:\s*0\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Shorten the parent path before the folder name"))
+                if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock\.subhead\s*\{[^{}]*margin-left:\s*20px\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Inset the entire child folder by one 20px step"))
+                if re.search(r"(?:\.dirblock|\.projdirs|\.single-tabs|\.fold)\s*\{[^{}]*(?:margin|padding)-(?:left|inline-start)\s*:\s*(?!0\s*;)[^;]+;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Do not indent the tab list again inside a child folder"))
+            if f.name == "ServerBlock.svelte" and re.search(r"\.srv\.band\s*\{[^{}]*(?:background|border|border-radius)\s*:", nc):
+                hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate servers without enclosing each in a card"))
             if f.name == "Sidebar.svelte":
-                # Compact drawers can trim gutters, never an individual branch or descendant's indent.
+                # Project headers expose the same creation action as folder rows, even with one child.
+                if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))
+                # Compact drawers can trim gutters, never move individual tab columns.
                 for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
                     if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):
-                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Preserve the 20px sidebar tree step at every zoom"))
+                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep sidebar rows on the same grid at every zoom"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.workdir\s*\{([^{}]*)\}", nc):
                     if re.search(r"(?:^|;)\s*(?:min-)?width\s*:", m[1]):
@@ -254,8 +292,8 @@ def main():
                         hits.append((f"{f.relative_to(ROOT)}:{line_no}", "rowfit", "Let branch and parent labels shrink"))
             for i, line in enumerate(nc.split("\n")):
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
-                if re.search(r"\boutline(?:-color)?\s*:[^;{}]*var\(--info\)", line) and not re.search(r"\boutline\s*:[^;{}]*\bdashed\b[^;{}]*var\(--info\)", line):
-                    hits.append((where, "info-ring", "Use a neutral control outline; reserve blue for drop targets"))
+                if re.search(r"\boutline(?:-color)?\s*:[^;{}]*var\(--(?:info|primary)\)", line) and not re.search(r"\boutline\s*:[^;{}]*\bdashed\b[^;{}]*var\(--(?:info|primary)\)", line):
+                    hits.append((where, "info-ring", "Use a neutral control outline; reserve dashed primary outlines for drop targets"))
                 if f.name in QUIET_UI and re.search(r"var\(--info(?:-soft)?\)", line):
                     hits.append((where, "quiet-ui", "Keep routine feedback and controls neutral"))
                 for m in VAR_USE.finditer(line):
@@ -327,6 +365,9 @@ def main():
     for f in files:
         if f.suffix != ".svelte":
             continue
+        if f.name in ("SessionRow.svelte", "TabBar.svelte"):
+            if not re.search(r"<AgentBadge\b[^>]*\bselected=", f.read_text(encoding="utf-8")):
+                hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the selected conversation's agent logo visible"))
         if f.name in ("AssistantMessage.svelte", "UserMessage.svelte", "BtwPopover.svelte"):
             source = f.read_text()
             group = {"AssistantMessage.svelte": "acts", "UserMessage.svelte": "actions", "BtwPopover.svelte": "btw-actions"}[f.name]
@@ -336,7 +377,7 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "chat-actions", "Use adjacent sm buttons without local pitch overrides"))
         if f.name == "Segmented.svelte":
             # Inactive or unavailable speed choices must not look selected.
-            for selector in re.findall(r'\.seg\.scale[^{}]*?\[data-tone="(?:text-dim|info|ok|warn)"\][^{}]*?(?=\{)', f.read_text()):
+            for selector in re.findall(r'\.seg\.scale[^{}]*?\[data-tone="(?:text-dim|info|primary|ok|warn)"\][^{}]*?(?=\{)', f.read_text()):
                 if '.on' not in selector or ':not(:disabled)' not in selector:
                     hits.append((str(f.relative_to(ROOT)), "picker", "Colour only enabled, selected speed choices"))
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)

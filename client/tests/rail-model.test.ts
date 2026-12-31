@@ -118,7 +118,7 @@ describe("labels", () => {
 });
 
 describe("projectHomeDir", () => {
-	test("git: main checkout, else bare top, else display root", () => {
+	test("git: sole visible checkout, else main checkout, bare top or display root", () => {
 		const repos: RepoMap = {
 			"/r": { root: "/r", top: "/r", branch: "main", main: true },
 			"/r-wt": { root: "/r", top: "/r-wt", branch: "x", main: false },
@@ -126,7 +126,7 @@ describe("projectHomeDir", () => {
 		expect(projectHomeDir({ root: "/r", dirs: [dir("/r-wt"), dir("/r")], repos, manualDirs: [] })).toBe("/r");
 		const bare: RepoMap = { "/b/wt": { root: "/b/.bare", top: "/b/wt", branch: "x", main: false, bare: true } };
 		expect(projectHomeDir({ root: "/b/.bare", dirs: [dir("/b/wt")], repos: bare, manualDirs: [] })).toBe("/b/wt");
-		expect(projectHomeDir({ root: "/r", dirs: [dir("/r-wt")], repos: { "/r-wt": repos["/r-wt"] }, manualDirs: [] })).toBe("/r");
+		expect(projectHomeDir({ root: "/r", dirs: [dir("/r-wt")], repos: { "/r-wt": repos["/r-wt"] }, manualDirs: [] })).toBe("/r-wt");
 		const symlinked: RepoMap = { "/link/app": { root: "/real/app", top: "/link/app", branch: "main", main: true } };
 		expect(projectHomeDir({ root: "/real/app", dirs: [dir("/link/app")], repos: symlinked, manualDirs: [] })).toBe("/link/app");
 		expect(projectHomeDir({ root: "/b/repo.git", dirs: [dir("/b/wt")], repos: {}, manualDirs: [] })).toBe("/b/wt");

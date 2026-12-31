@@ -131,8 +131,8 @@
 
 <!-- a tap shows this answer's buttons on a touch screen (reveal.svelte.ts); the buttons themselves are reachable on their own -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="row assistant" data-part="message.assistant" class:fresh={parts[0]?.fresh} class:shown={last || reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
-	<div class="content reply-card">
+<div class="row assistant" data-part="message.assistant" data-pane-space class:fresh={parts[0]?.fresh} class:shown={last || reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
+	<div class="content reply-card" data-pane-space>
 		{#each segments as seg, n (seg.i)}
 			{#if seg.kind === "work"}
 				<WorkBox steps={seg.steps} live={n === liveSeg} />
@@ -216,7 +216,7 @@
 		{/if}
 
 		{#if tail && !live}
-			<div class="foot" class:quiet={sameModel && !hasSpeed}>
+			<div class="foot" data-pane-space class:quiet={sameModel && !hasSpeed}>
 				<!-- the quiet line on the text's left line: who wrote it (at rest only on the last answer before the model changes), then what it cost
 				     and when, with the buttons -->
 				<span class="stats" class:same={sameModel && !hasSpeed} data-tip={statsTitle || undefined} use:tapTitle>
@@ -225,7 +225,7 @@
 					{#if modelName || level || hasSpeed || statsMore}<span class="stext">{modelName}{#if level || hasSpeed}{modelName ? " · " : ""}{level}{#if level && hasSpeed}{" · "}{/if}{#if speed.kind === "fell"}<!-- a fallback stays slightly brighter: the reply was billed at a speed other than the one chosen --><span class="fell">{speed.label}</span>{:else if speed.kind === "tier"}{speed.label}{/if}{/if}{#if statsMore}<span class="more">{modelName || level || hasSpeed ? " · " : ""}{statsMore}</span>{/if}</span>{/if}
 					{#if tail.ts}<span class="when">{#if tail.model || level || hasSpeed || statsMore}<span class="sep" aria-hidden="true">·</span>{/if}<time use:tapTitle datetime={new Date(tail.ts).toISOString()} data-tip={fullTime(tail.ts)}>{liveMessageTime(tail.ts)}</time></span>{/if}
 				</span>
-				<span class="acts chat-actions">
+				<span class="acts chat-actions" data-pane-space>
 					<IconButton icon={copied.done ? "check" : "copy"} label={t("답변 복사")} tip size="sm" onclick={() => void copied.copy(plainText)} disabled={!plainText} />
 					{#if !pane.readonly}
 						{#if paneId && !app.chatPeek && !resultLinks(plainText).next().done}

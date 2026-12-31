@@ -9,14 +9,12 @@ import { chooseWorkdir } from "./workdir-picker";
 import { app } from "./store.svelte";
 
 /**
- * The menu of one pane of a split tab outside the sidebar (a session chip, a pane's title bar): the sidebar's own entries for
- * a `member` (`rowMenuEntries`), so every place a pane is listed offers the same things in the same order (renaming, a
- * scheduled task, moving its working tree, arranging its split tab, leaving the group, closing). Dissolving the whole group is left out: that belongs
- * to the split tab's own menus. `extra` entries come right after renaming.
+ * A pane or session chip uses the sidebar's entries for the session, even on phones where
+ * a split tab shows just one pane. `extra` entries come right after renaming.
  */
 export function memberMenu(id: string, title: string, rename: (id: string, title: string) => void, extra: MenuItem[] = []): MenuItem[] {
 	const session = app.session(id);
-	const target = app.terminal(id) ? ({ kind: "terminal", x: { id, title } } as const) : ({ kind: "session", x: { id, title } } as const);
+	const target = app.terminal(id) ? ({ kind: "terminal", x: { id, title } } as const) : ({ kind: "session", x: { id, title, scheduled: session?.scheduled } } as const);
 	const entries = rowMenuEntries(
 		target,
 		{
@@ -35,7 +33,7 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 			schedule: canScheduleSession(session) ? (sid) => app.openScheduleFor(sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		},
-		true,
+		!!app.groupOf(id),
 	);
 	const at = entries.findIndex((e) => e.icon === "pencil") + 1;
 	return [...windowMenu(app.serverId, target), ...entries.slice(0, at), ...extra, ...entries.slice(at)];

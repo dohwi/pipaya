@@ -115,7 +115,7 @@ test("a manual project keeps its folders and drawn place; no hidden worktree row
 	expect(redrawn.flat).toEqual(["/end", home, other]);
 	expect(redrawn.blocks[1]).toMatchObject({ kind: "project", root: "manual:work" });
 	// A closed member rejoins next to its visible sibling, still without a worktree placeholder.
-	const saved = includeClosedMembers(redrawn.dirs.map((d) => d.path), "manual:work", "dir:/end", moved, repos, over);
+	const saved = includeClosedMembers(redrawn.dirs.map((d) => d.path), "project:manual:work", "dir:/end", moved, repos, over);
 	expect(saved).not.toContain(wt);
 });
 

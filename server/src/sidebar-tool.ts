@@ -102,7 +102,7 @@ export function describeSidebar(v: SidebarValue, icons: SidebarIconMap = {}): st
 	if (order.length) lines.push(`Folder order (first ${Math.min(20, order.length)} of ${order.length}):\n- ${order.slice(0, 20).join("\n- ")}`);
 	const chosen = Object.entries(icons);
 	if (chosen.length) lines.push(`Chosen icons (others are automatic):\n${chosen.map(([k, i]) => `- ${k} → ${i.image ? "image" : [i.text, i.color].filter(Boolean).join(" ")}`).join("\n")}`);
-	lines.push("The sidebar groups git checkouts by repository and other folders by parent, even for one folder. Hand-made projects take precedence.");
+	lines.push("Hand-made projects and explicit opt-outs take precedence, then Git repositories. Other folders appear as relative subheadings under their outermost listed folder. Missing parents are not added. A section does not combine tabs.");
 	return lines.join("\n");
 }
 

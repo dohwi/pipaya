@@ -350,6 +350,31 @@ async function conversation() {
 	await app.openFromNotification("s");
 	assert.deepEqual(opened, [["b", "other"], ["b", "far"], ["b", "s"]]);
 	Object.assign(app, { openAny, openAnyOn });
+	// Main-window tiling follows only its own server's detached sessions, not the persisted group.
+	const { separate } = await import("../src/lib/session-windows.svelte");
+	const { pair, panesOf } = await import("../src/lib/layout");
+	const { viewport } = await import("../src/lib/viewport.svelte");
+	app.activeId = "s";
+	link.data.groups = [{ id: "g", layout: pair("s", "other") }];
+	const group = app.activeGroup!;
+	separate.add(JSON.stringify(["a", "other"]));
+	assert.equal(app.splitLayout(group), group.layout);
+	separate.add(JSON.stringify(["b", "other"]));
+	assert.deepEqual(panesOf(app.splitLayout(group)), ["s"]);
+	assert.deepEqual(app.shownIds, ["s"]);
+	assert.deepEqual(app.visibleIds, ["s"]);
+	viewport.narrow = true;
+	assert.equal(app.splitLayout(group), group.layout);
+	viewport.narrow = false;
+	app.toggleFull("g");
+	assert.equal(app.splitLayout(group), group.layout);
+	app.toggleFull("g");
+	separate.add(JSON.stringify(["b", "s"]));
+	assert.equal(app.splitLayout(group), group.layout); // keep dock controls when all panes are out
+	separate.clear();
+	assert.deepEqual(app.shownIds, ["s", "other"]);
+	assert.deepEqual(app.visibleIds, ["s", "other"]);
+	assert.equal(JSON.stringify(group.layout), JSON.stringify(pair("s", "other")));
 	// A cold reconnect drops idle transcripts that missed turns; one holding the user's input stays.
 	app.activeId = "s";
 	link.data.groups = [];
@@ -450,6 +475,9 @@ async function windows() {
 		assert(!opened[1].closed);
 		assert(await routeWindow("dock", route));
 		assert(opened[0].closed && !opened[1].closed);
+		opened[1].close(); // no pagehide from a popup closed before startup
+		for (let i = 0; inWindow("b", "s") && i < 200; i++) await tick();
+		assert(!inWindow("b", "s"));
 		assert.deepEqual(routes, [["b", "s", "peek"], ["a", "s", "dock"]]);
 	}
 	stop();

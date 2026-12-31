@@ -17,6 +17,9 @@ const desktop = isDesktopTauri();
 const key = ({ server, session }: Route) => JSON.stringify([server, session]);
 const host = typeof window === "undefined" ? undefined : window as Host;
 const channel = host && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("pipaya.sessions") : null;
+// Native dock validates the destination before awaiting IPC. Don't move focus away during that gap.
+const docking = new SvelteSet<string>();
+export const isDocking = (server: string, session: string) => docking.has(key({server, session}));
 export const separate = new SvelteSet<string>();
 export const inWindow = (server: string, session: string) => separate.has(key({server, session}));
 export const canSeparate = () => desktop || (!isTauri() && !viewport.phone);
@@ -96,12 +99,27 @@ export async function routeWindow(action: Action, route: Route): Promise<boolean
 export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<boolean>) {
 	const stopBounds = open ? undefined : rememberBounds(conversation ? key(conversation) : "graph");
 	const windows = new Map<string, Host>();
-	const docking = new Set<string>();
 	const update = () => publish({action:"list", ids:[...separate]});
 	const track = (id: string, visible: boolean) => {
 		if (visible) separate.add(id); else separate.delete(id);
 		update();
 	};
+	// A browser popup may close before its pagehide listener mounts, or without delivering a final message.
+	let checkClosed: ReturnType<typeof setInterval> | undefined;
+	function watchClosed() {
+		if (checkClosed) return;
+		checkClosed = setInterval(() => {
+			for (const [id, child] of windows) {
+				if (!child.closed) continue;
+				windows.delete(id);
+				if (separate.has(id)) track(id, false);
+			}
+			if (!windows.size) {
+				clearInterval(checkClosed);
+				checkClosed = undefined;
+			}
+		}, 500);
+	}
 	const prepare = async () => !!(await prepareDock?.());
 	if (host && conversation) host.prepareDock = prepare;
 	if (host && open) host.pipayaSessionWindow = async (action, r) => {
@@ -119,6 +137,7 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 				if (!w) return false;
 				child = w;
 				windows.set(id, child);
+				watchClosed();
 				track(id, true);
 			}
 			child.focus();
@@ -185,6 +204,8 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 		if (conversation) publish({action:"gone",route:conversation});
 		for (const w of windows.values()) w.close();
 		windows.clear();
+		clearInterval(checkClosed);
+		checkClosed = undefined;
 	};
 	window.addEventListener("pagehide", leave);
 	if (conversation) publish({action:"ready",route:conversation});

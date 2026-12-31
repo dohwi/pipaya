@@ -1824,7 +1824,7 @@
 
 {#if dragging === "pane"}<DropZone pane />{/if}
 
-<div class="wrap" bind:clientWidth={composerWidth} class:centered class:has-attachments={attached.images.length > 0 || attached.files.length > 0} data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
+<div class="wrap" bind:clientWidth={composerWidth} class:centered class:has-attachments={attached.images.length > 0 || attached.files.length > 0} data-part="composer" data-pane-space use:keepKeyboard={() => editor?.settleComposition()}>
 	<ExtensionMount slot="composer.top" props={{ paneId: pane.id }} />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
@@ -1832,7 +1832,7 @@
 		{#key chat}<QueueRecovery {chat} api={app.api} head={chat.queueRecovery} blocked={recoveryBlocked} onrestore={recoverQueueDraft} />{/key}
 	{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
-	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
+	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} use:dropTarget={sessionDrop}>
 		{#if dragging === "box"}<DropZone />{/if}
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
@@ -1898,7 +1898,7 @@
 				<IconButton id={`${domId}-cancel-audio`} icon="x" label={t("녹음 취소")} tip onclick={() => stopCapture(true)} />
 				<span class="capture-status" role="status">{capturePhase === "opening" ? t("마이크 여는 중…") : capturePhase === "recording" ? t("오디오 녹음 중") : t("오디오 첨부 중…")}</span>
 				<span class="grow"></span>
-				<IconButton icon="check" data-part="composer.audio-finish" label={t("녹음을 마치고 오디오 첨부")} tip disabled={capturePhase !== "recording"} onclick={finishCapture} />
+				<IconButton icon="check" class="primary" data-part="composer.audio-finish" label={t("녹음을 마치고 오디오 첨부")} tip disabled={capturePhase !== "recording"} onclick={finishCapture} />
 			</div>
 		{:else if uploadActive && sendingState}
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
@@ -2009,8 +2009,7 @@
 	@media (max-height: 480px) {
 		.centered .field-wrap :global(.editor) { min-height: 40px; }
 	}
-	/* Focus: the caret shows it, plus a slightly stronger hairline. No accent ring: it hid the thinking colour, so a
-	   working box keeps its .glow-working border whether focused or not. */
+	/* Focus uses the caret and a stronger hairline. Keep the blue working border even during input. */
 	.box:focus-within:not(.glow-working) {
 		border-color: var(--text-faint);
 	}
@@ -2025,8 +2024,8 @@
 		z-index: calc(var(--z-droplayer) + 1);
 	}
 	.box.session-drop-over {
-		border-color: var(--info);
-		outline: 2px dashed var(--info);
+		border-color: var(--primary);
+		outline: 2px dashed var(--primary);
 		outline-offset: -1px;
 	}
 	.session-drop-layer {
@@ -2041,7 +2040,7 @@
 		transition: background var(--motion-fast) var(--ease-std);
 	}
 	.session-drop-layer.over {
-		background: color-mix(in srgb, var(--info-soft) 72%, color-mix(in srgb, var(--bg-elev) 68%, transparent));
+		background: color-mix(in srgb, var(--primary-soft) 72%, color-mix(in srgb, var(--bg-elev) 68%, transparent));
 	}
 	.session-drop-pill {
 		display: inline-block;
@@ -2049,8 +2048,8 @@
 		padding: 4px 12px;
 		border-radius: var(--radius-pill);
 		background: var(--bg);
-		border: 1px solid var(--info);
-		color: var(--info);
+		border: 1px solid var(--primary);
+		color: var(--primary);
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		font-weight: 600;

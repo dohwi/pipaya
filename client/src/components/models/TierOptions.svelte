@@ -40,7 +40,7 @@
 	const selected = $derived<ServiceTier | "auto">(value ?? "auto");
 	const options = $derived([
 		{ id: "auto" as const, label: t("자동"), tone: "text-dim" as const },
-		...choices.map(id => ({ id, label: tierLabel(id), tone: id === "flex" ? "ok" as const : paid(id) ? "warn" as const : "info" as const })),
+		...choices.map(id => ({ id, label: tierLabel(id), tone: id === "flex" ? "ok" as const : paid(id) ? "warn" as const : "primary" as const })),
 		...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true, tone: undefined }] : []),
 	]);
 	/** what auto, standard and fast mean here (under the bar; in the picker's panel, the name's tooltip) */

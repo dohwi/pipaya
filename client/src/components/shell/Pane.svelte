@@ -28,12 +28,12 @@
 	import { activityOf } from "../../lib/activity";
 	import { dragSource } from "../../lib/dnd.svelte";
 	import { closeContextMenu, openContextMenu, type MenuItem } from "../../lib/context-menu";
-	import type { Point } from "../../lib/press-menu";
+	import { delegatePressMenu, type Point } from "../../lib/press-menu";
 	import { marquee } from "../../lib/fit-text";
 	import { memberMenu } from "../../lib/member-menu";
 	import { setPane } from "../../lib/pane";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
-	import { registerRenamePlace } from "../../lib/rename-places";
+	import { registerRenamePlace, renameInHeader } from "../../lib/rename-places";
 	import { app } from "../../lib/store.svelte";
 	import { btw } from "../../lib/btw.svelte";
 	import ExtensionSlot from "../extensions/ExtensionSlot.svelte";
@@ -72,6 +72,7 @@
 	const group = $derived(grouped && id ? app.groupOf(id) : undefined);
 	const full = $derived(app.isFull(group?.id));
 	const zoomed = $derived(grouped && !!id && (full || app.zoomId === id));
+	const hasBar = $derived(grouped && (!zoomed || viewport.narrow));
 	// Zoom swaps the bar for a corner control. Keep keyboard focus on the equivalent button, including on Esc,
 	// but never take it back from another pane, a dialog or the composer.
 	let zoomButton: HTMLButtonElement | undefined;
@@ -105,7 +106,16 @@
 	const restoring = $derived(!id && (!app.serverId || app.restoringPane));
 	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
 	const centered = $derived(!restoring && !isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.workdirChanges.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
-	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
+	const activity = $derived(id && !isTerm ? activityOf(app, id) : "idle");
+	// Opening a pane acknowledges done/failed. Keep the result in this header for the visit,
+	// without keeping the session unread or masking the next run.
+	let result = $state<"done" | "failed" | null>(null);
+	$effect.pre(() => {
+		if (!grouped) return;
+		if (activity === "done" || activity === "failed") result = activity;
+		else if (activity !== "idle" || id !== app.activeId) result = null;
+	});
+	const headerActivity = $derived(grouped && id === app.activeId && activity === "idle" && result ? result : activity);
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session, extensions.labelOf(id))) : undefined);
 
@@ -117,7 +127,7 @@
 		registerRenamePlace({
 			order: 3,
 			zone: id ? `[data-pane="${id}"]` : undefined,
-			open: () => (grouped && id && focused && (!zoomed || viewport.narrow) && titleNow() ? { id, title: titleNow() } : null),
+			open: () => (hasBar && id && focused && titleNow() ? { id, title: titleNow() } : null),
 			start: (target, title) => rename.start(target, title),
 		})
 	);
@@ -127,16 +137,27 @@
 		void (app.terminal(done.id) ? app.renameTerminal(done.id, done.name) : app.rename(done.id, done.name));
 	}
 
-	/** Right click / long press on the title bar: what its buttons do, with renaming and closing. */
+	/** The title bar and the empty space around a conversation share the same menu. */
 	function paneMenu(pt: Point) {
 		if (!id) return;
 		const pane = id;
-		// the sidebar's entries for a pane, plus this bar's own zoom
-		const items: MenuItem[] = memberMenu(pane, titleNow(), (tid, name) => rename.start(tid, name), [
+		const extra: MenuItem[] = grouped ? [
 			{ icon: zoomed ? "shrink" : "expand", label: zoomed ? t("작게 보기") : t("크게 보기"), title: "", run: toggleZoom },
-		]);
-		openContextMenu(pt, `pane:${pane}`, items);
+		] : [];
+		const start = (tid: string, name: string) => hasBar ? rename.start(tid, name) : renameInHeader(tid, name);
+		openContextMenu(pt, `pane:${pane}`, memberMenu(pane, titleNow(), start, extra));
 		return closeContextMenu;
+	}
+
+	function spaceMenu(node: HTMLElement) {
+		// Match the actual background, never an ancestor of selectable text, a field or another menu.
+		return delegatePressMenu(node, (target) => {
+			if (!id || !session || peek || conversation || shown.held || rename.is(id)) return;
+			if (target !== node && !target.hasAttribute("data-pane-space")) return;
+			const selection = getSelection();
+			if (selection && !selection.isCollapsed && selection.containsNode(node, true)) return;
+			return paneMenu;
+		});
 	}
 
 	function focus() {
@@ -159,14 +180,14 @@
 	><Icon name={zoomed ? "shrink" : "expand"} /></button>
 {/snippet}
 
-<!-- Only listens (capture) to move focus to this pane when something inside it is pressed or focused; it is not itself a control. -->
+<!-- Capture moves focus between panes; the background menu is a shortcut to existing commands. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} class:finished={grouped && !focused && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+<section class="pane" use:spaceMenu data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} data-activity={grouped ? headerActivity : undefined} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
 	{#if results && showingResults}
 		{#key results}<Lazy load={loadResults} target={results} onclose={() => (app.ui.resultsDialog = null)} />{/key}
 	{/if}
 	<!-- Zoomed: the strip carries the title; the path and shrink control move to the corner. -->
-	{#if grouped && id && (!zoomed || viewport.narrow)}
+	{#if hasBar && id}
 		<header
 			class="bar"
 			tabindex="-1"
@@ -186,7 +207,7 @@
 			{#if isTerm}
 				<span class="ticon"><Icon name="terminal" /></span>
 			{:else}
-				<AgentBadge {id} {state} size={16} />
+				<AgentBadge {id} state={headerActivity} size={16} />
 			{/if}
 			{#if rename.is(id)}
 				<InlineRenameField
@@ -204,7 +225,7 @@
 				<span class="t">{term.title}{#if app.terminalSupport}<span class="os mono">{platformName(app.terminalSupport.platform)}</span>{/if}</span>
 				<span class="cwd mono" data-tip={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 				{:else}
-				{#snippet label()}{#if tag}<span class="who mono {state}" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
+				{#snippet label()}{#if tag}<span class="who mono" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
 				<span class="t" use:marquee={`${tag?.text ?? ""}${session ? sessionTitle(session.title) : ""}`}><span class="track"><span class="mq">{@render label()}</span><span class="dup" aria-hidden="true">{@render label()}</span></span></span>
 				{#if session}<span class="cwd mono" data-tip={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
 				{/if}
@@ -258,13 +279,13 @@
 	{/if}
 
 	<ExtensionMount slot="pane.top" props={{ paneId: id }} />
-	<div class="body">
+	<div class="body" data-pane-space>
 		{#if id}<SessionToasts {id} />{/if}
 		{#if centered}
 			<EmptyHero paneId={id} />
 		{:else if shown.chat}
 			{#key shown.chat.id}
-				<div class="list" class:held={shown.held} inert={shown.held} aria-hidden={shown.held || undefined}>
+				<div class="list" data-pane-space class:held={shown.held} inert={shown.held} aria-hidden={shown.held || undefined}>
 					<Guard name="messages"><MessageList chat={shown.chat} held={shown.held} late={shown.late} /></Guard>
 				</div>
 			{/key}
@@ -315,13 +336,23 @@
 		overflow: hidden;
 	}
 	.pane.focused {
-		border-color: var(--text-faint);
+		border-color: var(--accent-hover);
 	}
-	.pane.finished .bar {
+	.pane[data-activity="working"] .bar {
+		--pane-activity: var(--working);
+		background: var(--working-soft);
+	}
+	.pane[data-activity="asking"] .bar {
+		--pane-activity: var(--warn);
+		background: var(--warn-soft);
+	}
+	.pane[data-activity="done"] .bar {
+		--pane-activity: var(--ok);
 		background: var(--ok-soft);
 	}
-	.pane.finished .t {
-		color: var(--ok);
+	.pane[data-activity="failed"] .bar {
+		--pane-activity: var(--danger);
+		background: var(--danger-soft);
 	}
 	.bar {
 		flex: none;
@@ -402,21 +433,12 @@
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		font-weight: 500;
-		color: var(--text-dim);
+		color: var(--pane-activity, var(--text-dim));
 	}
 	.who {
 		margin-right: 4px;
 		font-size: var(--fs-2xs);
-		color: var(--text-dim);
 		font-weight: 700;
-	}
-	.who.working { color: var(--working); }
-	.who.asking { color: var(--warn); }
-	.who.done { color: var(--ok); }
-	.who.failed { color: var(--danger); }
-	.focused .t {
-		font-weight: 600;
-		color: var(--text);
 	}
 	/* a title that does not fit flows by while the pane is focused, looping back to its start */
 	.t .track {

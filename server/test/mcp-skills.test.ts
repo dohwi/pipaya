@@ -206,6 +206,16 @@ describe("MCP attached guide skills", () => {
 			expect(searchOnly).toContain("has attached usage guide skill(s)");
 			expect(searchOnly).not.toContain("Always call op_01 before op_02");
 
+			// Guide-only recovery works before any load, without spending schema slots or dumping search results.
+			const guideOnly = await tool.execute("guide", { server: "ALPHA", guidesOnly: true });
+			expect(textOf(guideOnly)).toContain("Always call op_01 before op_02");
+			expect(textOf(guideOnly)).not.toContain("matching /");
+			expect(loaded.size).toBe(0);
+			expect(guided.has("alpha")).toBe(true);
+			await expect(tool.execute("bad", { guidesOnly: true, server: "alpha", loadServer: "alpha" })).rejects.toThrow("without load");
+			await expect(tool.execute("missing", { guidesOnly: true, server: "missing" })).rejects.toThrow("No ready");
+			guided.clear();
+
 			// First load delivers full guide + disabled/missing notes and records guided
 			const firstLoad = await tool.execute("c3", { load: ["mcp_alpha_op_01"] });
 			const firstText = textOf(firstLoad);
