@@ -125,14 +125,17 @@ def check_guide(page):
         mid = round(final['y'] + final['height']/2)
         assert round(line['x']) == x and abs(line['y'] + line['height'] - mid) < 0.5, line
         assert all(ink(x, j) for j in range(round(line['y'])+1, mid-8)), 'interrupted final segment'
-        assert not ink(x, mid-1) and all(ink(i, mid-1) for i in range(x+8, x+12)), 'missing curved endpoint'
+        icon = round(block.locator('.item').last.locator('.lead').bounding_box()['x'])
+        assert line['x'] + line['width'] == icon-4, (line, icon)
+        assert not ink(x, mid-1) and all(ink(i, mid-1) for i in range(x+8, icon-4)), 'missing curved tail'
+        assert not any(ink(i, mid-1) for i in range(icon-4, icon)), 'tail touches icon'
         assert not any(ink(x, j) for j in range(mid, round(final['y'] + final['height']))), 'guide past last chat'
 
     last.locator('.dirfold').click()
     expect(last.locator('.item')).to_have_count(0)
     assert last.locator('.guide').bounding_box()['height'] == heading['height']/2
     image = Image.open(BytesIO(page.screenshot())).convert('RGB')
-    assert not ink(x, y) and ink(x+10, y), 'missing folded endpoint'
+    assert not ink(x, y) and ink(x+10, y) and not ink(x+13, y), 'folded tail must stop before the chevron'
     solo.locator('.dirfold').click()
     expect(solo.locator('.trunk')).to_have_count(0)
     last.locator('.dirfold').click()
@@ -231,6 +234,11 @@ with sync_playwright() as pw:
         elbow = child.locator('.branch').bounding_box()
         assert abs(lead['x'] - pane.bounding_box()['x']) < 1, (viewport, lead, elbow)
         assert elbow['x'] + elbow['width'] <= lead['x'] + 1, (viewport, lead, elbow)
+        # A split rail occupies the space before the icon; don't draw through it.
+        assert group.evaluate("""g => {
+            const line = g.closest('.dirblock, .projblock').querySelector(':scope > :is(.guide, .trunk)');
+            return !g.nextElementSibling && line.getBoundingClientRect().right < g.querySelector('.grprail').getBoundingClientRect().left;
+        }"""), 'tail overlaps split rail'
         # Inline checkouts render their tabs directly under the project. A moved chat
         # must still be revealed, even when another chat is selected.
         if viewport == 1440:
@@ -251,6 +259,7 @@ with sync_playwright() as pw:
             expect(target).to_be_in_viewport(ratio=0.95)
             line = page.locator('.projblock > .trunk').bounding_box()
             final = target.bounding_box()
+            assert line['x'] + line['width'] == target.locator('.lead').bounding_box()['x']-4, 'single checkout tail'
             assert abs(line['y'] + line['height'] - final['y'] - final['height']/2) < 0.5, 'single checkout guide'
             page.mouse.move(700, 50)
             check_guide(page)
