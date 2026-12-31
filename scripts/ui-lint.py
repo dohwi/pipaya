@@ -17,7 +17,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   shadow    box-shadow: var(--shadow | --shadow-soft | --shadow-sm | --shadow-up) or a literal elevation: hybrid zero-shadow, the only
             elevation is var(--shadow-overlay) on a light non-modal overlay (a hairline `inset 0 0 0 1px` ring is not elevation)
   quiet-ui  neutral routine feedback and controls
-  working   agent activity uses its own blue, independent of the device accent
+  working   activity uses blue, except for thinking-level borders; neither follows the device accent
   activity  working status stays blue regardless of the device accent
   info-ring an information or primary outline used as selection or focus instead of a neutral control state
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
@@ -165,6 +165,8 @@ def main():
     defined_tokens = collect_defined_tokens()
     hits, allowed = [], []
     app_css = (SRC / "app.css").read_text(encoding="utf-8")
+    if not re.search(r"\.glow-working\s*\{[^{}]*--glow:\s*var\(--lv,\s*var\(--working\)\)", app_css):
+        hits.append(("client/src/app.css", "working", "Tint working borders with --lv, falling back to --working"))
     for block in re.findall(r'\[data-accent-color[^{}]*\{([^{}]*)\}', app_css):
         if re.search(r"--info(?:-soft)?\s*:", block):
             hits.append(("client/src/app.css", "activity", "Change --primary, not working status blue"))

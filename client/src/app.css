@@ -1781,12 +1781,12 @@ dialog[data-closing]::backdrop {
 }
 
 /*
- * Working glow: a steady blue tint independent of the chosen accent or thinking level. Only the
+ * Working glow: use the thinking level when available, otherwise the working colour. Only the
  * border: no blurred halo outside the box (a decorative glow read as dated and bled over neighbours).
  * Used on the user's prompt bubble and the composer box. --glow-base is the resting border colour.
  */
 .glow-working {
-	--glow: var(--working);
+	--glow: var(--lv, var(--working));
 	--glow-base: var(--border);
 }
 /* extra specificity so it wins over the scoped `.bubble` / `.box` border rules; a steady tinted border, no looping animation */
