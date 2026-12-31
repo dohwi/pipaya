@@ -427,8 +427,10 @@
 		background: var(--bg-hover);
 		z-index: -1;
 	}
-	.statusline[data-align="center"] { column-gap: 4px; }
-	.statusline[data-align="center"] .metrics { column-gap: 8px; }
+	.statusline[data-align="center"] :global(.setup) {
+		/* Center the visible 24px circle with the badges, keeping its 32px hit target. */
+		margin-inline: -4px;
+	}
 	.statusline :global(.setup .ripple) {
 		display: none; /* the unclipped touch target would let the ripple widen the row */
 	}
