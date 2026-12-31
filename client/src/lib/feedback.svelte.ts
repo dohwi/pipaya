@@ -130,12 +130,12 @@ export class Feedback {
   }
 
   /** No flash for fast actions. Each operation dismisses only its own progress message. */
-  pending(text: string, current: () => boolean, sid?: string): () => void {
+  pending(text: string | (() => string), current: () => boolean, sid?: string, action?: Toast["action"]): () => void {
     let id: number | undefined;
     const timer = setTimeout(() => {
       if (!current()) return;
       id = seq++;
-      this.toasts.push({ id, text, tone: "info", icon: "clock", ms: 0, sid });
+      this.toasts.push({ id, get text() { return typeof text === "string" ? text : text(); }, tone: "info", icon: "clock", ms: 0, sid, action });
     }, 300);
     return () => {
       clearTimeout(timer);

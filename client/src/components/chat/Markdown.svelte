@@ -570,6 +570,7 @@
 		slot.removeAttribute("role");
 		slot.removeAttribute("tabindex");
 		delete slot.dataset.tip;
+		delete slot.dataset.tooLarge;
 		void sharedMedia.get(key, loadSlotChecked(owner, kind, path), signal).then((src) => {
 			if (signal?.aborted || !slot.isConnected) return;
 			applyLoadedSlot(slot, kind, src);
@@ -580,7 +581,8 @@
 			slot.setAttribute("role", "button");
 			slot.setAttribute("tabindex", "0");
 			if (error instanceof ApiError && error.status === 413) {
-				slot.dataset.tip = t("50 MB를 초과한 파일은 미리보거나 다운로드할 수 없습니다.");
+				slot.dataset.tooLarge = "1";
+				slot.dataset.tip = t("50 MB를 초과한 파일은 미리볼 수 없습니다.");
 				slot.textContent = `${baseName(path)} · ${slot.dataset.tip}`;
 			} else slot.dataset.tip = t("미디어를 불러오지 못했습니다 · 눌러서 다시 시도");
 		});
@@ -744,6 +746,10 @@
 		}
 		const retry = el.closest<HTMLElement>(".wd-img.missing[data-wd-src], .wd-media.missing[data-wd-src]");
 		if (retry && media) {
+			if (retry.dataset.tooLarge && mentions && !pane.readonly && !app.chatPeek && !modalCount()) {
+				void chatPath(retry, pane, media.id, contextPoint(e, retry), true);
+				return;
+			}
 			loadSlot(retry, media);
 			return;
 		}
@@ -806,7 +812,7 @@
 		const retry = (e.target as HTMLElement | null)?.closest<HTMLElement>(".wd-img.missing[data-wd-src], .wd-media.missing[data-wd-src]");
 		if (retry && media) {
 			e.preventDefault();
-			loadSlot(retry, media);
+			retry.click();
 		}
 	}
 </script>

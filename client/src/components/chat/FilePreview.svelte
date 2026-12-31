@@ -21,6 +21,7 @@
 	import { isDesktopTauri } from "../../lib/tauri";
 	import Markdown from "./Markdown.svelte";
 	import Modal from "../ui/Modal.svelte";
+	import { downloadSessionFile } from "../../lib/session-download.svelte";
 	import { saveFile } from "../../lib/save-file";
 	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
 	import { sharedMedia } from "../../lib/media-urls";
@@ -73,6 +74,7 @@
 		}
 	}
 	let truncated = $state(false);
+	let tooLarge = $state(false);
 	let failed = $state<string | null>(null);
 	let loading = $state(true);
 	let saving = $state(false);
@@ -241,6 +243,7 @@
 		const hasExistingPreview = isSameTarget && untrack(() => url !== null);
 		if (!hasExistingPreview) {
 			loading = true;
+			tooLarge = false;
 			failed = null;
 		}
 		const api = app.api;
@@ -302,7 +305,10 @@
 				if (prevHtmlUrl && nextHtmlUrl) URL.revokeObjectURL(prevHtmlUrl);
 			})
 			.catch((e) => {
-				if (!ctl.signal.aborted && (e as Error).name !== "AbortError" && !hasExistingPreview) failed = errorText(e);
+				if (!ctl.signal.aborted && (e as Error).name !== "AbortError" && !hasExistingPreview) {
+					tooLarge = e instanceof ApiError && e.status === 413;
+					failed = errorText(e);
+				}
 			})
 			.finally(() => {
 				if (!ctl.signal.aborted) loading = false;
@@ -370,21 +376,12 @@
 
 	async function save() {
 		const target = open;
-		if (!url || !target || saving) return;
+		if (!target || saving) return;
 		saving = true;
-		if (kind !== "image" || !app.api) {
-			try {
-				await saveFile(url, target.file.name);
-			} catch (e) {
-				app.toast(`${t("저장하지 못했습니다")}: ${errorText(e)}`, "error");
-			} finally {
-				saving = false;
-			}
-			return;
-		}
 		try {
-			const full = await app.api.fetchFile(target.sessionId, target.file.path);
-			await saveFile(full, target.file.name);
+			if (app.api && (tooLarge || kind === "image")) {
+				await downloadSessionFile(app.api, target.sessionId, target.file.path, target.file.name);
+			} else if (url) await saveFile(url, target.file.name);
 		} catch (e) {
 			app.toast(`${t("저장하지 못했습니다")}: ${errorText(e)}`, "error");
 		} finally {
@@ -478,6 +475,11 @@
 		<div class="body" bind:this={bodyEl}>
 			{#if loading}
 				<div class="note"><Spinner /></div>
+			{:else if tooLarge}
+				<div class="note">
+					{t("50 MB를 초과한 파일은 미리볼 수 없습니다.")}
+					<Button size="sm" variant="primary" disabled={saving} onclick={save}>{t("파일 다운로드")}</Button>
+				</div>
 			{:else if failed}
 				<Notice tone="danger" size="sm" onretry={() => previewRefreshTick++}>{failed}</Notice>
 			{:else if folder}
@@ -755,6 +757,7 @@
 		padding: 16px 0;
 	}
 	.note {
+		gap: 12px;
 		display: grid;
 		place-items: center;
 		padding: 24px;

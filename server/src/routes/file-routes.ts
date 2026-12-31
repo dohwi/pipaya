@@ -41,6 +41,7 @@ const PREVIEW_CACHE_MAX_RAW_FALLBACK_BYTES = 4 * 1024 * 1024;
 const FILE_CACHE_CONTROL = "private, no-cache";
 
 export const FileQuery = Type.Object({
+	download: Type.Optional(Type.Literal("1")),
 	location: Type.Optional(Type.Literal("1")),
 	path: Type.String({ minLength: 1, description: "Relative to the session's working directory, or absolute" }),
 	max: Type.Optional(Type.Integer({ minimum: 64, maximum: 4096, description: "Optional max dimension in pixels for raster image previews" })),
@@ -154,10 +155,12 @@ export function registerFileRoutes(
 			}
 			if (!info) throw notFound("file");
 			if (location && location.length <= 8192) reply.header("x-pipaya-file-path", location);
-			if (info.size > MAX_FILE_BYTES) throw new HttpError(413, "too_large", "file is too large to preview");
+			const download = req.query.download === "1";
+			if (!download && info.size > MAX_FILE_BYTES) throw new HttpError(413, "too_large", "file is too large to preview");
 
 			const origMime = mimeOf(abs);
-			const maxDim = req.query.max;
+			if (download) reply.header("content-disposition", "attachment");
+			const maxDim = download ? undefined : req.query.max;
 			const usePreview = maxDim !== undefined && PREVIEW_MIME.has(origMime) && info.size > PREVIEW_MIN_BYTES;
 			const fileVersion = `${info.mtimeMs}-${info.ctimeMs}-${info.ino}-${info.size}`;
 			const etag = `"${fileVersion}${usePreview ? `-m${maxDim}` : ""}"`;
@@ -214,7 +217,7 @@ export function registerFileRoutes(
 				// bytes made by the user or the agent: never let a browser run them as a page
 				.header("x-content-type-options", "nosniff")
 				.header("content-security-policy", "sandbox; default-src 'none'")
-				.send(info.size > STREAM_MIN_BYTES ? createReadStream(abs) : await readFile(abs));
+				.send(info.size > STREAM_MIN_BYTES ? createReadStream(abs, { end: info.size - 1 }) : await readFile(abs));
 		},
 	});
 }
