@@ -806,6 +806,9 @@
 	.change::before,
 	.change::after {
 		min-width: 12px;
+	}
+	.workdir::before,
+	.workdir::after {
 		background: color-mix(in srgb, var(--info) 32%, transparent);
 	}
 	.change-summary {
@@ -817,11 +820,12 @@
 		min-width: 0;
 		padding: 4px 8px;
 		border-radius: var(--radius-sm);
-		background: color-mix(in srgb, var(--info-soft) 75%, transparent);
 		color: var(--text);
 		font-size: var(--fs-xs);
 		line-height: 20px;
 	}
+	.workdir .change-summary { background: color-mix(in srgb, var(--info-soft) 75%, transparent); }
+	.settings .change-summary { background: var(--bg-hover); }
 	.change .cl {
 		min-width: 0;
 		font-weight: 500;
@@ -834,8 +838,9 @@
 		margin-top: 2px; /* centre the 16px icon on the first 20px line */
 		width: 16px;
 		height: 16px;
-		color: var(--info);
 	}
+	.workdir .cl > :global(svg) { color: var(--info); }
+	.settings .cl > :global(svg) { color: var(--text-dim); }
 	.pref {
 		display: flex;
 		align-items: center;
