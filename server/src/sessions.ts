@@ -2625,9 +2625,10 @@ export class SessionManager {
 		const appendMoveNote = () => {
 			const moved = this.workdirOps.takeNote(id);
 			if (moved) content.push({ type: "text", text: `${HINT_OPEN}${moved}</pipaya-hint>` });
+			return moved;
 		};
 		const continuation = input.origin === "goal" && requestedMode === "prompt";
-		if (!continuation) appendMoveNote();
+		const moved = continuation ? undefined : appendMoveNote();
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
 		if (!cliCommand) for (const hint of modelHints(input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
@@ -2784,7 +2785,6 @@ export class SessionManager {
 		const handedOver = this.handoffNotes.peek(id);
 		if (handedOver && !this.noteInHistory(id, live, handedOver)) content.push({ type: "text", text: `${HINT_OPEN}${handedOver}</pipaya-hint>` });
 		input.onAccepted?.();
-		if (continuation) appendMoveNote();
 		this.run(id, live, "prompt", origin, async () => {
 			await this.autoCompact(id, [message]);
 			if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
@@ -2800,6 +2800,10 @@ export class SessionManager {
 				if (signal) await raceAbort(hook, signal).catch((e) => { if (!signal.aborted) throw e; });
 				else await hook;
 				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
+			}
+			if (continuation) {
+				if (live.stopCause) return;
+				appendMoveNote();
 			}
 			await this.startPrompt(id, live, message);
 		}, question ? undefined : message, undefined, recallCandidate);
