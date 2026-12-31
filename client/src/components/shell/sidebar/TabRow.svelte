@@ -2,8 +2,6 @@
 	import type { Snippet } from "svelte";
 	import { app } from "../../../lib/store.svelte";
 	import { type DropOpts } from "../../../lib/dnd.svelte";
-	import { schedule, unschedule } from "../../../lib/frame";
-	import { onFontsLoaded } from "../../../lib/text-measure";
 	import { getSidebarCtx, type MenuTarget, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import RowFold from "./RowFold.svelte";
 	import RowOpen from "./RowOpen.svelte";
@@ -45,52 +43,6 @@
 	const pinned = $derived(!member && !under && app.sidebar.isTabPinned(n.server.id, x.id));
 	const folded = $derived(!!foldKey && sb.isFolded(foldKey));
 	const interactive = $derived(n.state === "online" && !n.stale);
-	const active = $derived(!app.graphOpen && n.current && x.id === app.activeId);
-
-	/** Fit the paint target, never the button. Measure only the selected tab, including when a title
-	 * changes in place or the menu takes its column. A scrolling title uses its stationary viewport. */
-	function fitSelection(mark: HTMLElement) {
-		const row = mark.parentElement!;
-		function measure() {
-			const box = row.getBoundingClientRect();
-			const lead = row.querySelector(".lead")?.getBoundingClientRect();
-			if (!lead?.width || !box.width) return;
-			const scale = box.width / row.offsetWidth;
-			const title = row.querySelector(".title");
-			const text = title?.hasAttribute("data-over") ? title : title?.querySelector(".mq");
-			const end = Math.max(lead.right, text?.getBoundingClientRect().right ?? 0,
-				row.querySelector(".who")?.getBoundingClientRect().right ?? 0,
-				row.querySelector(".inline-rename")?.getBoundingClientRect().right ?? 0);
-			const left = (lead.left - box.left) / scale - 8;
-			const right = Math.max(0, (box.right - end) / scale - 8);
-			return () => {
-				mark.style.left = `${left}px`;
-				mark.style.right = `${right}px`;
-			};
-		}
-		const update = () => schedule(mark, measure);
-		const resize = new ResizeObserver(update);
-		// The open button shrinks for hover and keyboard actions and is replaced during rename.
-		function watchButton() {
-			resize.disconnect();
-			resize.observe(row.querySelector(".open") ?? row);
-		}
-		watchButton();
-		const changes = new MutationObserver(records => {
-			if (records.some(record => record.type === "childList" && record.target === row)) watchButton();
-			update();
-		});
-		changes.observe(row, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "data-over"] });
-		const stop = onFontsLoaded(update);
-		// Give the slider a nonempty destination on the first frame of a switch.
-		measure()?.();
-		return () => {
-			resize.disconnect();
-			changes.disconnect();
-			stop();
-			unschedule(mark);
-		};
-	}
 </script>
 
 <RowShell
@@ -105,20 +57,20 @@
 	{drop}
 	over={sb.marks.over(x.id)}
 	{member}
-	class={["tab", target.kind === "terminal" && "term", (member || under) && "member", foldKey && "grprow", folded && "gfolded", folded && holdsOpen && "cur", active && "active"]}
+	class={["tab", target.kind === "terminal" && "term", (member || under) && "member", foldKey && "grprow", folded && "gfolded", folded && holdsOpen && "cur", !app.graphOpen && n.current && x.id === app.activeId && "active"]}
 >
 	{#if foldKey}<RowFold {foldKey} />{/if}
 	{#if member || under}<span class="branch" aria-hidden="true"></span>{/if}
 	<RowOpen renaming={interactive && sb.rename.is(x.id)} onopen={() => app.openSidebarTab(n.server.id, x.id)} onintent={interactive ? (phase) => app.prefetchChat(n.server.id, x.id, phase) : undefined} title={tip}>
 		{@render body(pinned)}
 	</RowOpen>
-	<span class="selection" aria-hidden="true" {@attach active ? fitSelection : undefined}></span>
+	<span class="selection" aria-hidden="true"></span>
 </RowShell>
 
 <style>
 	.selection {
 		position: absolute;
-		inset-block: 0;
+		inset: 0 0 0 31px; /* icon inset (39px) minus 8px; keep the ⋯ column even when hidden */
 		pointer-events: none;
 	}
 	/* tree line: a rule down from the book's centre; each pane gets a short elbow with a 3px corner (near right angle) (the last one ends the rule) */

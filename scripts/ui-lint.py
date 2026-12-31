@@ -281,7 +281,7 @@ def main():
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))
                 if re.search(r"\.list:not\(\[data-indicator-ready\]\)[^{}]*\.item\.active\s*[,)]", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the tab selection on its content, not the full hit area during folder reflow"))
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the tab selection clear of the tree gutter during folder reflow"))
                 # Compact drawers can trim gutters, never move individual tab columns.
                 for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
                     if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):

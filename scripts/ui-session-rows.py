@@ -82,7 +82,7 @@ CHECK = """rows => {
 }"""
 
 def check_selection(page):
-    # A short title leaves both the tree guide and the right-hand menu outside the selection.
+    # The selection starts after the guide and includes the menu column even while hidden.
     page.evaluate("""() => {
         demo.serverId = 'demo';
         demo.activeId = 'line0';
@@ -95,18 +95,16 @@ def check_selection(page):
             const row = document.querySelector('.side .item.active');
             const r = s => row.querySelector(s).getBoundingClientRect();
             const lead = r('.lead'), scale = lead.width / 16;
-            const titleEnd = row.querySelector('.title[data-over]') ? r('.title').right : r('.mq').right;
-            const end = Math.max(r('.who').right, titleEnd);
             const mark = document.querySelector('.side .list > .slide-ind').getBoundingClientRect();
-            return Math.abs(mark.left - lead.left + 8 * scale) < 1 && Math.abs(mark.right - end - 8 * scale) < 1
+            return Math.abs(mark.left - lead.left + 8 * scale) < 1 && Math.abs(mark.right - row.getBoundingClientRect().right) < 1
                 && Math.abs(mark.top - r('.open').top) < 1 && Math.abs(mark.height - r('.open').height) < 1;
         }""", timeout=3000)
     fits()
     button = row.locator('.open').bounding_box()
-    assert paint.bounding_box()['width'] < button['width'] - 32
+    resting = paint.bounding_box()
     assert row.locator('.open').evaluate('''e => {
         const r = e.getBoundingClientRect();
-        return e.contains(document.elementFromPoint(r.right - 4, r.top + r.height / 2));
+        return e.contains(document.elementFromPoint(r.left + 12, r.top + r.height / 2));
     }'''), 'empty space is still clickable'
     page.evaluate("demo.links.demo.data.sessions[0].title = '긴 제목 '.repeat(30)")
     expect(row.locator('.title[data-over]')).to_be_visible()
@@ -115,6 +113,9 @@ def check_selection(page):
     row.hover()
     expect(row.locator('.more')).to_be_visible()
     fits()
+    assert paint.bounding_box() == resting
+    more = row.locator('.more').bounding_box()
+    assert more['x'] + more['width'] < resting['x'] + resting['width']
     page.mouse.move(0, 0)
     page.evaluate("demo.activeId = 'line1'")
     expect(row).to_have_attribute('data-sidebar-tab', 'line1')
