@@ -1050,17 +1050,31 @@
 		z-index: 1; /* above opaque row hover washes, below drag indicators */
 		pointer-events: none;
 		bottom: calc(var(--mid) + 1px + var(--fold-gap));
+		width: 12px; /* leave 8px before the next tree axis */
+		border-left: 1px solid var(--tree-line);
+		border-bottom: 1px solid var(--tree-line);
+		border-bottom-left-radius: var(--radius-sm);
 	}
 	:global(:where(.side) :is(.dirblock, .projblock):not(:last-child) > :is(.guide, .trunk)) {
 		--fold-gap: 4px;
 	}
 	:global(:where(.side) .trunk) {
-		border-left: 1px solid var(--tree-line);
 		left: 11px; /* parent chevron centre relative to the 17px content edge */
 		top: calc(var(--mid) + 12px);
 	}
-	:global(:where(.side) .dirblock > .trunk.through) {
-		bottom: 0; /* the first child continues this line */
+	/* Only the final visible descendant gets a turn. */
+	:global(:where(.side) .dirblock > .trunk.through),
+	:global(:where(.side) .dirblock:has(+ .dirblock.subhead) > .guide) {
+		bottom: 0;
+		border-bottom: none;
+		border-bottom-left-radius: 0;
+	}
+	@container sidebar-list (width < 196px) {
+		/* Status marks move into the first column of zoomed drawers. */
+		:global(:where(.side) :is(.dirblock, .projblock) > .trunk:not(.through)) {
+			width: 4px;
+			border-bottom-left-radius: var(--radius-xs);
+		}
 	}
 	@media (pointer: coarse) {
 		:global(:where(.side) :is(.dirblock, .projblock) > :is(.guide, .trunk)) { --mid: 20px; }

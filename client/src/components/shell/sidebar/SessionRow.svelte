@@ -170,6 +170,10 @@
 		:global(.trunk ~ .fold .item.tab) .marks {
 			left: 7px;
 		}
+		/* Leave one pixel beyond the compact 4px turn at the foot of a standalone list. */
+		:global(.trunk:not(.through) ~ .fold .item.tab) .marks {
+			left: 9px;
+		}
 		.marks > span { height: 16px; }
 		/* Only borrow the 8px padding before the action. */
 		.copy.identified .handle :global(.who) {
