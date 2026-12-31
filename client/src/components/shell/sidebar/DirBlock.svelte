@@ -89,8 +89,8 @@
 <div class="dirblock" class:nested={!!section} class:subhead={!!section || !!inProject} class:inproj={!!inProject} data-block={`dir:${d.path}`} data-server={n.server.id} class:carried={mark.carried} class:before={mark.before} class:after={afterLine ? afterLine === d.path : mark.after} class:sectionAfter={!!section && afterLine === d.path && !mark.after}>
 	{#if section || inProject}
 		<span class="guide" aria-hidden="true"></span>
-	{:else if descendants && !folded}
-		<span class="trunk" aria-hidden="true"></span>
+	{:else if !folded && (descendants || !empty)}
+		<span class="trunk" class:through={!!descendants} aria-hidden="true"></span>
 	{/if}
 	<div
 		class="dir grabbable"
@@ -342,30 +342,20 @@
 	.dirblock.subhead {
 		margin-left: 20px;
 	}
-	/* The guide runs from the parent chevron (x 28) to each child chevron (x 48).
-	   Keep it independent of the folding body and the drag insertion lines. */
-	.guide,
-	.trunk {
-		--mid: 16px; /* half the header height */
-		--bridge: 0px;
-		position: absolute;
-		z-index: 1; /* above opaque row hover washes, below drag indicators */
-		pointer-events: none;
-		bottom: 0;
-	}
-	.trunk {
-		border-left: 1px solid var(--tree-line);
-		left: 11px; /* parent chevron centre relative to the 17px content edge */
-		top: calc(var(--mid) + 12px);
-	}
+	/* The last child keeps its elbow even when the line continues through its tabs. */
 	.guide {
+		--bridge: 0px;
 		left: -9px; /* same axis after the single 20px step */
 		top: calc(-1 * var(--bridge));
 		width: 10px; /* halfway to the child chevron */
-		height: calc(var(--mid) + var(--bridge) - 4px); /* stop at the folder elbow, regardless of its chats */
+		min-height: calc(var(--mid) + var(--bridge) - 4px); /* never retract past the heading elbow */
+	}
+	.dirblock:not(:has(> .fold)) > .guide,
+	:global(.srv.dirdrag) .dirblock > .guide {
+		bottom: calc(var(--mid) + 4px); /* stop inside the rounded turn when there are no visible tabs */
 	}
 	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
-		height: auto;
+		bottom: 0; /* continue across the gap to the next child */
 	}
 	/* Share an origin: at fractional zoom a -1px offset need not match a snapped 1px border. */
 	.guide::before,
@@ -380,9 +370,6 @@
 		height: 8px;
 		border-bottom: 1px solid var(--tree-line);
 		border-bottom-left-radius: var(--radius-xs);
-	}
-	@media (pointer: coarse) {
-		.guide, .trunk { --mid: 20px; }
 	}
 	.dirblock.subhead > .dir {
 		margin-top: 0;

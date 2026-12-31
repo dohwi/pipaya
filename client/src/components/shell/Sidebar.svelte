@@ -1041,6 +1041,30 @@
 		scroll-padding-block: 8px;
 		overscroll-behavior: contain;
 	}
+	/* A folder and a single-checkout project share the same row grid. End the
+	   last segment at the final row centre, above its 1px margin and fold gap. */
+	:global(:where(.side) :is(.dirblock, .projblock) > :is(.guide, .trunk)) {
+		--mid: 16px;
+		--fold-gap: 0px;
+		position: absolute;
+		z-index: 1; /* above opaque row hover washes, below drag indicators */
+		pointer-events: none;
+		bottom: calc(var(--mid) + 1px + var(--fold-gap));
+	}
+	:global(:where(.side) :is(.dirblock, .projblock):not(:last-child) > :is(.guide, .trunk)) {
+		--fold-gap: 4px;
+	}
+	:global(:where(.side) .trunk) {
+		border-left: 1px solid var(--tree-line);
+		left: 11px; /* parent chevron centre relative to the 17px content edge */
+		top: calc(var(--mid) + 12px);
+	}
+	:global(:where(.side) .dirblock > .trunk.through) {
+		bottom: 0; /* the first child continues this line */
+	}
+	@media (pointer: coarse) {
+		:global(:where(.side) :is(.dirblock, .projblock) > :is(.guide, .trunk)) { --mid: 20px; }
+	}
 	/* the line where a carried server, folder, project or tab would land: its own rules below only place it */
 	:global(:where(.side) .srv.before::before),
 	:global(:where(.side) .srv.after::after),
