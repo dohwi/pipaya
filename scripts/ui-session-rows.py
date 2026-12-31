@@ -83,7 +83,7 @@ CHECK = """rows => {
 
 def check_guide(page):
     # A bounding box can be correct even when a row wash covers the line. Check the
-    # painted trunk through the hovered row, heading elbow and final chat.
+    # painted trunk through the hovered row, past both headings to the final turn.
     page.evaluate("""() => {
         const link = demo.links.demo;
         const paths = ['/work', '/work/a', '/work/b', '/notes'];
@@ -116,17 +116,23 @@ def check_guide(page):
     def ink(i, j):
         return max(abs(a-b) for a, b in zip(image.getpixel((i, j)), color)) < 20
     assert all(ink(x, j) for j in range(start, y-5)), 'interrupted folder guide'
-    assert all(ink(i, y) for i in range(x+5, x+10)), 'missing final elbow'
+    for heading_row in page.locator('.dirblock.nested > .dir').all():
+        box = heading_row.bounding_box()
+        cy = round(box['y'] + box['height']/2)
+        assert not any(ink(x+6, j) for j in range(cy-2, cy+2)), 'unexpected heading branch'
     for block, line in [(last, guide), (solo, solo.locator('.trunk').bounding_box())]:
         final = block.locator('.item').last.bounding_box()
         mid = round(final['y'] + final['height']/2)
         assert round(line['x']) == x and abs(line['y'] + line['height'] - mid) < 0.5, line
-        assert all(ink(x, j) for j in range(round(line['y'])+1, mid)), 'interrupted final segment'
+        assert all(ink(x, j) for j in range(round(line['y'])+1, mid-8)), 'interrupted final segment'
+        assert not ink(x, mid-1) and all(ink(i, mid-1) for i in range(x+8, x+12)), 'missing curved endpoint'
         assert not any(ink(x, j) for j in range(mid, round(final['y'] + final['height']))), 'guide past last chat'
 
     last.locator('.dirfold').click()
     expect(last.locator('.item')).to_have_count(0)
-    assert last.locator('.guide').bounding_box()['height'] <= heading['height']/2
+    assert last.locator('.guide').bounding_box()['height'] == heading['height']/2
+    image = Image.open(BytesIO(page.screenshot())).convert('RGB')
+    assert not ink(x, y) and ink(x+10, y), 'missing folded endpoint'
     solo.locator('.dirfold').click()
     expect(solo.locator('.trunk')).to_have_count(0)
     last.locator('.dirfold').click()
@@ -143,8 +149,8 @@ def check_guide(page):
         heading = row.locator('.dir').bounding_box()
         x = round(guide['x'])
         y = round(heading['y'] + heading['height']/2)
-        assert ink(x, y-18) and ink(x, y-10), 'elbow detached from folder guide'
-        assert not ink(x-1, y-10), 'elbow protrudes left of folder guide'
+        assert ink(x, y-18) and ink(x, y-10), 'gap in folder guide'
+        assert not ink(x-1, y-10), 'guide protrudes to the left'
 
 
 with sync_playwright() as pw:

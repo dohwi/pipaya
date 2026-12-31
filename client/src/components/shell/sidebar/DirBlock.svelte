@@ -342,34 +342,12 @@
 	.dirblock.subhead {
 		margin-left: 20px;
 	}
-	/* The last child keeps its elbow even when the line continues through its tabs. */
+	/* A folded, empty or drag-collapsed last folder ends at its own centre. */
 	.guide {
 		--bridge: 0px;
 		left: -9px; /* same axis after the single 20px step */
 		top: calc(-1 * var(--bridge));
-		width: 10px; /* halfway to the child chevron */
-		min-height: calc(var(--mid) + var(--bridge) - 4px); /* never retract past the heading elbow */
-	}
-	.dirblock:not(:has(> .fold)) > .guide,
-	:global(.srv.dirdrag) .dirblock > .guide {
-		bottom: calc(var(--mid) + 4px); /* stop inside the rounded turn when there are no visible tabs */
-	}
-	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
-		bottom: 0; /* continue across the gap to the next child */
-	}
-	/* Share an origin: at fractional zoom a -1px offset need not match a snapped 1px border. */
-	.guide::before,
-	.guide::after {
-		content: "";
-		position: absolute;
-		inset: 0;
-		border-left: 1px solid var(--tree-line);
-	}
-	.guide::after {
-		top: calc(var(--mid) + var(--bridge) - 8px);
-		height: 8px;
-		border-bottom: 1px solid var(--tree-line);
-		border-bottom-left-radius: var(--radius-xs);
+		min-height: calc(var(--mid) + var(--bridge));
 	}
 	.dirblock.subhead > .dir {
 		margin-top: 0;
