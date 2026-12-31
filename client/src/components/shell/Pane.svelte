@@ -161,7 +161,7 @@
 
 <!-- Only listens (capture) to move focus to this pane when something inside it is pressed or focused; it is not itself a control. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} class:finished={grouped && !focused && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} data-activity={grouped ? state : undefined} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
 	{#if results && showingResults}
 		{#key results}<Lazy load={loadResults} target={results} onclose={() => (app.ui.resultsDialog = null)} />{/key}
 	{/if}
@@ -204,7 +204,7 @@
 				<span class="t">{term.title}{#if app.terminalSupport}<span class="os mono">{platformName(app.terminalSupport.platform)}</span>{/if}</span>
 				<span class="cwd mono" data-tip={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 				{:else}
-				{#snippet label()}{#if tag}<span class="who mono {state}" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
+				{#snippet label()}{#if tag}<span class="who mono" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
 				<span class="t" use:marquee={`${tag?.text ?? ""}${session ? sessionTitle(session.title) : ""}`}><span class="track"><span class="mq">{@render label()}</span><span class="dup" aria-hidden="true">{@render label()}</span></span></span>
 				{#if session}<span class="cwd mono" data-tip={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
 				{/if}
@@ -310,13 +310,20 @@
 		border-radius: var(--radius-sm);
 		overflow: hidden;
 	}
-	.pane.focused {
-		border-color: var(--text-faint);
+	.pane[data-activity="working"] { --pane-activity: var(--info); }
+	.pane[data-activity="asking"] { --pane-activity: var(--warn); }
+	.pane[data-activity="done"] { --pane-activity: var(--ok); }
+	.pane[data-activity="failed"] { --pane-activity: var(--danger); }
+	.pane.grouped:not(.focused, [data-activity="idle"]) {
+		border-color: color-mix(in srgb, var(--pane-activity) 65%, var(--border));
 	}
-	.pane.finished .bar {
+	.pane.focused {
+		border-color: var(--accent-hover);
+	}
+	.pane[data-activity="done"]:not(.focused) .bar {
 		background: var(--ok-soft);
 	}
-	.pane.finished .t {
+	.pane[data-activity="done"]:not(.focused) .t {
 		color: var(--ok);
 	}
 	.bar {
@@ -403,13 +410,9 @@
 	.who {
 		margin-right: 4px;
 		font-size: var(--fs-2xs);
-		color: var(--text-dim);
+		color: var(--pane-activity, var(--text-dim));
 		font-weight: 700;
 	}
-	.who.working { color: var(--info); }
-	.who.asking { color: var(--warn); }
-	.who.done { color: var(--ok); }
-	.who.failed { color: var(--danger); }
 	.focused .t {
 		font-weight: 600;
 		color: var(--text);
