@@ -110,6 +110,9 @@ export class UiOverlayState {
   schedulesTick = $state(0);
   goalsTick = $state(0);
 
+  /** Only the first render of a newly created tab, never a restored or revisited chat. */
+  enteringChat = $state<string | null>(null);
+
   /** One-shot composer handoffs. */
   prefill = $state<string | null>(null);
   insertText = $state<{ paneId: string; text: string } | null>(null);
