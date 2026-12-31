@@ -126,6 +126,7 @@
 	};
 	// a chat on an account's model whose row stands for every account: that model's own settings (its account's strengths)
 	const info = $derived(sel ? (labels.get(key(sel.provider, sel.model))?.model ?? models.find((m) => m.provider === sel!.provider && m.id === sel!.model)) : undefined);
+	const selectedRow = $derived(sel ? labels.get(key(sel.provider, rowOf(sel) ?? sel.model)) : undefined);
 	const currentUnavailable = $derived(!!auto && !!info && !info.acpAuto && !accountChoices.some(m => m.id === info?.id));
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
 	const reasoning = $derived(info ? info.reasoning : !concreteOnly && models.some((m) => m.reasoning));
@@ -202,7 +203,7 @@
 		const events = ["pointerdown", "wheel", "keydown", "touchstart"];
 		for (const event of events) list.addEventListener(event, stop, { passive: true });
 		const frame = requestAnimationFrame(() => {
-			const row = list.querySelector(".pk-row.sel:has(.pk-opt:not([aria-disabled=true]))");
+			const row = list.querySelector(".pk-row.sel");
 			if (!row || browsing) return;
 			const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
 			if (top < 48 || top + row.clientHeight > list.clientHeight - 48) list.scrollTop += top - (list.clientHeight - row.clientHeight) / 2;
@@ -258,6 +259,7 @@
 		opening = undefined;
 		failed = false;
 		if (!sel) return void queue(() => onpick(null));
+		if (selectedRow?.blocked) return;
 		// built now, from what is on screen at this click, not when its turn comes
 		const choice = { provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto && concreteOnly ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) };
 		void queue(() => onpick(choice));
@@ -324,12 +326,12 @@
 {#snippet opt(m: ModelInfo, inFavs: boolean)}
 	{@const fav = isFav(m)}
 	{@const reason = blocked(m)}
-	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={!!reason} onclick={() => choose(m)}>
+	<PickerOption tip={tipOf(m)} selected={!reason && same(m)} disabled={!!reason} onclick={() => choose(m)}>
 		<!-- the maker's mark in the text colour, whichever connection runs it: the group heading says where it runs -->
 		{#snippet lead()}<ModelLogo {conn} icon={m.icon} provider={m.provider} model={m.id} size={20} />{/snippet}
 		{#snippet name()}{rowName(m)}{/snippet}
 		{#snippet meta()}
-			{#if reason}{t(reason)} · {/if}{#if inFavs || reason}{labels.get(key(m.provider, m.id))?.group}{/if}
+			{#if inFavs || reason}{[reason && t(reason), labels.get(key(m.provider, m.id))?.group].filter(Boolean).join(" · ")}{/if}
 		{/snippet}
 		{#snippet trailing()}
 			{#if inFavs && movable}
@@ -398,7 +400,7 @@
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if retrying}<p class="section-label">{t("재시도 중입니다. 호환되는 모델로 변경하면 현재 요청을 새 모델로 다시 시도합니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
-		{#if hasLevel || showsTier || hasAccount}
+		{#if !selectedRow?.blocked && (hasLevel || showsTier || hasAccount)}
 		<div class="option-panel" class:tucked inert={tucked}>
 			<div class="option-clip">
 				<div class="opts" role="group" aria-label={t("모델 옵션")}>
