@@ -1956,35 +1956,37 @@
 			{/key}
 			<ExtensionMount slot="composer.toolbar" props={{ paneId: pane.id }} />
 			</div>
-			{#if !locked}
-				<VoiceInput paneId={voiceOwner} {nativeDraft} />
-			{/if}
-			<div class="send-slot" inert={locked && !running && !compacting}>
-			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
-			<SendControls
-				isCommand={!locked && isSlashCommand}
-				{compacting}
-				{running}
-				stopping={chat?.stopping ?? false}
-				{canSend}
-				hasInput={!locked && hasInput}
-				sending={paneSending}
-				online={app.net === "online"}
-				onsend={() => void submit()}
-				onqueue={() => during("queue")}
-				{queueKey}
-				merged={composerWidth > 0 && composerWidth <= 420}
-				queueFirst={runningEnter === "queue"}
-				{acpChat}
-				{steerKey}
-				sendKey={sendKeyLabel}
-				onsteer={() => during("steer")}
-				onstop={() => app.abort(pane.id)}
-				folded={micOnly}
-				holdToQueue={app.prefs.holdToQueue}
-				onschedule={!locked && canSchedule ? openSchedule : undefined}
-			/>
-			</ExtensionPart>
+			<div class="end-actions">
+				{#if !locked}
+					<VoiceInput paneId={voiceOwner} {nativeDraft} />
+				{/if}
+				<div class="send-slot" inert={locked && !running && !compacting}>
+					<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
+						<SendControls
+							isCommand={!locked && isSlashCommand}
+							{compacting}
+							{running}
+							stopping={chat?.stopping ?? false}
+							{canSend}
+							hasInput={!locked && hasInput}
+							sending={paneSending}
+							online={app.net === "online"}
+							onsend={() => void submit()}
+							onqueue={() => during("queue")}
+							{queueKey}
+							merged={composerWidth > 0 && composerWidth <= 420}
+							queueFirst={runningEnter === "queue"}
+							{acpChat}
+							{steerKey}
+							sendKey={sendKeyLabel}
+							onsteer={() => during("steer")}
+							onstop={() => app.abort(pane.id)}
+							folded={micOnly}
+							holdToQueue={app.prefs.holdToQueue}
+							onschedule={!locked && canSchedule ? openSchedule : undefined}
+						/>
+					</ExtensionPart>
+				</div>
 			</div>
 		</div>
 		{/if}
@@ -2169,28 +2171,29 @@
 		min-width: 0;
 		transition: opacity var(--motion-normal) var(--ease-std);
 	}
-	/* Reserve the full send stack, including both sets while they crossfade. */
-	.send-slot {
+	/* Keep Mic and the filled action together without changing the gaps inside the send stack. */
+	.end-actions {
+		--composer-mic-gap: max(8px, var(--composer-action-gap));
+		display: flex;
+		align-items: center;
+		gap: var(--composer-mic-gap);
 		flex: none;
 	}
 	/* Only the built-in folded Send lends its place to the mic. Both keep their layout width. */
-	.bar > :global(.voice) {
-		/* Give the filled end action at least 8px, without widening the running stack or the model gap. */
-		--composer-mic-gap: max(8px, var(--composer-action-gap));
-		margin-inline-end: calc(var(--composer-mic-gap) - var(--composer-action-gap));
+	.end-actions > :global(.voice) {
 		transition: translate var(--motion-fast) var(--ease-std);
 	}
-	.bar:has(> .send-slot :global(.slot.folded)) > :global(.voice) {
+	.end-actions:has(> .send-slot :global(.slot.folded)) > :global(.voice) {
 		translate: calc(100% + var(--composer-mic-gap));
 		z-index: 1; /* keep the mic clickable above the inert send slot */
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.tools, .send-slot, .bar > :global(.voice) { transition: none; }
+		.tools, .send-slot, .end-actions > :global(.voice) { transition: none; }
 	}
 	.tools {
 		flex: 1;
 	}
-	.locked .bar > [inert] {
+	.locked .tools[inert], .locked .send-slot[inert] {
 		opacity: 0;
 	}
 	/* Stop and cancel remain real controls even with the composer covered. */
