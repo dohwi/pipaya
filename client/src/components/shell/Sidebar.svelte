@@ -154,10 +154,11 @@
 	 * The row that stands for what is open: the open tab, or, while its folder (or the project holding it) is folded, that
 	 * folder's row. Only one of them is ever drawn: a folded row hides the tabs under it.
 	 */
-	const OPEN_ROW = ".srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *)";
+	const openRow = (tab: string) => `.srv:not(.off) :is(${tab}, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *)`;
+	const OPEN_ROW = openRow(".item.active");
 	// An outro still owns its old active row. During a folder reflow, paint on the live row instead
 	// of sliding a separate rectangle across the moving siblings. Resume with a fresh placement.
-	const SLIDE_ROW = `:scope:not(:has(.folding)) ${OPEN_ROW}`;
+	const SLIDE_ROW = `:scope:not(:has(.folding)) ${openRow(".item.active > .selection")}`;
 	/** The open row, when the list has it out of view (null while it is visible or missing). */
 	function offscreen(host: HTMLElement, selector: string): HTMLElement | null {
 		const row = host.querySelector<HTMLElement>(selector);
@@ -1261,7 +1262,7 @@
 	}
 	/* The open tab gets one soft wash, not a second outline. */
 	:global(:where(.side) .list .slide-ind),
-	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
+	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active > .selection, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
 		background: color-mix(in srgb, var(--text) 9%, transparent);
 	}

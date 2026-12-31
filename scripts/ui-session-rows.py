@@ -81,6 +81,47 @@ CHECK = """rows => {
     return errors;
 }"""
 
+def check_selection(page):
+    # The selection starts after the guide and includes the menu column even while hidden.
+    page.evaluate("""() => {
+        demo.serverId = 'demo';
+        demo.activeId = 'line0';
+        demo.links.demo.data.sessions[0].title = '정리';
+    }""")
+    row = page.locator('.side .item.active')
+    paint = page.locator('.side .list > .slide-ind')
+    def fits():
+        page.wait_for_function("""() => {
+            const row = document.querySelector('.side .item.active');
+            const r = s => row.querySelector(s).getBoundingClientRect();
+            const lead = r('.lead'), scale = lead.width / 16;
+            const mark = document.querySelector('.side .list > .slide-ind').getBoundingClientRect();
+            return Math.abs(mark.left - lead.left + 8 * scale) < 1 && Math.abs(mark.right - row.getBoundingClientRect().right) < 1
+                && Math.abs(mark.top - r('.open').top) < 1 && Math.abs(mark.height - r('.open').height) < 1;
+        }""", timeout=3000)
+    fits()
+    button = row.locator('.open').bounding_box()
+    resting = paint.bounding_box()
+    assert row.locator('.open').evaluate('''e => {
+        const r = e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(r.left + 12, r.top + r.height / 2));
+    }'''), 'empty space is still clickable'
+    page.evaluate("demo.links.demo.data.sessions[0].title = '긴 제목 '.repeat(30)")
+    expect(row.locator('.title[data-over]')).to_be_visible()
+    fits()
+    assert row.locator('.open').bounding_box() == button
+    row.hover()
+    expect(row.locator('.more')).to_be_visible()
+    fits()
+    assert paint.bounding_box() == resting
+    more = row.locator('.more').bounding_box()
+    assert more['x'] + more['width'] < resting['x'] + resting['width']
+    page.mouse.move(0, 0)
+    page.evaluate("demo.activeId = 'line1'")
+    expect(row).to_have_attribute('data-sidebar-tab', 'line1')
+    fits()
+
+
 def check_guide(page):
     # A bounding box can be correct even when a row wash covers the line. Check the
     # painted trunk through the hovered row, past both headings to the final turn.
@@ -154,6 +195,7 @@ def check_guide(page):
         y = round(heading['y'] + heading['height']/2)
         assert ink(x, y-18) and ink(x, y-10), 'gap in folder guide'
         assert not ink(x-1, y-10), 'guide protrudes to the left'
+    check_selection(page)
 
 
 with sync_playwright() as pw:
