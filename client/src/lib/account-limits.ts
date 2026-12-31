@@ -9,7 +9,7 @@ export interface AccountLimits {
 	label?: string;
 	plan?: string;
 	status: "ok" | "unavailable" | "auth" | "error";
-	windows: { label: string; group?: string; usedPercent: number; windowMinutes: number | null; resetsAt?: number | null; amount?: LimitAmount }[];
+	windows: { id?: string; label: string; group?: string; usedPercent: number; windowMinutes: number | null; resetsAt?: number | null; amount?: LimitAmount }[];
 	checkedAt?: number;
 }
 

@@ -798,6 +798,23 @@ describe("one model for every account of a CLI (*/<model>)", () => {
 		expect((await models()).filter((m) => m.provider === "acp-codex" && m.acpAuto).map((m) => m.id)).toContain("*/big"); // every account's models, once
 	});
 
+	test("Auto skips exhausted quota windows even before an account has failed a turn", async () => {
+		const runtime = deps();
+		const read = runtime.quotaReading;
+		try {
+			const full = new Set(["c1"]);
+			runtime.quotaReading = (id: string) => full.has(id) ? { status: "ok", windows: [{ id: "five_hour", label: "5-hour", usedPercent: 100, resetsAt: Date.now() + 60_000 }] } : undefined;
+			const start = () => api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" });
+			expect((await start()).json.model).toBe("c2/big");
+			full.add("c2"); full.add("c3");
+			expect((await start()).status).toBe(400);
+			full.delete("c1");
+			expect((await start()).json.model).toBe("c1/big");
+		} finally {
+			runtime.quotaReading = read;
+		}
+	});
+
 	test("a new chat goes on the first account that can run it, and is not pinned", async () => {
 		const r = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" });
 		expect(r.status).toBe(201);

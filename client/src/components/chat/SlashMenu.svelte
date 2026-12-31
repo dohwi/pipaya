@@ -20,6 +20,8 @@
 		onhover,
 		onpin,
 		onmove,
+		expandedModel,
+		ontoggleaccounts,
 		listId,
 		optionId,
 	}: {
@@ -33,6 +35,8 @@
 		onpin?: (key: string) => void;
 		/** Move a pinned row up (`-1`) or down (`1`) within the "즐겨찾기" group */
 		onmove?: (key: string, dir: -1 | 1) => void;
+		expandedModel?: string | null;
+		ontoggleaccounts?: (id: string) => void;
 		/** ids the composer's textarea points at (aria-controls / aria-activedescendant) */
 		listId: string;
 		optionId: (i: number) => string;
@@ -54,7 +58,7 @@
 			<div class="head" class:first={i === 0} role="presentation">{t(item.group)}</div>
 		{/if}
 		<!-- The row is a div so the pick button and the star button are siblings (no button inside a button). -->
-		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
+		<div class="row" class:account={!!item.accountOf} class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
 			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} data-tip={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
 				<span class="glyph">
@@ -70,7 +74,14 @@
 				<span class="d">{t(item.desc)}</span>
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}
 			</button>
-			{#if item.pinKey && onpin}
+			{#if item.accounts && ontoggleaccounts}
+				{@const expanded = expandedModel === item.id}
+				<div class="acts" role="presentation" onmousedown={(e) => e.preventDefault()}>
+					<button type="button" class="accounts tap" aria-expanded={expanded} aria-label={t("{name} 계정 선택", { name: item.text })} data-tip={t("{name} 계정 선택", { name: item.text })} tabindex="-1" onclick={() => ontoggleaccounts?.(item.id)}>
+						<Icon name={expanded ? "chevron-down" : "chevron-right"} />
+					</button>
+				</div>
+			{:else if item.pinKey && onpin}
 				<div class="acts" role="presentation" onmousedown={(e) => e.preventDefault()}>
 					{#if onmove && (item.canMoveUp !== undefined || item.canMoveDown !== undefined)}
 						<button
@@ -189,6 +200,7 @@
 		align-items: center;
 		margin-right: calc(var(--composer-line, 16px) - 6px); /* the 16px glyph in its 28px button ends on the text line */
 	}
+	.accounts,
 	.mv,
 	.pin {
 		flex: none;
@@ -218,8 +230,12 @@
 	}
 	@media (hover: hover) {
 		.mv:hover:not(:disabled),
+		.accounts:hover,
 		.pin:hover { color: var(--text); }
 	}
+	.accounts { opacity: 1; }
+	.account .cmd { padding-left: calc(var(--composer-line, 16px) + 20px); }
+	.accounts :global(svg),
 	.mv :global(svg) {
 		width: 14px;
 		height: 14px;
@@ -302,7 +318,7 @@
 	@container (width > 640px) {
 		.models {
 			display: grid;
-			grid-template-columns: calc(var(--composer-line, 16px) + 22px) fit-content(38%) minmax(0, 1fr) auto;
+			grid-template-columns: calc(var(--composer-line, 16px) + 22px) fit-content(38%) minmax(0, 1fr) auto auto;
 		}
 		.models :is(.head, .row, .cmd) { grid-column: 1 / -1; }
 		.models :is(.row, .cmd) {
@@ -310,6 +326,10 @@
 			grid-template-columns: subgrid;
 			column-gap: 0;
 		}
+		.models .row:has(.accounts) .cmd { grid-column: 1 / -2; }
+		.models .acts { grid-column: -2 / -1; }
+		.models .account .cmd { padding-left: var(--composer-line, 16px); }
+		.models .account .n { padding-left: 20px; }
 		.models .glyph { margin: 0; }
 		.models .n { width: auto; }
 		.models .d { padding-left: 16px; }

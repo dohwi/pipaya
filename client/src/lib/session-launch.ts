@@ -12,7 +12,7 @@ export interface LaunchPrefs {
 }
 export const DEFAULT_LAUNCH_PREFS: LaunchPrefs = { default: "server" };
 
-export type LaunchProfile = Pick<AcpProfile, "id" | "agentName" | "provider" | "enabled"> & {
+export type LaunchProfile = Pick<AcpProfile, "id" | "agentName" | "provider" | "enabled" | "spent"> & {
 	/** The account's name (its email once signed in). The server sends the public label instead to paired devices and extensions. */
 	label?: string;
 	// Optional wire fields for older servers.
@@ -57,8 +57,9 @@ export function readLaunchPrefs(value: unknown): LaunchPrefs {
 }
 
 /** Only the display name, id and launch status of a profile; never other account or login metadata. */
-export const launchProfileOf = ({ id, label, publicLabel, provider, agentName, enabled, setup, models }: AcpProfile): LaunchProfile => ({
+export const launchProfileOf = ({ id, label, publicLabel, provider, agentName, enabled, setup, models, spent }: AcpProfile): LaunchProfile => ({
 	id, label: setup.pending ? undefined : label, publicLabel, provider, agentName, enabled,
+	spent: setup.pending ? undefined : spent,
 	defaultModel: setup.pending ? undefined : models?.defaultModel,
 	setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.pending ? { pending: true } : {}), ...(setup.fault ? { fault: setup.fault } : {}) },
 });
@@ -98,7 +99,7 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 		seen.set(key, n);
 		names.set(`${p.provider}\0${p.id}`, n > 1 ? `${base} (${n})` : base);
 	}
-	const defaults = new Map(profiles.map(p => [`${p.provider}\0${p.id}`, p.defaultModel]));
+	const byAccount = new Map(profiles.map(p => [`${p.provider}\0${p.id}`, p]));
 	const agents = new Map(profiles.map((p) => [p.provider, p.agentName]));
 	// what the server put in front of a model's name: the account's name (the owner's catalog), its public name (a paired
 	// device), or its id (older servers); whichever it is, it goes: model names do not include accounts
@@ -110,10 +111,11 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 		const name = names.get(`${m.provider}\0${id}`);
 		if (!name) return m;
 		const account = `${agents.get(m.provider)} - ${name}`;
-		if (cut < 0) return { ...m, name, account, accountName: name, cliDefaultModel: defaults.get(`${m.provider}\0${id}`) };
+		const profile = byAccount.get(`${m.provider}\0${id}`);
+		if (cut < 0) return { ...m, name, account, accountName: name, cliDefaultModel: profile?.defaultModel };
 		const prefix = prefixes.get(`${m.provider}\0${id}`)?.find((x) => m.name.startsWith(x));
 		const own = (prefix ? m.name.slice(prefix.length) : m.name) || m.id.slice(cut + 1);
-		return { ...m, name: own, account, accountName: name };
+		return { ...m, name: own, account, accountName: name, accountSpent: profile?.spent };
 	});
 }
 

@@ -52,15 +52,16 @@ export function chatModelOptions(models: readonly ModelInfo[], providerName: (id
 	};
 	const listed = new Set<string>();
 	return models.flatMap(model => {
-		if (!cli(model)) return shown(model) ? [{ model, name: model.name || model.id, group: providerName(model.provider), groupId: model.provider }] : [];
+		if (!cli(model)) return shown(model) ? [{ model, listings: [model], name: model.name || model.id, group: providerName(model.provider), groupId: model.provider }] : [];
 		const value = cliValue(model.id);
 		if (!value) return [];
 		const key = `${model.provider}\0${value}`;
 		if (listed.has(key)) return [];
 		listed.add(key);
-		const chosen = rowFor(listings.get(key) ?? []);
+		const variants = listings.get(key) ?? [];
+		const chosen = rowFor(variants);
 		if (!chosen) return [];
-		return [{ model: chosen, name: nameOf(chosen, value), group: providerName(chosen.provider), groupId: `${chosen.provider}\0${AUTO_ACCOUNT}` }];
+		return [{ model: chosen, listings: variants, name: nameOf(chosen, value), group: providerName(chosen.provider), groupId: `${chosen.provider}\0${AUTO_ACCOUNT}` }];
 	});
 }
 
