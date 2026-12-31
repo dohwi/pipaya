@@ -251,7 +251,11 @@
 	{:else if needsCliChatUpdate(session)}
 		<div class="gone">{#if id}<SessionToasts {id} />{/if}{t("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.")}</div>
 	{:else}
-	{#if centered && app.prefs.seasonal}<Dunes reduced={app.prefs.isReducedMotion} />{/if}
+	{#if centered && app.prefs.seasonal}
+		{#key id}
+			<Dunes enter={!!id && !peek && !grouped && app.ui.enteringChat === id} reduced={app.prefs.isReducedMotion} />
+		{/key}
+	{/if}
 
 	<ExtensionMount slot="pane.top" props={{ paneId: id }} />
 	<div class="body">
