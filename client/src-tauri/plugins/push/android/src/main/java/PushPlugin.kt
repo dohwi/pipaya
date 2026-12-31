@@ -4,8 +4,6 @@ import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -164,25 +162,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
         thread {
             try {
                 val bytes = android.util.Base64.decode(png, android.util.Base64.NO_WRAP)
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                require(bounds.outMimeType == "image/png" && bounds.outWidth > 0 && bounds.outHeight > 0)
-                val dir = File(activity.cacheDir, "clipboard-images").apply { mkdirs() }
-                val file = File.createTempFile("image-", ".png", dir)
-                try {
-                    file.writeBytes(bytes)
-                    val uri = FileProvider.getUriForFile(activity, activity.packageName + ".fileprovider", file)
-                    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newUri(activity.contentResolver, "image", uri))
-                } catch (e: Exception) {
-                    file.delete()
-                    throw e
-                }
-                // Keep recent copies available to delayed paste requests, but bound the cache.
-                val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-                dir.listFiles()?.sortedByDescending { it.lastModified() }?.forEachIndexed { index, old ->
-                    if (old != file && (index >= 4 || old.lastModified() < cutoff)) old.delete()
-                }
+                ClipboardImageProvider.copy(activity, bytes)
                 invoke.resolve()
             } catch (_: Exception) {
                 invoke.reject("Image clipboard unavailable")

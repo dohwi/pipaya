@@ -3,6 +3,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <application>
+        <provider android:name="pipaya.push.ClipboardImageProvider"
+            android:authorities="${applicationId}.clipboard-images"
+            android:exported="false" android:grantUriPermissions="true" />
         <receiver android:name="pipaya.push.UpdateReceiver" android:exported="false" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_pipaya" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="pipaya_alerts" />
