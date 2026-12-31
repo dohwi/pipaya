@@ -149,6 +149,12 @@ describe("built-in mcp tool", () => {
 			expect(textOf(listed)).toContain("dormant [off]");
 			expect(textOf(listed)).toContain("echo [ready]");
 			expect(textOf(listed)).not.toContain(secretVal);
+			expect(textOf(listed)).not.toContain("mcp_echo_echo");
+			const single = textOf(await tool.execute("single", { action: "list", name: "ECHO" }));
+			expect(single).toContain("mcp_echo_echo");
+			expect(single).not.toContain("dormant");
+			expect(single).not.toContain(secretVal);
+			await expect(tool.execute("missing", { action: "list", name: "missing" })).rejects.toThrow("not found");
 
 			// Remove
 			const rem = await tool.execute("c12", { action: "remove", name: "echo" });

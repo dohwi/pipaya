@@ -6,7 +6,7 @@ import { buildApp } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { McpManager, type McpServerConfig } from "../src/mcp.ts";
-import { collectSkills, formatMcpSkillsPrompt, MAX_SKILLS_PER_SERVER, MCP_SKILL_TOOL, type McpSkill, parseSkillEntry } from "../src/mcp-skills.ts";
+import { collectSkills, formatMcpSkillsPrompt, MAX_SKILLS_PER_SERVER, MCP_SKILL_READ_MAX_CHARS, MCP_SKILL_TOOL, type McpSkill, parseSkillEntry } from "../src/mcp-skills.ts";
 import { type ServedSkill, skillEntry, startSkillsMcpHttp } from "./support/mcp-skills-http-server.ts";
 
 const SKILL_MD = (name: string, body: string) => `---\nname: ${name}\ndescription: ${name} guide\n---\n${body}\n`;
@@ -99,6 +99,30 @@ describe("MCP server skills: entry validation", () => {
 });
 
 describe("MCP server skills: real HTTP server", () => {
+	test("long verified files continue without repeating a prefix or splitting a surrogate pair", async () => {
+		const prefix = "a".repeat(MCP_SKILL_READ_MAX_CHARS - 1);
+		const srv = startSkillsMcpHttp("docs", [guide("alpha", "Guide", { "notes.md": `${prefix}🚀Last` })]);
+		const m = manager();
+		try {
+			m.mcp.set([http("docs", srv.url)]);
+			await settle(m.mcp);
+			const tool = skillTool(m.mcp);
+			const args = { name: "docs:alpha", path: "notes.md" };
+			const first = textOf(await tool.execute("1", args));
+			expect(first).toContain(`path: "notes.md", offset: ${prefix.length}`);
+			expect(first).not.toContain("🚀");
+			const second = textOf(await tool.execute("2", { ...args, offset: prefix.length }));
+			expect(second).toContain("🚀Last");
+			expect(second).not.toContain("a".repeat(50));
+			expect(second).not.toContain("[cut:");
+			await expect(tool.execute("3", { ...args, offset: prefix.length + 1 })).rejects.toThrow("Invalid skill offset");
+			await expect(tool.execute("4", { ...args, offset: 999999 })).rejects.toThrow("Invalid skill offset");
+		} finally {
+			srv.stop();
+			await m.cleanup();
+		}
+	}, 20_000);
+
 	test("advertised: paginated listing, lazy read with digest check, extra file, tamper refused, two servers same skill name", async () => {
 		const a = startSkillsMcpHttp("docs", [guide("alpha", "Alpha body.", { "references/api.md": "API ref" }), guide("beta"), guide("gamma")]);
 		const b = startSkillsMcpHttp("other", [guide("alpha", "Other alpha.")]);
