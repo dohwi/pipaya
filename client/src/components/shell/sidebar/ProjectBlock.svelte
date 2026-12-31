@@ -82,6 +82,9 @@
 </script>
 
 <div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:carried={mark.carried} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
+	{#if single && !folded}
+		<span class="trunk" aria-hidden="true"></span>
+	{/if}
 	<div class="dir proj grabbable" class:over={!!single && sb.marks.over(folderKey)} use:dropTarget={{ accepts: single ? sb.acceptsOnDir(n, single.path) : () => false, hover: sb.hover(folderKey), drop: sb.dropOnDir(n, home) }} class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "project", serverId: n.server.id, path: root, paths: [], disabled: n.blocks.length < 2, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
 		{#if empty}
 			<span class="projfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>

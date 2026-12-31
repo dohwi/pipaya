@@ -83,25 +83,28 @@ CHECK = """rows => {
 
 def check_guide(page):
     # A bounding box can be correct even when a row wash covers the line. Check the
-    # painted trunk through the hovered row and its last elbow at the folder heading.
+    # painted trunk through the hovered row, heading elbow and final chat.
     page.evaluate("""() => {
         const link = demo.links.demo;
-        const paths = ['/work', '/work/a', '/work/b'];
+        const paths = ['/work', '/work/a', '/work/b', '/notes'];
         demo.sidebar.pinned = {demo: []};
         demo.sidebar.openDirs = paths.map(p => 'demo' + String.fromCharCode(0) + p);
         link.repos = Object.fromEntries(paths.map(p => [p, null]));
         link.data.groups = [];
-        link.data.sessions = paths.map((cwd, i) => ({...link.data.sessions[0], cwd, id:'line'+i, name:'line'+i}));
+        link.data.sessions = [...paths, '/work/b', '/notes'].map((cwd, i) => ({...link.data.sessions[0], cwd, id:'line'+i, name:'line'+i}));
     }""")
     root = page.locator('[data-block="dir:/work"]')
     last = page.locator('[data-block="dir:/work/b"]')
-    expect(last.locator('.item')).to_be_visible()
+    expect(last.locator('.item')).to_have_count(2)
+    solo = page.locator('[data-block="dir:/notes"]')
+    expect(solo.locator('.item').last).to_be_visible()
+    expect(page.locator('.dirblock .fold.folding')).to_have_count(0)
     root.locator('.item').hover()
     page.evaluate('() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(()=>{})))')
     guide = last.locator('.guide').bounding_box()
     trunk = root.locator('.trunk').bounding_box()
     heading = last.locator('.dir').bounding_box()
-    chat = last.locator('.item').bounding_box()
+    chat = last.locator('.item').first.bounding_box()
     previous = page.locator('[data-block="dir:/work/a"] .item').bounding_box()
     assert abs(heading['y'] - previous['y'] - previous['height'] - 5) < 0.5, 'folder gap'
     assert abs(chat['y'] - heading['y'] - heading['height'] - 1) < 0.5, 'first chat gap'
@@ -114,7 +117,21 @@ def check_guide(page):
         return max(abs(a-b) for a, b in zip(image.getpixel((i, j)), color)) < 20
     assert all(ink(x, j) for j in range(start, y-5)), 'interrupted folder guide'
     assert all(ink(i, y) for i in range(x+5, x+10)), 'missing final elbow'
-    assert not any(ink(x, j) for j in range(y+2, round(chat['y'] + chat['height']))), 'guide extends into chat'
+    for block, line in [(last, guide), (solo, solo.locator('.trunk').bounding_box())]:
+        final = block.locator('.item').last.bounding_box()
+        mid = round(final['y'] + final['height']/2)
+        assert round(line['x']) == x and abs(line['y'] + line['height'] - mid) < 0.5, line
+        assert all(ink(x, j) for j in range(round(line['y'])+1, mid)), 'interrupted final segment'
+        assert not any(ink(x, j) for j in range(mid, round(final['y'] + final['height']))), 'guide past last chat'
+
+    last.locator('.dirfold').click()
+    expect(last.locator('.item')).to_have_count(0)
+    assert last.locator('.guide').bounding_box()['height'] <= heading['height']/2
+    solo.locator('.dirfold').click()
+    expect(solo.locator('.trunk')).to_have_count(0)
+    last.locator('.dirfold').click()
+    expect(last.locator('.item')).to_have_count(2)
+    expect(page.locator('.dirblock .fold.folding')).to_have_count(0)
 
     # At fractional zoom a snapped 1px border and a -1px layout offset can differ by a device pixel.
     page.evaluate('demo.prefs.setUiScale(170)')
@@ -226,8 +243,25 @@ with sync_playwright() as pw:
             assert target.bounding_box()['y'] > 900
             page.evaluate("id => demo.revealMovedRow('demo', id)", target.get_attribute('data-sidebar-tab'))
             expect(target).to_be_in_viewport(ratio=0.95)
+            line = page.locator('.projblock > .trunk').bounding_box()
+            final = target.bounding_box()
+            assert abs(line['y'] + line['height'] - final['y'] - final['height']/2) < 0.5, 'single checkout guide'
             page.mouse.move(700, 50)
             check_guide(page)
+        if viewport == 320:
+            # A zoomed drawer moves status marks to the left, between the two tree axes.
+            page.evaluate("""() => {
+                const link = demo.links.demo;
+                demo.sidebar.pinned = {demo: []};
+                demo.sidebar.openDirs = ['demo' + String.fromCharCode(0) + '/notes'];
+                link.repos = {'/notes': null};
+                link.data.groups = [];
+                link.data.sessions = [{...link.data.sessions[0], id:'x0', cwd:'/notes'}];
+            }""")
+            solo = page.locator('[data-block="dir:/notes"]')
+            clock = solo.locator('.clock svg').bounding_box()
+            line = solo.locator('.trunk').bounding_box()
+            assert line['x'] + line['width'] < clock['x'], (line, clock)
         page.close()
     browser.close()
 print('Session rows: PASS')

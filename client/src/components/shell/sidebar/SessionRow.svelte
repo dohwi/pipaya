@@ -165,6 +165,11 @@
 			margin: 0;
 			flex-direction: column;
 		}
+		/* Top-level rows share the first column with the folder guide. Centre marks
+		   between the guide and the fold/peer line, one half-step from each. */
+		:global(.trunk ~ .fold .item.tab) .marks {
+			left: 7px;
+		}
 		.marks > span { height: 16px; }
 		/* Only borrow the 8px padding before the action. */
 		.copy.identified .handle :global(.who) {
