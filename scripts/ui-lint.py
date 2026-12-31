@@ -226,6 +226,8 @@ def main():
                 if f.name == "DirBlock.svelte" and re.search(r"\.dirblock[^{}]*:has\([^{}]*\.fold\)[^{}]*>\s*\.guide\s*\{", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "End the folder guide at the heading independently of its chats"))
                 # One inset for the child heading and its whole list, never one per path component.
+                if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock:not\(:last-child\)\s*>\s*\.fold\s*\{[^{}]*padding-bottom:\s*4px\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate an open folder from its next sibling inside the fold"))
                 if f.name == "DirBlock.svelte" and not re.search(r"\.relative\s+\.leaf\s*\{[^{}]*flex-shrink:\s*0\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Shorten the parent path before the folder name"))
                 if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock\.subhead\s*\{[^{}]*margin-left:\s*20px\s*;", nc):

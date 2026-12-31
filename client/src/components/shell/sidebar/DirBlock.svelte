@@ -187,8 +187,9 @@
 	.fold:has(> :global(.tab:only-child)) {
 		align-content: unsafe center;
 	}
-	/* An open folder keeps 8px before the next block (this 4px + the next header's 4px). */
-	.dirblock:not(.inproj):not(:last-child):not(:has(+ :global(.dirblock.nested))) > .fold {
+	/* Separate the last chat from the next heading, inside the fold so the guide stays continuous.
+	   A new top-level heading adds its own 4px; a sibling subsection adds none. */
+	.dirblock:not(:last-child) > .fold {
 		padding-bottom: 4px;
 	}
 	.dir.grabbable {

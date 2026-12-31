@@ -102,6 +102,9 @@ def check_guide(page):
     trunk = root.locator('.trunk').bounding_box()
     heading = last.locator('.dir').bounding_box()
     chat = last.locator('.item').bounding_box()
+    previous = page.locator('[data-block="dir:/work/a"] .item').bounding_box()
+    assert abs(heading['y'] - previous['y'] - previous['height'] - 5) < 0.5, 'folder gap'
+    assert abs(chat['y'] - heading['y'] - heading['height'] - 1) < 0.5, 'first chat gap'
     x, y = round(guide['x']), round(heading['y'] + heading['height']/2) - 1
     start = round(trunk['y']) + 2
     image = Image.open(BytesIO(page.screenshot())).convert('RGB')
