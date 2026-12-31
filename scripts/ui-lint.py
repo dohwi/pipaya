@@ -287,6 +287,8 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "End folder and project guides at the last visible row centre, excluding the fold gap"))
                 if not re.search(r"\.dirblock:has\(\+ \.dirblock\.subhead\) > \.guide\)\s*\{[^{}]*border-bottom:\s*none;[^{}]*border-bottom-left-radius:\s*0;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep folder guides straight until the last visible descendant"))
+                if not re.search(r"\.fold > \.item:last-child\)\)\s*\{[^{}]*width:\s*calc\(28px \+ var\(--child-step, 0px\)\)", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End the last folder tail 4px before the session icon at either depth"))
                 # Project headers expose the same creation action as folder rows, even with one child.
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))

@@ -1050,7 +1050,7 @@
 		z-index: 1; /* above opaque row hover washes, below drag indicators */
 		pointer-events: none;
 		bottom: calc(var(--mid) + 1px + var(--fold-gap));
-		width: 12px; /* leave 8px before the next tree axis */
+		width: 12px; /* folded or empty: clear the folder chevron */
 		border-left: 1px solid var(--tree-line);
 		border-bottom: 1px solid var(--tree-line);
 		border-bottom-left-radius: var(--radius-sm);
@@ -1062,6 +1062,20 @@
 		left: 11px; /* parent chevron centre relative to the 17px content edge */
 		top: calc(var(--mid) + 12px);
 	}
+	/* Leave 4px before the 16px tab icon. Child folders add one 20px step;
+	   groups use that step for a fold control or an inner rail instead. */
+	:global(:where(.side) .guide) {
+		--child-step: 20px;
+	}
+	:global(:where(.side) :is(.guide, .trunk):has(~ .fold > .item:last-child)) {
+		width: calc(28px + var(--child-step, 0px));
+	}
+	:global(:where(.side) :is(.guide, .trunk):has(~ .fold > .grp:last-child)) {
+		width: calc(12px + var(--child-step, 0px));
+	}
+	:global(:where(.side) .srv.dirdrag .dirblock > .guide) {
+		width: 12px; /* dragging hides the tabs without unmounting them */
+	}
 	/* Only the final visible descendant gets a turn. */
 	:global(:where(.side) .dirblock > .trunk.through),
 	:global(:where(.side) .dirblock:has(+ .dirblock.subhead) > .guide) {
@@ -1071,7 +1085,10 @@
 	}
 	@container sidebar-list (width < 196px) {
 		/* Status marks move into the first column of zoomed drawers. */
-		:global(:where(.side) :is(.dirblock, .projblock) > .trunk:not(.through)) {
+		:global(:where(.side) .guide:has(~ .fold > :last-child .marks)) {
+			width: 12px;
+		}
+		:global(:where(.side) .trunk:has(~ .fold > :last-child .marks)) {
 			width: 4px;
 			border-bottom-left-radius: var(--radius-xs);
 		}
