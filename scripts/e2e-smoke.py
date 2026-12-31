@@ -3538,7 +3538,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 if width == 390:
                     assert bar.evaluate("""b => {
                         const attach = b.querySelector('.tools > button'), model = b.querySelector('.model-slot button');
-                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 8) < 1;
+                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 4) < 1;
                     }""")
             tools = bar.get_by_role("button", name="첨부 및 입력창 잠금")
             draft = pane.locator("[data-composer]")
@@ -3581,13 +3581,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     if (Math.abs(clip.left + clip.width / 2 - box.left - (box.right - x)) > 0.5)
                         throw new Error('unequal toolbar insets');
                     const mid = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
-                    // Include the visible logo, even on phones where Lock moves into Attach.
                     const buttons = [...b.querySelectorAll('.tools > button')], logo = b.querySelector('.mlogo');
-                    if (logo?.offsetWidth) buttons.push(logo);
                     const pitch = send.offsetWidth === 32 ? 44 : 46;
-                    for (let i = 1; i < buttons.length; i++) {
-                        if (Math.abs(mid(buttons[i]) - mid(buttons[i - 1]) - pitch) > 0.5)
-                            throw new Error(`unequal leading icon pitch at ${innerWidth}px`);
+                    if (buttons.length === 1) {
+                        const picker = b.querySelector('.model-slot button').getBoundingClientRect();
+                        if (Math.abs(picker.left - buttons[0].getBoundingClientRect().right - 4) > 0.5)
+                            throw new Error(`wide gap between Attach and picker at ${innerWidth}px`);
+                        if (innerWidth === 390 && (!logo?.offsetWidth || Math.abs(mid(logo) - mid(buttons[0]) - 35) > 0.5))
+                            throw new Error('expected compact 35px Attach-to-logo spacing');
+                    } else {
+                        if (logo?.offsetWidth) buttons.push(logo);
+                        for (let i = 1; i < buttons.length; i++) {
+                            if (Math.abs(mid(buttons[i]) - mid(buttons[i - 1]) - pitch) > 0.5)
+                                throw new Error(`unequal leading icon pitch at ${innerWidth}px`);
+                        }
                     }
                     if (active === send && Math.abs(mid(send) - mid(mic) - pitch) > 0.5)
                         throw new Error(`unequal trailing icon pitch at ${innerWidth}px`);
@@ -3636,9 +3643,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const buttons = [...bar.querySelectorAll('button')].filter(b => getComputedStyle(b).clipPath === 'none')
                         .map(b => b.getBoundingClientRect()).filter(r => r.width);
                     const mid = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
-                    const logo = bar.querySelector('.mlogo'), mic = bar.querySelector('.mic');
-                    const pitch = mic.offsetWidth === 32 ? 44 : 46;
-                    if (logo?.offsetWidth && Math.abs(mid(logo) - mid(bar.querySelector('.tools > button')) - pitch) > 0.5) return false;
+                    const logo = bar.querySelector('.mlogo'), attach = bar.querySelector('.tools > button');
+                    const picker = bar.querySelector('.model-slot button').getBoundingClientRect();
+                    if (Math.abs(picker.left - attach.getBoundingClientRect().right - 4) > 0.5) return false;
+                    if (innerWidth === 390 && (!logo?.offsetWidth || Math.abs(mid(logo) - mid(attach) - 31) > 0.5)) return false;
                     return buttons.length === (innerWidth <= 420 ? 5 : 6) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
                         && r.right < box.right && r.width >= 30 && r.height >= 30)
                         && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
