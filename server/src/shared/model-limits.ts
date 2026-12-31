@@ -47,7 +47,7 @@ function applies(agent: string, value: string | undefined, w: Window): boolean {
 
 /** An absent, failed or reset reading is not evidence that an account is exhausted. Without a reset
  * time, only trust a full window for the normal CLI reading interval. Never probe accounts here. */
-export function modelQuotaSpent(reading: Reading | undefined, agent: string, value: string | undefined, now = Date.now()): boolean {
+export function modelLimitReached(reading: Reading | undefined, agent: string, value: string | undefined, now = Date.now()): boolean {
 	if (reading?.status !== "ok") return false;
 	return reading.windows.some(w => w.usedPercent === 100 && (w.resetsAt && w.resetsAt > 0
 		? w.resetsAt > now : now - (reading.checkedAt ?? now) < 5 * 60_000) && applies(agent, value, w));

@@ -52,7 +52,7 @@ import { codenamePrefixOf, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
 import { QueueDrafts } from "./queue-drafts.ts";
 import { PeerInbox } from "./peer-inbox.ts";
-import { modelQuotaSpent } from "./shared/model-quota.ts";
+import { modelLimitReached } from "./shared/model-limits.ts";
 import { modelMentions } from "./shared/model-mentions.ts";
 import { HINT_OPEN, PeerService, peerPreflight, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
@@ -5710,7 +5710,7 @@ export class SessionManager {
 		const distribute = !!settings?.distribute;
 		const after = settings?.roundRobin ? this.lastCli.get(provider) : undefined;
 		const spent = (id: string) => !!deps.failover?.spentUntil(id)
-			|| modelQuotaSpent(deps.quotaReading?.(id), agent, value)
+			|| modelLimitReached(deps.quotaReading?.(id), agent, value)
 			|| (distribute && !!this.excludedModel(provider, value ? `${id}/${value}` : id));
 		const pending = (id: string) => [...this.startingCli.values()].filter(profile => profile === id).length;
 		const pick = deps.profiles.pickAccount(agent, value, { ...opts, spent, distribute, after, pending });

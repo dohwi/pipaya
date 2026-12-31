@@ -1,5 +1,5 @@
 import { modelMentions } from "@shared/model-mentions";
-import { modelQuotaSpent } from "@shared/model-quota";
+import { modelLimitReached } from "@shared/model-limits";
 import type { AccountLimits } from "./account-limits";
 import { cliValue, profileOf } from "./acp-auto";
 import { isAcpProvider } from "./agent-family";
@@ -33,7 +33,7 @@ export function modelRows(query: string, models: readonly ModelInfo[], providers
 		const ready = accounts.filter(m => {
 			if (m.accountSpent && m.accountSpent.until > now) return false;
 			const reading = readings?.get(`${m.provider}\0${profileOf(m.id)}`);
-			return !modelQuotaSpent(reading, m.provider.slice(4), cliValue(m.id), now);
+			return !modelLimitReached(reading, m.provider.slice(4), cliValue(m.id), now);
 		});
 		// Never synthesize a wildcard for an older server: use the first remaining concrete id instead.
 		const target = model.acpAuto ? model : ready[0] ?? model;
