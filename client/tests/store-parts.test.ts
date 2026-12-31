@@ -460,6 +460,17 @@ describe("feedback", () => {
 		for (const x of [...f.toasts]) f.dismissToast(x.id);
 		expect(f.toasts).toEqual([]);
 	});
+	test("a requested readout opens in full without expanding unrelated toasts", () => {
+		const f = new Feedback();
+		f.toast("ordinary");
+		f.toast("detail");
+		f.readout("detail");
+		f.readout("new detail");
+		expect(f.toasts.map((x) => [x.text, x.readout, x.count])).toEqual([
+			["ordinary", undefined, undefined], ["detail", true, 2], ["new detail", true, undefined],
+		]);
+		for (const x of [...f.toasts]) f.dismissToast(x.id);
+	});
 	test("the same toast again counts up on one card, moves it to the front and restarts its time", async () => {
 		const f = new Feedback();
 		f.toast("saved", "ok");

@@ -159,7 +159,8 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | Slash commands | `lib/commands.ts` |
 | Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |
-| Android keyboard images | `client/src-tauri/.cargo/config.toml` extends Wry’s generated `RustWebView` input connection. `KeyboardImages.kt` in the Android plugin advertises image types for the focused composer and reads only an image committed by the keyboard. A frame-bound AndroidX reply and a per-focus ID route the file to `lib/composer/keyboard-images.ts` → `Composer.svelte`’s normal attachment path, never the next draft. |
+| Copying Android images | `lib/clipboard.ts` → `PushPlugin.copyImage` → `ClipboardImageProvider`. A private, read-only provider advertises PNG even for type probes made before a clipboard read grant. Only the selected cache URI is shared, not a gallery entry or the update provider. |
+| Android keyboard images | `client/.cargo/config.toml` extends Wry’s generated `RustWebView` input connection. `KeyboardImages.kt` in the Android plugin advertises image types for the focused composer and reads only an image committed by the keyboard. A frame-bound AndroidX reply and a per-focus ID route the file to `lib/composer/keyboard-images.ts` → `Composer.svelte`’s normal attachment path, never the next draft. |
 | Native desktop code | `src-tauri/src/` |
 
 On a cold server switch or reload, `openServer` captures the saved pane once. Until `attach` resolves it, `Pane` does not mount a session-less composer: a blank draft and its send lock belong to the folder, not the restored conversation. Explicit navigation supersedes the restore. With no saved pane a new chat remains usable during connection.

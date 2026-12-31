@@ -64,7 +64,7 @@ Use `pipaya://settings/` plus exactly one of these targets (no server id, query,
 - Device: `general`, `display` (theme, language, zoom), `footer`, `input` (send key, clicks), `terminal`, `notifications` (system notifications, sounds), `limits` (account-limit strip), `advanced` (extension updates, safe mode, app update), `keys` (shortcuts), `backup` (export, transfer).
 - Server: `info` (address, version), `devices` (paired devices).
 - Models: `models`, `defaults` (new-chat model), `compaction`, `system-model`, `fallback-model`, `image-model`, `api` (connections, keys), `pisdk` (subscription login), `acp` (CLI accounts), `acp:agy`, `acp:claude`, `acp:codex`, `acp:copilot`.
-- In the composer, type `@` for sessions and groups, or `$` for models. `$[provider/model]` preserves its exact ID. A reference alone does not start work or change the chat model. Delegation still needs an eligible role and policy; a matching delegate does not switch to a fallback on failure.
+- In the composer, type `@` for sessions and groups, or `$` for models. `$[provider/model]` preserves its exact ID. Each CLI model appears once. Pick it for automatic account selection where available, or expand it with the right arrow to name a specific account. Exhausted accounts are omitted; a model with no quota left is disabled. A reference alone does not start work or change the chat model. Delegation still needs an eligible role and policy; a matching delegate does not switch to a fallback on failure.
 - Agent: `tools`, `delegate` (subagent limits and models), `guard`, `mcp`, `srvext` (extensions).
 - Chats: `sessions`, `workdir` (default folder), `system-prompt`, `notification-policy`, `retention`, `templates`, `voice`, `schedules`.
 

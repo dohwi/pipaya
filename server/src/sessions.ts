@@ -52,6 +52,7 @@ import { codenamePrefixOf, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
 import { QueueDrafts } from "./queue-drafts.ts";
 import { PeerInbox } from "./peer-inbox.ts";
+import { modelLimitReached } from "./shared/model-limits.ts";
 import { modelMentions } from "./shared/model-mentions.ts";
 import { HINT_OPEN, PeerService, peerPreflight, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
@@ -5706,12 +5707,15 @@ export class SessionManager {
 		if (!deps || !isAcpProvider(provider) || provider === "acp") throw badRequest(`unknown model ${provider}/${model}`);
 		const cut = model.indexOf("/");
 		const value = cut < 0 ? undefined : model.slice(cut + 1) || undefined;
-		const settings = deps.failover?.get()[provider.slice(4) as AcpAgentKind];
+		const agent = provider.slice(4) as AcpAgentKind;
+		const settings = deps.failover?.get()[agent];
 		const distribute = !!settings?.distribute;
 		const after = settings?.roundRobin ? this.lastCli.get(provider) : undefined;
-		const spent = (id: string) => !!deps.failover?.spentUntil(id) || (distribute && !!this.excludedModel(provider, value ? `${id}/${value}` : id));
+		const spent = (id: string) => !!deps.failover?.spentUntil(id)
+			|| modelLimitReached(deps.quotaReading?.(id), agent, value)
+			|| (distribute && !!this.excludedModel(provider, value ? `${id}/${value}` : id));
 		const pending = (id: string) => [...this.startingCli.values()].filter(profile => profile === id).length;
-		const pick = deps.profiles.pickAccount(provider.slice(4) as AcpAgentKind, value, { ...opts, spent, distribute, after, pending });
+		const pick = deps.profiles.pickAccount(agent, value, { ...opts, spent, distribute, after, pending });
 		if (!pick) throw badRequest("no account of this agent CLI can run this model now (signed out, used up or switched off)");
 		return value ? `${pick.id}/${value}` : pick.id;
 	}

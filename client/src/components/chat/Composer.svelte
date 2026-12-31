@@ -36,6 +36,7 @@
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import { modelQuery } from "@shared/model-mentions";
+	import { accountUsage } from "../../lib/account-limit-view.svelte";
 	import { modelRows } from "../../lib/model-mentions";
 	import { modelRefName } from "../../lib/model-name";
 	import ModelPicker from "../models/ModelPicker.svelte";
@@ -627,7 +628,13 @@
 	const mentionItems = $derived([...peerMentions(app.sessions, app.groups, pane.id), ...extensions.mentions().filter((m) => !m.except || m.except !== pane.id)]);
 	const atMention = $derived(cdArg !== null || slashQuery !== null || argSuggestions || mention ? null : mentionAt("at", text, caret));
 	const dollar = $derived(cdArg !== null || slashQuery !== null || argSuggestions || mention || atMention ? null : modelQuery(text, caret));
-	const modelMatches = $derived(dollar ? modelRows(dollar.query, app.models, app.providers, app.favModels, app.toolsInfo?.delegate, app.session(pane.id)?.toolOverrides?.delegate ?? !app.toolsInfo?.disabled.includes("delegate")) : []);
+	const modelUsage = accountUsage(() => dollar && !locked && !slashDismissed && app.models.some(m => m.api === "acp") ? app.api : null);
+	let expandedModel = $state<string | null>(null);
+	const modelMatches = $derived(dollar ? modelRows(
+		dollar.query, app.models, app.providers, app.favModels, app.toolsInfo?.delegate,
+		app.session(pane.id)?.toolOverrides?.delegate ?? !app.toolsInfo?.disabled.includes("delegate"), modelUsage.readings,
+	) : []);
+	const visibleModels = $derived(expandedModel ? modelMatches.flatMap(row => row.id === expandedModel && row.accounts ? [row, ...row.accounts] : [row]) : modelMatches);
 	const atMatches = $derived(atMention ? matchMentions(mentionItems, atMention.query) : []);
 
 	const mentionCwd = $derived((pane.id ? app.memberDir(pane.id) : null) || app.workdirAbs); // the agent reads relative paths against where it works now
@@ -664,7 +671,7 @@
 			: menuKind === "file"
 				? fileRows(imageMatches, mentionFiles, attachmentMatches)
 				: menuKind === "mention"
-					? (dollar ? modelMatches : mentionRows(atMatches))
+					? (dollar ? visibleModels : mentionRows(atMatches))
 					: argSuggestions
 						? optionRows(argSuggestions.options)
 						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it || "cli" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
@@ -701,6 +708,8 @@
 	$effect(() => {
 		text;
 		app.effectiveModel?.id;
+		dollar?.start;
+		expandedModel = null;
 		slashIndex = 0;
 		cdNav = false;
 		slashDismissed = false;
@@ -807,6 +816,11 @@
 		editor?.focus();
 	}
 
+	function toggleAccounts(id: string) {
+		expandedModel = expandedModel === id ? null : id;
+		slashIndex = Math.max(0, menuItems.findIndex(row => row.id === id));
+	}
+
 	function pickRecommendation(index: number, completeOnly = false) {
 		if (locked) return;
 		// A tap on a row leaves the keyboard composing the last syllable ("@잔"): commit it first, or the editor skips
@@ -818,7 +832,7 @@
 		if (target) {
 			// Use the displayed, deduplicated row. Its id is the canonical insertion for either trigger.
 			const row = menuItems[index];
-			if (row) applyMention(target, `${row.id} `);
+			if (row && !row.disabledReason) applyMention(target, `${row.id} `);
 			return;
 		}
 		if (argSuggestions) {
@@ -1207,6 +1221,20 @@
 					e.preventDefault();
 					const dir = e.key === "ArrowUp" ? -1 : 1;
 					if (dir < 0 ? row.canMoveUp : row.canMoveDown) moveFav(row.pinKey, dir);
+					return;
+				}
+			}
+			if (dollar && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+				const row = menuItems[slashIndex];
+				if (e.key === "ArrowRight" && row?.accounts && caret === text.length) {
+					e.preventDefault();
+					if (expandedModel !== row.id) toggleAccounts(row.id);
+					slashIndex++;
+					return;
+				}
+				if (expandedModel && (e.key === "Escape" || (e.key === "ArrowLeft" && (row?.accountOf || row?.id === expandedModel)))) {
+					e.preventDefault();
+					toggleAccounts(expandedModel);
 					return;
 				}
 			}
@@ -1808,7 +1836,7 @@
 		{#if scheduling}
 			<ScheduleSheet ask={scheduling.ask} newChat={!pane.id} blocked={submitBusy ? null : scheduleBlocked} onsubmit={scheduleDraft} onclose={closeSchedule} />
 		{:else if slashOpen}
-			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : dollar ? msg("모델") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
+			<SlashMenu items={menuItems} {expandedModel} ontoggleaccounts={toggleAccounts} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : dollar ? msg("모델") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
 		{#if hasQueue}
 			<!-- keyed by session: a height pulled in one conversation does not carry over when the pane switches to another.

@@ -347,7 +347,7 @@
 									<Icon name={item.icon ?? TONE_ICON[item.tone]} />
 								</span>
 								<div class="body">
-									<span class="msg" class:clamped={!revealFull} use:scrollMessage>{item.text}</span>
+									<span class="msg" class:clamped={!revealFull && !item.readout} use:scrollMessage>{item.text}</span>
 									{#if (item.count ?? 1) > 1}
 										<!-- keyed on the count: each repeat lands with the same short drop as a new card, no shake -->
 										{#key item.count}

@@ -108,6 +108,13 @@ describe("Android launcher icons", () => {
 		expect(plugin).toContain("IMPORTANCE_HIGH");
 		expect(service).toContain("PushPlugin.createChannel(this)");
 	});
+	test("the Wry keyboard hook is visible from both the Bun script and the native build", () => {
+		// Cargo discovers config from its working directory, not from --manifest-path.
+		const config = Bun.TOML.parse(readFileSync(join(import.meta.dir, "../.cargo/config.toml"), "utf8"));
+		const env = config.env as Record<string, string>;
+		expect(env.WRY_RUSTWEBVIEW_CLASS_EXTENSION).toContain("pipaya.push.KeyboardImages(this)");
+		expect(env.WRY_RUSTWEBVIEW_CLASS_EXTENSION).toContain("super.onCreateInputConnection(info)");
+	});
 	test("the activity keeps the web page out from under the status and navigation bars", () => {
 		const kt = mainActivity("work.pipaya.app");
 		expect(kt).toContain("package work.pipaya.app");

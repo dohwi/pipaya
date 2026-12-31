@@ -214,8 +214,11 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "noticefit", f"Use the shared notice-actions container on .{row}"))
             if f.name == "MessageList.svelte":
                 marker = re.search(r"\.change-summary\s*\{([^{}]+)\}", nc)
-                if not marker or not all(rule in marker[1] for rule in ("background: var(--info-soft)", "flex-wrap: wrap")):
-                    hits.append((str(f.relative_to(ROOT)), "workdir", "Keep folder changes on a distinct surface with room to wrap"))
+                if not marker or not all(rule in marker[1] for rule in ("var(--info-soft)", "flex-wrap: wrap", "padding: 4px 8px")):
+                    hits.append((str(f.relative_to(ROOT)), "workdir", "Keep folder changes compact on a distinct surface with room to wrap"))
+                narrow = re.search(r"@container\s+folder-change\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc)
+                if not narrow or not re.search(r"\.change-summary\s*\{[^{}]*flex-direction:\s*column", narrow[1]):
+                    hits.append((str(f.relative_to(ROOT)), "workdir", "Stack paths below the action at narrow chat widths"))
             if f.name in QUIET_UI:
                 for selector, rule in re.findall(r"([^{}]+)\{([^{}]*)\}", nc):
                     if re.search(r"var\(--primary(?:-[a-z]+)?\)", rule) and not (
