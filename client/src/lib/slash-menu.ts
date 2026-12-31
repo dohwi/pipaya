@@ -14,6 +14,9 @@ export interface MenuRow {
 	icon?: IconName;
 	sessionId?: string;
 	model?: { provider: string; id: string; icon?: string };
+	/** Concrete CLI account choices under one model mention. */
+	accounts?: MenuRow[];
+	accountOf?: string;
 	id: string;
 	text: string;
 	args?: string;

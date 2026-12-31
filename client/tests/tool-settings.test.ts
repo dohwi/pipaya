@@ -99,3 +99,42 @@ test("mentions sort within favorites and regular models by eligibility, provider
 	models.reverse();
 	expect(ids()).toEqual(expected);
 });
+
+describe("CLI model mentions", () => {
+	const provider = "acp-claude";
+	const model = { provider, api: "acp", name: "Opus", configured: true, available: true, cliDelegate: true } as ModelInfo;
+	const work = { ...model, id: "a/vendor/opus", accountName: "Work", account: "Claude - Work" };
+	const personal = { ...model, id: "b/vendor/opus", accountName: "Personal", account: "Claude - Personal" };
+	const auto = { ...model, id: "*/vendor/opus", acpAuto: true };
+	const models = [work, { ...model, id: "a" }, personal, auto];
+	const now = 10000;
+	const rows = (query = "", spent: string[] = [], list: ModelInfo[] = models) => modelRows(query, list, [], [`${provider}\0${personal.id}`], undefined, true,
+		new Map(spent.map(profileId => [`${provider}\0${profileId}`, { profileId, agent: "claude", status: "ok" as const, windows: [{ label: "Weekly · Opus", usedPercent: 100, windowMinutes: 10080, resetsAt: now + 1 }] }])), now);
+
+	test("one wildcard per CLI value, with searchable, favoritable exact account choices", () => {
+		for (const query of ["", "opus", "work", "a/vendor"]) {
+			const found = rows(query);
+			expect(found).toHaveLength(1);
+			expect(found[0]).toMatchObject({ id: "$[acp-claude/*/vendor/opus]", group: "즐겨찾기" });
+			expect(found[0]!.accounts?.map(r => r.id)).toEqual(["$[acp-claude/a/vendor/opus]", "$[acp-claude/b/vendor/opus]"]);
+		}
+		expect(rows("", [], [...models, { ...auto, provider: "acp-agy" }])).toHaveLength(2);
+	});
+
+	test("only full accounts disappear; all spent keeps one disabled model", () => {
+		const [one] = rows("", ["a"]);
+		expect(one!.model?.id).toBe(auto.id);
+		expect(one!.accounts?.map(r => r.text)).toEqual(["Personal"]);
+		const [none] = rows("", ["a", "b"]);
+		expect(none).toMatchObject({ badge: "잔량 없음", disabledReason: "잔량 없음" });
+		expect(none!.accounts).toBeUndefined();
+	});
+
+	test("respects server cooldowns, including with no wildcard or usage feed", () => {
+		const cooling = { ...work, accountSpent: { reason: "limit" as const, until: now + 1 } };
+		expect(rows("", [], [cooling, personal])[0]!.model?.id).toBe(personal.id);
+		expect(rows("", [], [cooling])[0]!.badge).toBe("잔량 없음");
+		expect(rows("", [], [{ ...cooling, accountSpent: { reason: "limit", until: now } }])[0]!.badge).toBeUndefined();
+		expect(rows("", [], [work])[0]!.accounts).toBeUndefined();
+	});
+});

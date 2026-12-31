@@ -67,6 +67,8 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 
 ## Account switching
 
+When resolving an automatic model, `SessionManager.accountFor` skips accounts marked spent and those with a full, unexpired quota window for that model. `shared/model-quota.ts` matches the same account-wide and model-specific windows for the composer and the server. Resolution uses the cache only; missing readings do not rule an account out. Keeping an existing chat on its current account and explicit account choices are unchanged.
+
 For automatic model choices, `distribute` independently enables capacity-aware selection. `SessionManager` rechecks a fresh automatic chat on its first send and counts pending starts until the account semaphore takes over. Idle chats reserve nothing. Optional round robin advances once per new automatic task reservation, not for model previews. A concrete account selection never opts into this routing.
 
 `failover.ts` decides whether to switch and to whom; `SessionManager.recoverOnOtherAccount()` does it.
