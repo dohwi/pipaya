@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -138,6 +138,22 @@ describe("sidebar reveal", () => {
 });
 
 describe("sidebar folders", () => {
+	// Each scenario describes a fresh device, independent of the suite's browser storage.
+	let previous: PropertyDescriptor | undefined;
+	beforeEach(() => {
+		previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+		const values = new Map<string, string>();
+		Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => values.set(key, value),
+			removeItem: (key: string) => values.delete(key),
+		} });
+	});
+	afterEach(() => {
+		if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+		else Reflect.deleteProperty(globalThis, "localStorage");
+	});
+
 	test("folders start folded and open only by hand, whatever is focused", () => {
 		const sb = new SidebarState();
 		expect(sb.isDirFolded("s\u0000/a")).toBe(true);
