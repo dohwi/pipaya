@@ -497,7 +497,7 @@
 
 <div
 	class="scroller"
-	data-part="messages"
+	data-part="messages" data-pane-space
 	bind:this={scroller}
 	onscroll={() => { onDragScroll(); onScroll(); }}
 	onwheel={onWheel}
@@ -508,7 +508,7 @@
 	onpointerdown={onPointerDown}
 	role="presentation"
 >
-	<div class="inner" class:skeleton-out={sk.revealed} bind:this={content}>
+	<div class="inner" data-pane-space class:skeleton-out={sk.revealed} bind:this={content}>
 		{#if sk.showing}
 			<!-- a conversation's outline while it loads: a question on the right, the start of a reply under it -->
 			<ChatSkeleton fade={!lateStart} />
@@ -521,7 +521,7 @@
 		{:else}
 			{#if view.hasEarlier && (view.earlierFailed || (view.loadingEarlier && showEarlierWait))}
 				<!-- older pages arrive by themselves while scrolling; only a loading hint, or a retry after a failure, is shown -->
-				<div class="earlier">
+				<div class="earlier" data-pane-space>
 					{#if view.loadingEarlier}
 						<span role="status">{t("불러오는 중…")}</span>
 					{:else}
@@ -536,8 +536,8 @@
 				{@const seq = u.kind === "turn" ? u.items[0]?.seq : u.kind === "user" ? u.item.seq : null}
 				{@const day = heading(timestampOf(u), row.previousTs)}
 				{@const end = row.last && !detached}
-				{#if day}<div class="day" role="separator" aria-label={day}><span>{day}</span></div>{/if}
-				<div class="unit" data-row={seq != null ? `m${seq}` : row.key} data-seq={seq} data-prompt={row.span ? "" : undefined} class:live={end && chat.running}>
+				{#if day}<div class="day" data-pane-space role="separator" aria-label={day}><span>{day}</span></div>{/if}
+				<div class="unit" data-pane-space data-row={seq != null ? `m${seq}` : row.key} data-seq={seq} data-prompt={row.span ? "" : undefined} class:live={end && chat.running}>
 					<svelte:boundary>
 						{#if u.kind === "workdir"}
 							{@const change = u.item}
@@ -647,7 +647,7 @@
 				<div class="notice-row"><Notice tone="warn" role="status">{view.acp.bridgeWarning === "not_listed" ? t("이 대화에서는 아직 pipaya 도구 연결을 확인하지 못했어요. 새 대화는 대화 목록에서 직접 만들 수 있어요.") : t("이 대화에는 pipaya 도구가 연결되지 않았어요. 여기서는 작업을 예약할 수 없지만, 새 대화는 대화 목록에서 직접 만들 수 있어요.")}</Notice></div>
 			{/if}
 			{#if waitingFirst}
-				<div class="row wait">
+				<div class="row wait" data-pane-space>
 					<div class="content"><WorkBox steps={[]} live /></div>
 				</div>
 			{/if}

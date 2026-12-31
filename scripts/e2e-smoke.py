@@ -519,6 +519,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             assert metric.bounding_box() == bounds, "metric moved on hover"
             page.mouse.move(1, 1)
 
+        def pane_space_menu():
+            messages = page.locator('[data-part="messages"]')
+            menu = page.get_by_role("menu")
+            # The transcript gutter belongs to this conversation, not to a split group.
+            messages.click(position={"x": 6, "y": 12}, button="right")
+            expect(menu.get_by_role("menuitem", name="세션 설정", exact=True)).to_be_visible()
+            expect(menu.get_by_text("그룹에서 빼기")).to_have_count(0)
+            expect(menu.get_by_text("크게 보기")).to_have_count(0)
+            page.keyboard.press("Escape")
+            expect(menu).to_have_count(0)
+            for target in [page.get_by_text("Echo: hello smoke", exact=True), composer()]:
+                target.click(button="right")
+                expect(menu).to_have_count(0)
+
         def folder_menu():
             tree = page.locator('[data-part="workspace-tree"]')
             tree.get_by_role("button", name="파일 뷰어 펼치기").click()
@@ -3040,6 +3054,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             first, second = [page.locator(f'[data-pane="{sid}"]') for sid in (left, right)]
             for pane in (first, second):
                 expect(pane.locator(".followup-btn")).to_have_text(choices)
+            # A hold beside the other conversation's messages must target that pane on release.
+            gutter = second.locator('[data-part="messages"]')
+            touch = {"pointerId": 7, "pointerType": "touch", "isPrimary": True, "clientX": 400, "clientY": 200}
+            gutter.dispatch_event("pointerdown", touch)
+            page.wait_for_timeout(450)
+            expect(page.get_by_role("menu")).to_have_count(0)
+            gutter.dispatch_event("pointerup", touch)
+            menu = page.get_by_role("menu")
+            expect(menu.get_by_text("그룹에서 빼기", exact=True)).to_be_visible()
+            menu.get_by_text("이름 바꾸기", exact=True).click()
+            expect(second.locator("input.inline-rename")).to_be_focused()
+            page.keyboard.press("Escape")
             editor = first.locator("[data-composer]")
             editor.fill("/")
             expect(first.get_by_role("listbox")).to_be_visible()
@@ -3622,6 +3648,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
+            step("b0. chat gutters open the session menu without taking over text or input", pane_space_menu)
             step("b0m. folder transfers stay behind More", folder_menu)
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)

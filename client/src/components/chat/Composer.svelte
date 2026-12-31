@@ -1816,7 +1816,7 @@
 
 {#if dragging === "pane"}<DropZone pane />{/if}
 
-<div class="wrap" bind:clientWidth={composerWidth} class:centered class:has-attachments={attached.images.length > 0 || attached.files.length > 0} data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
+<div class="wrap" bind:clientWidth={composerWidth} class:centered class:has-attachments={attached.images.length > 0 || attached.files.length > 0} data-part="composer" data-pane-space use:keepKeyboard={() => editor?.settleComposition()}>
 	<ExtensionMount slot="composer.top" props={{ paneId: pane.id }} />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}

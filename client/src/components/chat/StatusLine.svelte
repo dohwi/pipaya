@@ -342,8 +342,8 @@
 </script>
 
 <!-- Reserve room before the first reply; allow narrow screens to wrap without clipping. -->
-<div class="statusline mono" data-part="statusline" data-layout={footer.layout} data-align={footer.align} role="group" aria-label={t("대화 통계")}>
-	<div class="metrics">
+<div class="statusline mono" data-part="statusline" data-pane-space data-layout={footer.layout} data-align={footer.align} role="group" aria-label={t("대화 통계")}>
+	<div class="metrics" data-pane-space>
 		{#each extensions.statuses as item (`${item.owner}:${item.id}`)}
 			<StatusItem title={item.owner}>{item.text}</StatusItem>
 		{/each}

@@ -37,6 +37,12 @@ export function renameOnTab(id: string, title: string): boolean {
 	return true;
 }
 
+/** A standalone or maximized pane has no title bar. Its header owns the title and may redirect to the tab. */
+export function renameInHeader(id: string, title: string) {
+	const header = places.find((p) => p.order === 2);
+	if (header?.open()?.id === id) header.start(id, title);
+}
+
 /** What F2 renames right now: the place `at` (the last click) belongs to, else the first one with something on screen */
 export function renameNow(at?: Element | null): { place: RenamePlace; target: { id: string; title: string } } | undefined {
 	const clicked = at?.closest ? places.find((p) => p.zone && at.closest(p.zone)) : undefined;
