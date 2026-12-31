@@ -32,9 +32,19 @@ describe("stepRowTarget", () => {
 		expect(row([A, B], onlyB, "A", "a3", 1)).toEqual({ server: "B", id: "b1", dir: "/c" });
 		expect(row([A, B], onlyB, "B", "b2", 1)).toEqual({ server: "A", id: "a1", dir: "/a" });
 	});
+	test("a detached member does not trap row navigation in the same split", () => {
+		const g = { id: "A", dirs: [{ path: "/g", tabs: [grp("g", "p", "q", "r")] }] };
+		const outside = (server: string, id: string) => server === "A" && id === "q";
+		expect(stepRowTarget([g], [], () => false, { server: "A", id: "p" }, 1, outside)?.id).toBe("r");
+		expect(stepRowTarget([g], [], () => false, { server: "A", id: "r" }, -1, outside)?.id).toBe("p");
+	});
 	test("a folded split tab shows its first pane only; a folded server is passed by", () => {
 		const G: StepServer = { id: "A", dirs: [dir("/a", "x"), { path: "/g", tabs: [grp("g", "p", "q")] }, dir("/z", "y")] };
 		const none = () => false;
+		for (const step of [1, -1] as const) {
+			const current = { server: "A", id: step === 1 ? "x" : "y" };
+			expect(stepRowTarget([G], [groupKey("g")], none, current, step, (_, id) => id === "p")?.id).toBe("q");
+		}
 		expect(row([G], none, "A", "x", 1)).toEqual({ server: "A", id: "p" });
 		expect(row([G], none, "A", "p", 1)).toEqual({ server: "A", id: "q" });
 		expect(row([G], none, "A", "p", 1, [groupKey("g")])).toEqual({ server: "A", id: "y" });
