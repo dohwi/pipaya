@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PdfPreview from "../PdfPreview.svelte";
 	import AssetPreview from "../AssetPreview.svelte";
 	import FileIcon from "../workspace/FileIcon.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -86,7 +87,7 @@
 	/** HTML shows as a page by default; this flips it to the source */
 	let source = $state(false);
 	let htmlUrl = $state<string | null>(null);
-	/** The browser could not play the audio/video (broken file, or a codec it lacks such as HEVC) */
+	/** The browser could not decode the image, audio or video. */
 	let mediaFailed = $state(false);
 
 	/** where the video player (lib/video-view.ts) is drawn: it has a full-screen button of its own, which a phone WebView lacks natively */
@@ -150,7 +151,8 @@
 
 	const MAX_NUMBERED_LINES = 2000;
 	const LINE_WINDOW_PAD = 300;
-	const kind = $derived(open ? previewKind(open.file.name, open.file.mimeType) : "other");
+	let loadedMime = $state("");
+	const kind = $derived(open ? previewKind(open.file.name, loadedMime || open.file.mimeType) : "other");
 	// Keep the file name in the title only. A link can have a display name unlike its actual path.
 	const details = $derived.by(() => {
 		if (!open) return "";
@@ -207,7 +209,8 @@
 		});
 	});
 
-	$effect(() => {
+	// Clear the previous blob before the next file's renderer can mount with its URL.
+	$effect.pre(() => {
 		const f = open;
 		void previewRefreshTick;
 		if (!f || !app.api) {
@@ -224,6 +227,7 @@
 			loadedPreviewTarget = targetKey;
 			previewEtag = null;
 			untrack(revoke);
+			loadedMime = "";
 			folder = null;
 			untrack(() => bodyEl?.scrollTo(0, 0));
 			localPath = undefined;
@@ -299,6 +303,7 @@
 				const prevHtmlUrl = untrack(() => htmlUrl);
 				failed = null;
 				mediaFailed = false;
+				loadedMime = blob.type;
 				url = URL.createObjectURL(blob);
 				if (nextHtmlUrl) htmlUrl = nextHtmlUrl;
 				if (prevUrl) URL.revokeObjectURL(prevUrl);
@@ -390,7 +395,7 @@
 	}
 
 	const canCopyFile = $derived(supportsFileClipboard() && text === null && kind !== "image");
-	const canCopyImage = $derived(text === null && kind === "image");
+	const canCopyImage = $derived(text === null && kind === "image" && !mediaFailed);
 
 	function flashCopied() {
 		copied = true;
@@ -472,7 +477,7 @@
 				{/if}
 			{/if}
 		{/snippet}
-		<div class="body" bind:this={bodyEl}>
+		<div class="body" class:document={kind === "pdf" && !!url} bind:this={bodyEl}>
 			{#if loading}
 				<div class="note"><Spinner /></div>
 			{:else if tooLarge}
@@ -500,17 +505,19 @@
 				</div>
 			{:else if kind === "asset" && url}
 				{#key url}<AssetPreview url={url} name={open.file.name} />{/key}
+			{:else if kind === "image" && mediaFailed}
+				<EmptyState tone="plain" compact>{t("미리보기를 표시할 수 없습니다. 저장해서 열어 보세요.")}</EmptyState>
 			{:else if kind === "image" && url}
 				<div class="pic-stage" bind:this={picStage}>
 					<button type="button" class="pic" onclick={() => openViewer()} aria-label={t("이미지 크게 보기")}>
-						<img bind:this={picImg} src={url} alt={open.file.name} draggable="false" />
+						<img bind:this={picImg} src={url} alt={open.file.name} draggable="false" onerror={() => (mediaFailed = true)} />
 					</button>
 					{#if picScale > 1}
 						<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} data-tip={t("맞춤")}>{Math.round(picScale * 100)}%</button>
 					{/if}
 				</div>
 			{:else if kind === "pdf" && url}
-				<iframe class="pdf" src={url} title="" aria-label={open.file.name}></iframe>
+				{#key url}<PdfPreview {url} name={open.file.name} mime={loadedMime} />{/key}
 			{:else if (kind === "audio" || kind === "video") && mediaFailed}
 				<div class="note">{t("재생할 수 없는 파일입니다. 파일이 깨졌거나 이 기기가 지원하지 않는 코덱일 수 있습니다. 저장해서 열어 보세요.")}</div>
 			{:else if kind === "audio" && url}
@@ -575,6 +582,10 @@
 		overflow-y: auto;
 		padding: var(--dlg-body-t) var(--dlg-px) var(--dlg-body-b);
 		min-height: 120px;
+	}
+	.body.document {
+		height: calc(var(--dvh) * 0.75);
+		min-height: 0;
 	}
 	:global(.modal.file-preview .mh-title) { align-items: center; }
 	:global(.modal.file-preview .mh-title h2) {
@@ -691,14 +702,6 @@
 		border-radius: var(--radius);
 		user-select: none;
 		-webkit-user-drag: none;
-	}
-	.pdf {
-		display: block;
-		width: 100%;
-		height: min(calc(var(--dvh) * 0.70), max(120px, calc(var(--dvh) * 0.85 - 112px)));
-		border: 0;
-		border-radius: var(--radius);
-		background: #fff;
 	}
 	.html {
 		display: block;

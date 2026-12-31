@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig, loadEnv } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
@@ -10,6 +11,20 @@ export default defineConfig(({ mode }) => {
 	const canary = loadEnv(mode, import.meta.dirname).VITE_PIPAYA_CHANNEL === "canary";
 	return {
 		plugins: [svelte(), eachGuard(), {
+			name: "pdfjs-resources",
+			apply: "build",
+			// PDF.js looks up named character maps, fonts and scan decoders on demand, even offline.
+			generateBundle() {
+				const root = resolve(import.meta.dirname, "node_modules/pdfjs-dist");
+				for (const dir of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
+					for (const name of readdirSync(resolve(root, dir))) {
+						if (name.startsWith("quickjs")) continue; // No PDF scripting.
+						this.emitFile({ type: "asset", fileName: `pdfjs/${dir}/${name}`, source: readFileSync(resolve(root, dir, name)) });
+					}
+				}
+				this.emitFile({ type: "asset", fileName: "pdfjs/LICENSE", source: readFileSync(resolve(root, "LICENSE")) });
+			},
+		}, {
 			name: "pipaya-channel-icons",
 			// Select links before the browser reads the head, including Safari's install icon.
 			transformIndexHtml: (html) => canary

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { localizeError } from "../../lib/ko-error";
+	import PdfPreview from "../PdfPreview.svelte";
 	import AssetPreview from "../AssetPreview.svelte";
 	import DOMPurify from "dompurify";
 	import { onDestroy, onMount, tick, untrack } from "svelte";
@@ -119,6 +120,9 @@
 	let audioHost = $state<HTMLElement>();
 	let saving = $state(false);
 	let copied = $state(false);
+	let copyingFile = $state(false);
+	let copyGen = 0;
+	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const kind = $derived<PreviewKind>(fileName ? previewKind(fileName, mediaMime) : "text");
 	const isMediaKind = $derived(kind === "asset" || kind === "image" || kind === "pdf" || kind === "audio" || kind === "video");
@@ -211,7 +215,8 @@
 	});
 
 	// Fetch binary/media blobs (image, pdf, audio, video) through `/sessions/:id/files` with ETag revalidation.
-	$effect(() => {
+	// Reset before rendering a new selection so its viewer never sees the last file’s URL.
+	$effect.pre(() => {
 		const path = selectedPath;
 		const sid = sessionId;
 		const api = app.api;
@@ -954,12 +959,9 @@
 	const canCopyText = $derived(!!currentFileData && !currentFileData.binary && !isMediaKind);
 	const canCopyCurrentFile = $derived(
 		canCopyText ||
-			(!!selectedPath && kind === "image" && !!mediaUrl && !mediaLoading && !mediaError) ||
-			(!!selectedPath && supportsFileClipboard() && (isMediaKind ? !!mediaUrl && !mediaLoading && !mediaError : !!currentFileData?.binary)),
+			(!!selectedPath && kind === "image" && !mediaFailed && !!mediaUrl && !mediaLoading && !mediaError) ||
+			(!!selectedPath && kind !== "image" && supportsFileClipboard() && (isMediaKind ? !!mediaUrl && !mediaLoading && !mediaError : !!currentFileData?.binary)),
 	);
-	let copyingFile = $state(false);
-	let copyGen = 0;
-	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function flashCopied() {
 		copied = true;
@@ -1333,6 +1335,8 @@
 						<div class="stage"><Notice tone="danger" size="sm" onretry={() => workspaceViewer.bumpMediaRefresh()}>{mediaError}</Notice></div>
 					{:else if kind === "asset" && mediaUrl}
 						<div class="stage">{#key mediaUrl}<AssetPreview url={mediaUrl} name={fileName} />{/key}</div>
+					{:else if kind === "image" && mediaFailed}
+						<div class="stage"><EmptyState tone="plain" compact>{t("미리보기를 표시할 수 없습니다. 저장해서 열어 보세요.")}</EmptyState></div>
 					{:else if kind === "image" && mediaUrl}
 						<div class="stage">
 							<div class="pic-stage" bind:this={picStage}>
@@ -1345,6 +1349,7 @@
 								<img
 									bind:this={picImg}
 									src={mediaUrl}
+									onerror={() => (mediaFailed = true)}
 									alt={fileName}
 									draggable="false"
 									onload={(e) => {
@@ -1359,7 +1364,7 @@
 							</div>
 						</div>
 					{:else if kind === "pdf" && mediaUrl}
-						<iframe class="pdf" src={mediaUrl} title="" aria-label={fileName}></iframe>
+						{#key mediaUrl}<PdfPreview url={mediaUrl} name={fileName} mime={mediaMime} />{/key}
 					{:else if (kind === "audio" || kind === "video") && mediaFailed}
 						<div class="stage">
 							<EmptyState tone="plain" compact>{t("재생할 수 없는 파일입니다. 파일이 깨졌거나 이 기기가 지원하지 않는 코덱일 수 있습니다. 저장해서 열어 보세요.")}</EmptyState>
@@ -1981,7 +1986,6 @@
 		user-select: none;
 		-webkit-user-drag: none;
 	}
-	.pdf,
 	.html {
 		display: block;
 		width: 100%;

@@ -62,7 +62,7 @@ describe("previews", () => {
 			markdown: ["md", "markdown"],
 			html: ["html", "htm"],
 			table: ["csv", "tsv"],
-			text: ["txt", "json", "log", "yml", "yaml", "toml", "ini", "xml", "css", "js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "svelte", "py", "rb", "go", "rs", "java", "kt", "swift", "c", "h", "cpp", "hpp", "sh", "sql", "diff", "patch", "env"],
+			text: ["txt", "json", "log", "yml", "yaml", "toml", "ini", "xml", "css", "js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "mjsx", "cjsx", "mtsx", "ctsx", "svelte", "py", "rb", "go", "rs", "java", "kt", "swift", "c", "h", "cpp", "hpp", "sh", "bash", "zsh", "fish", "cmd", "bat", "ps1", "psm1", "psd1", "sql", "diff", "patch", "env"],
 			other: ["zip", "docx", "xlsx", "pptx", "exe", "bin", "gz"],
 		};
 		for (const [kind, exts] of Object.entries(cases)) {
