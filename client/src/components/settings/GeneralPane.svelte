@@ -177,6 +177,9 @@
 	<SettingRow label={t("CLI 실행 중 보내기")} hint={t("대기열은 답변이 끝난 뒤 순서대로 보냅니다. 끼워 넣으면 현재 답변이 중단될 수 있습니다.")}>
 		<Segmented size="sm" full={false} label={t("CLI 실행 중 보내기")} value={app.prefs.cliRunningEnter} onchange={(id) => app.prefs.setCliRunningEnter(id)} options={runningEnterOptions} />
 	</SettingRow>
+	<SettingRow label={t("MCP 서버 자동완성")} hint={t("메시지에 /mcp:를 입력하면 연결된 MCP 서버를 추천합니다")}>
+		<Switch checked={app.prefs.mcpAutocomplete} label={t("MCP 서버 자동완성")} onchange={(on) => app.prefs.setMcpAutocomplete(on)} />
+	</SettingRow>
 	{#if touchHold}
 		<SettingRow label={t("길게 눌러 바로 대기열에 넣기")} hint={t("넓은 화면에서 끼워 넣기가 기본일 때 적용됩니다. 좁은 화면에서는 번개를 길게 누르면 항상 대기열에 넣습니다")}>
 			<Switch checked={app.prefs.holdToQueue} label={t("길게 눌러 바로 대기열에 넣기")} onchange={(on) => app.prefs.setHoldToQueue(on)} />

@@ -53,6 +53,7 @@ import { PeerBatches } from "./peer-batches.ts";
 import { QueueDrafts } from "./queue-drafts.ts";
 import { PeerInbox } from "./peer-inbox.ts";
 import { modelLimitReached } from "./shared/model-limits.ts";
+import { mcpMentions } from "./shared/mcp-mentions.ts";
 import { modelMentions } from "./shared/model-mentions.ts";
 import { HINT_OPEN, PeerService, peerPreflight, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
@@ -2630,7 +2631,7 @@ export class SessionManager {
 		const continuation = input.origin === "goal" && requestedMode === "prompt";
 		const moved = continuation ? undefined : appendMoveNote();
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
-		if (!cliCommand) for (const hint of modelHints(input.text)) content.push({ type: "text", text: hint });
+		if (!cliCommand) for (const hint of this.referenceHints(input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
 		if (input.origin !== "goal") this.goals?.cancelPending(id);
 		if (this.skills && !cliCommand && input.text.includes(SKILL_CALL_PREFIX)) {
@@ -2825,6 +2826,17 @@ export class SessionManager {
 		else this.suggester.resetBackoff();
 	}
 
+	/** Apply the same non-executing references on send and when editing queued text. */
+	private referenceHints(text: string): string[] {
+		const hints = modelHints(text);
+		const mcp = this.mcp;
+		if (!mcp || !text.includes("/mcp:")) return hints;
+		const names = new Set(mcpMentions(text).map(m => m.ref));
+		const ready = [...names].filter(name => mcp.isServerReady(name) && !this.ext?.ownsCommand(`mcp:${name}`));
+		if (ready.length) hints.push(`${HINT_OPEN}MCP server references: ${ready.join(", ")}. These are not commands or permission grants. When the user asks to use one, prefer its tools. If deferred, use mcp_search scoped to that server and load only the tools needed.</pipaya-hint>`);
+		return hints;
+	}
+
 	/** `input` hooks, built-in `/prompt:` templates and `/command` handling. A swallowed message is never sent to the model. */
 	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string, cliCommand = false, signal?: AbortSignal): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string; template?: string }> {
 		let current = text;
@@ -2944,7 +2956,7 @@ export class SessionManager {
 			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/(?:skill|prompt):/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
 			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
 			this.queueDrafts.edit(message, replacement);
-			message.content = [replacement, ...this.peers.hints(id, replacement), ...modelHints(replacement)].map(text => ({ type: "text" as const, text }));
+			message.content = [replacement, ...this.peers.hints(id, replacement), ...this.referenceHints(replacement)].map(text => ({ type: "text" as const, text }));
 			sentText.set(message, replacement);
 		} else if (target !== undefined) {
 			if (mode === target || live.deferred?.length) return false;

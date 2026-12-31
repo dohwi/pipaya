@@ -117,6 +117,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "input", device: "desktopSend", label: msg("보내기 키"), words: "send key enter ctrl+enter cmd+enter newline composer 보내기 키 엔터 줄바꿈 입력" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", device: "desktopSend", label: msg("실행 중 보내기"), words: "running enter steer queue followup follow-up alt+enter 실행 중 작업 중 엔터 보내기 끼워 넣기 대기열 팔로우업" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("CLI 실행 중 보내기"), words: "cli acp queue steer 대기열 끼워 넣기" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "input", label: msg("MCP 서버 자동완성"), words: "mcp /mcp: server autocomplete slash suggestions composer 자동완성 자동 완성 슬래시 추천 입력" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", device: "touchHold", label: msg("길게 눌러 바로 대기열에 넣기"), words: "mobile touch hold long press queue followup follow-up steer send menu 모바일 터치 길게 꾹 대기열 팔로우업 끼워 넣기 전송 선택창" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("알림 미리보기"), words: "notification previews privacy lock screen push 알림 내용 숨기기 잠금 화면 푸시" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("알림음"), words: "sound volume notification voice recording 소리 볼륨 크기 알림 음성 녹음" }, // i18n-ok: search words in either language

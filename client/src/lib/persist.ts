@@ -33,6 +33,7 @@ export const K = {
   uiScale: "pipaya.uiscale", // whole-app zoom in percent, 50-200 (100 = normal)
   expandWork: "pipaya.work.expand", // work boxes (a reply's tool calls) open by default: true | false
   holdToQueue: "pipaya.touch.holdToQueue", // mobile: long-press the send button while running to queue directly instead of opening the menu: true | false
+  mcpAutocomplete: "pipaya.input.mcpAutocomplete", // composer suggests MCP servers while typing: true | false
   mentionClick: "pipaya.click.mention", // @mention click action: "peek" | "open"
   graphClick: "pipaya.click.graph", // graph session click action: "peek" | "open"
   noticeClick: "pipaya.click.notice", // done/failed toast notice click action: "peek" | "open"

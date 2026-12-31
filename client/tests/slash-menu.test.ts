@@ -8,6 +8,14 @@ describe("pinned slash entries", () => {
 	const fam = (prefix: string, name: string, label = prefix) => ({ family: { prefix, label, name, description: name } });
 	const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
 
+	test("MCP favorites use a separate key from skills, templates and extension commands", () => {
+		const mcp = { mcp: { name: "docs", description: "Docs" } };
+		const rows = slashRows([sk("docs"), tpl("docs"), fam("other", "docs"), mcp], undefined, ["mcp:docs"]);
+		expect(rows[0]).toMatchObject({ icon: "plug", text: "/mcp:docs", desc: "Docs", group: "즐겨찾기", pinKey: "mcp:docs" });
+		expect(rows.filter(r => r.pinned)).toHaveLength(1);
+		expect(slashRows([mcp])[0]?.group).toBe("MCP 서버");
+	});
+
 	test("icons follow entry kind even in favorites, not a shared name", () => {
 		const rows = slashRows([cmd("model"), cmd("extra"), sk("model"), tpl("model"), fam("ext", "model")], undefined, ["model"]);
 		expect(rows.map((row) => row.icon)).toEqual(["skill", "bot", "plug", "prompt", "plug"]);

@@ -469,10 +469,15 @@ describe("MCP deferred tool loading (mcp_search)", () => {
 			expect((await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id })).status).toBe(200);
 
 			const id = (await api("POST", "/sessions", { cwd: root })).json.id as string;
-			await api("POST", `/sessions/${id}/messages`, { text: "Please run tool 129" });
+			await api("POST", `/sessions/${id}/messages`, { text: "Please run tool 129 on /mcp:big /mcp:big /mcp:missing" });
 			await idle(id);
 
 			expect(upstream.requests).toHaveLength(3);
+
+			// Mentions tell the model which connected server to use without loading any schemas or invoking tools.
+			const prompt = JSON.stringify(upstream.requests[0]!.messages);
+			expect(prompt).toContain("MCP server references: big.");
+			expect(prompt.match(/MCP server references:/g)).toHaveLength(1);
 
 			// Request 1: only mcp_search exposed, none of the 129 raw MCP tools (no schema flood)
 			const req1Tools = upstream.requests[0]!.tools.map((t) => t.name);

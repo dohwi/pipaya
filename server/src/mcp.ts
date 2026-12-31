@@ -1304,6 +1304,10 @@ export class McpManager {
 		return defs;
 	}
 
+	isServerReady(name: string): boolean {
+		return this.conns.get(name)?.status === "ready";
+	}
+
 	/** All active names, including tools not yet loaded into any session. */
 	toolNames(): string[] {
 		return this.resolveCatalog().map((e) => e.name);

@@ -1149,7 +1149,7 @@ function makeIconSvg(doc: Document, name: IconName): SVGSVGElement {
 
 function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, token: string, modelLabel?: string): HTMLSpanElement {
 	const chip = doc.createElement("span");
-	const variant = kind === "prompt" ? "skill" : kind;
+	const variant = kind === "prompt" || kind === "mcp" ? "skill" : kind;
 	chip.className = `tok ${variant}`;
 	chip.contentEditable = "false";
 	chip.dataset.token = token;
@@ -1197,8 +1197,8 @@ function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, to
 			label.textContent = raw;
 			chip.appendChild(label);
 		}
-	} else if (kind === "skill" || kind === "prompt" || kind === "command") {
-		chip.appendChild(makeIconSvg(doc, kind === "skill" ? "skill" : "prompt"));
+	} else if (kind === "skill" || kind === "prompt" || kind === "command" || kind === "mcp") {
+		chip.appendChild(makeIconSvg(doc, kind === "mcp" ? "plug" : kind === "skill" ? "skill" : "prompt"));
 		const label = doc.createElement("span");
 		label.className = "tlabel";
 		label.textContent = token;

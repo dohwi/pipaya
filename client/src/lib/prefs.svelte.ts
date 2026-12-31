@@ -92,6 +92,7 @@ export interface FullPreferenceValues extends PreferenceValues {
   uiScale?: number;
   expandWork?: boolean;
   holdToQueue?: boolean;
+  mcpAutocomplete?: boolean;
   mentionClick?: SessionOpenMode;
   graphClick?: SessionOpenMode;
   noticeClick?: SessionOpenMode;
@@ -128,6 +129,8 @@ export class Preferences {
   expandWork = $state(read<boolean>(K.expandWork, false) === true);
   /** Touch: holding the send button while running queues directly instead of opening the steer/queue chooser. */
   holdToQueue = $state(parseHoldToQueue(read<unknown>(K.holdToQueue, false)));
+  /** The composer suggests MCP servers as the user types (on unless turned off). */
+  mcpAutocomplete = $state(read<unknown>(K.mcpAutocomplete, true) !== false);
   /** Clicking a `@mention` tag peeks in the quick modal or navigates straight to the session. */
   mentionClick = $state<SessionOpenMode>(parseSessionOpenMode(read<unknown>(K.mentionClick, "peek"), "peek"));
   /** Clicking a session card/row in graph view peeks in the quick modal or navigates straight to the session. */
@@ -193,6 +196,7 @@ export class Preferences {
     this.footer = sanitizeFooter(read<unknown>(K.footer, null));
     this.expandWork = read<boolean>(K.expandWork, false) === true;
     this.holdToQueue = parseHoldToQueue(read<unknown>(K.holdToQueue, false));
+    this.mcpAutocomplete = read<unknown>(K.mcpAutocomplete, true) !== false;
     this.mentionClick = parseSessionOpenMode(read<unknown>(K.mentionClick, "peek"), "peek");
     this.graphClick = parseSessionOpenMode(read<unknown>(K.graphClick, "peek"), "peek");
     this.noticeClick = parseSessionOpenMode(read<unknown>(K.noticeClick, "open"), "open");
@@ -321,6 +325,13 @@ export class Preferences {
   setHoldToQueue(on: boolean) {
     this.holdToQueue = on;
     write(K.holdToQueue, on);
+  }
+
+  /* ---------- composer suggestions ---------- */
+
+  setMcpAutocomplete(on: boolean) {
+    this.mcpAutocomplete = on;
+    write(K.mcpAutocomplete, on);
   }
 
   /* ---------- session navigation & input UX ---------- */
@@ -548,6 +559,7 @@ export class Preferences {
       uiScale: this.uiScale,
       expandWork: this.expandWork,
       holdToQueue: this.holdToQueue,
+      mcpAutocomplete: this.mcpAutocomplete,
       mentionClick: this.mentionClick,
       graphClick: this.graphClick,
       noticeClick: this.noticeClick,
@@ -575,6 +587,7 @@ export class Preferences {
     if (typeof p.uiScale === "number") this.setUiScale(p.uiScale);
     if (typeof p.expandWork === "boolean") this.setExpandWork(p.expandWork);
     if (typeof p.holdToQueue === "boolean") this.setHoldToQueue(p.holdToQueue);
+    if (typeof p.mcpAutocomplete === "boolean") this.setMcpAutocomplete(p.mcpAutocomplete);
     if (p.mentionClick !== undefined) this.setMentionClick(parseSessionOpenMode(p.mentionClick, "peek"));
     if (p.graphClick !== undefined) this.setGraphClick(parseSessionOpenMode(p.graphClick, "peek"));
     if (p.noticeClick !== undefined) this.setNoticeClick(parseSessionOpenMode(p.noticeClick, "open"));
