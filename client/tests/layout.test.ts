@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { resizePane, alignPosition, isolate, linkedDividers, positionOf, moveDividers, snapPosition, measure, MAX_RATIO, MIN_RATIO, pair, pane, panesOf, place, remove, replaceSession, setRatio, splitAt, swap, worthKeeping, zoneAt, type Layout } from "../src/lib/layout";
+import { filterPanes, restoreSplits, resizePane, alignPosition, isolate, linkedDividers, positionOf, moveDividers, snapPosition, measure, MAX_RATIO, MIN_RATIO, pair, pane, panesOf, place, remove, replaceSession, setRatio, splitAt, swap, worthKeeping, zoneAt, type Layout } from "../src/lib/layout";
 
 const split = (a: Layout, b: Layout, dir: "row" | "col" = "row", ratio = 0.5): Layout => ({ type: "split", dir, ratio, a, b });
 
@@ -23,6 +23,37 @@ describe("layout tree", () => {
 		expect(remove(l, "a")).toEqual(split(pane("b"), pane("c"), "col"));
 		expect(remove(pane("a"), "a")).toBeNull();
 		expect(remove(l, "zzz")).toBe(l);
+	});
+
+	test("a detached branch lends its area without losing the saved splits", () => {
+		const group = split(pane("a"), split(pair("b", "c"), pair("d", "e"), "col", 0.4), "row", 0.35);
+		const keep = (id: string) => id !== "a" && id !== "c";
+		const view = filterPanes(group, keep)!;
+		expect(view).toEqual(split(pane("b"), pair("d", "e"), "col", 0.4));
+		expect(measure(view).panes[0]).toEqual({ id: "b", x: 0, y: 0, w: 1, h: 0.4 });
+		const edit = setRatio(setRatio(view, [], 0.7), ["b"], 0.25);
+		const saved = restoreSplits(group, edit);
+		expect(saved).toEqual(setRatio(setRatio(group, ["b"], 0.7), ["b", "b"], 0.25));
+		expect(filterPanes(saved, keep)).toEqual(edit);
+		expect(filterPanes(group, () => true)).toBe(group);
+		expect(filterPanes(group, () => false)).toBeNull();
+	});
+
+	test("every combination of absent leaves round trips, including one surviving terminal", () => {
+		const group = split(pair("a", "b"), pair("c", "term"), "col", 0.6);
+		const ids = panesOf(group);
+		for (let mask = 1; mask < 16; mask++) {
+			const keep = (id: string) => !!(mask & (1 << ids.indexOf(id)));
+			const view = filterPanes(group, keep)!;
+			expect(panesOf(view)).toEqual(ids.filter(keep));
+			expect(restoreSplits(group, view)).toEqual(group);
+			for (const { path } of measure(view).dividers) {
+				const edit = setRatio(view, path, 0.75);
+				const saved = restoreSplits(group, edit);
+				expect(panesOf(saved)).toEqual(ids);
+				expect(filterPanes(saved, keep)).toEqual(edit);
+			}
+		}
 	});
 
 	test("swap exchanges two panes and keeps the shape", () => {

@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { untrack } from "svelte";
+	import { isDocking } from "../../lib/session-windows.svelte";
 	import { formatCombo } from "../../lib/keys";
 	import { t } from "../../lib/i18n";
 	import Pane from "./Pane.svelte";
 	import { app } from "../../lib/store.svelte";
-	import { alignPosition, isolate, linkedDividers, measure, moveDividers, positionOf, snapPosition, type Divider, type Layout, type Path } from "../../lib/layout";
+	import { alignPosition, isolate, linkedDividers, measure, moveDividers, panesOf, positionOf, restoreSplits, snapPosition, type Divider, type Layout, type Path } from "../../lib/layout";
 	import type { Group } from "../../lib/types";
 	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { released } from "../../lib/pointer";
@@ -17,7 +19,26 @@
 	let active = $state<string | null>(null);
 	/** Local layout override while dragging a divider so moving it never mutates global `app.groups` on every frame. */
 	let live = $state<Layout | null>(null);
-	const geo = $derived(measure(live ?? group.layout));
+	const layout = $derived(app.splitLayout(group));
+	const filtered = $derived(layout !== group.layout);
+	const geo = $derived(measure(live ?? layout));
+	function save(next: Layout) {
+		void app.saveLayout(group.id, filtered ? restoreSplits(group.layout, next) : next);
+	}
+
+	// Focus stays in the main window's grid. Closing a popup restores its cell without stealing focus.
+	$effect.pre(() => {
+		const id = app.activeId;
+		if (!filtered || !id || !app.serverId || isDocking(app.serverId, id)) return;
+		const ids = panesOf(layout);
+		if (ids.includes(id)) return;
+		const order = panesOf(group.layout);
+		const index = order.indexOf(id);
+		if (index < 0) return;
+		const available = (x: string) => ids.includes(x) && app.shows(x);
+		const next = order.slice(index + 1).find(available) ?? order.slice(0, index).reverse().find(available);
+		if (next) untrack(() => { void app.openSession(next, false, false); });
+	});
 	// Cells are absolutely placed, so their DOM order means nothing on screen. Keep it stable (by session id) instead of
 	// following the layout tree: when a split/drop reorders the tree, a keyed each would move the nodes, and moving a node
 	// resets its scroll position and focus (the pane flashes and the input loses the caret).
@@ -57,8 +78,8 @@
 	 * preview just that piece, as insets from the divider's ends.
 	 */
 	const pieceOf = (d: Divider): { from: string; to: string } | null => {
-		if (active || linkKeyDown || !hover || key(d) !== (hover.join("") || "root")) return null;
-		const r = isolate(group.layout, d.path, hoverAt);
+		if (filtered || active || linkKeyDown || !hover || key(d) !== (hover.join("") || "root")) return null;
+		const r = isolate(layout, d.path, hoverAt);
 		if (!r) return null;
 		const [s, n] = d.dir === "row" ? [d.area.y, d.area.h] : [d.area.x, d.area.w];
 		return { from: pct((r.span[0] - s) / n), to: pct((s + n - r.span[1]) / n) };
@@ -66,7 +87,7 @@
 	const lit = $derived.by(() => {
 		if (active) return new Set(linked.map((p) => p.join("") || "root"));
 		if (!linkKeyDown || !hover) return new Set<string>();
-		return new Set(linkedDividers(group.layout, hover).map((p) => p.join("") || "root"));
+		return new Set(linkedDividers(layout, hover).map((p) => p.join("") || "root"));
 	});
 	function modKeys(e: KeyboardEvent) {
 		linkKeyDown = e.shiftKey;
@@ -101,9 +122,9 @@
 	function down(e: PointerEvent, d: Divider) {
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		const together = linkedKey(e);
-		grab = { path: d.path, at: together ? null : alongOf(e, d) };
-		linked = together ? linkedDividers(group.layout, d.path) : [];
-		live = group.layout;
+		grab = { path: d.path, at: together || filtered ? null : alongOf(e, d) };
+		linked = together ? linkedDividers(layout, d.path) : [];
+		live = layout;
 		dragPath = d.path;
 		dragRect = box?.getBoundingClientRect() ?? null;
 		pendingDrag = null;
@@ -156,7 +177,7 @@
 			const paths = linked.length ? linked : [dragPath];
 			const d = find(live, dragPath);
 			if (d) live = moveDividers(live, paths, alignPosition(live, paths, positionOf(d)));
-			void app.saveLayout(group.id, live);
+			save(live);
 		}
 		moved = false;
 		live = null;
@@ -165,8 +186,14 @@
 		hover = dividerAt(e);
 		linkKeyDown = e.shiftKey;
 	}
-	// A drag in progress when the group goes away must not leave listeners on the window.
-	$effect(() => () => {
+	// Divider paths become stale on detach, return or an external layout change.
+	$effect.pre(() => {
+		void layout;
+		void group.id;
+		return cancelDrag;
+	});
+	function cancelDrag() {
+		if (!active) return;
 		unscheduleWrite(dragKey);
 		pendingDrag = null;
 		dragRect = null;
@@ -179,21 +206,21 @@
 		window.removeEventListener("pointerup", up);
 		window.removeEventListener("pointercancel", up);
 		document.body.style.userSelect = "";
-	});
+	}
 	function nudge(e: KeyboardEvent, d: Divider) {
 		const back = d.dir === "row" ? "ArrowLeft" : "ArrowUp";
 		const fwd = d.dir === "row" ? "ArrowRight" : "ArrowDown";
 		if (e.key !== back && e.key !== fwd) return;
 		e.preventDefault();
 		const step = 0.03 * (e.key === fwd ? 1 : -1);
-		const paths = e.shiftKey ? linkedDividers(group.layout, d.path) : [d.path];
-		void app.saveLayout(group.id, moveDividers(group.layout, paths, positionOf(d) + step * d.area[d.dir === "row" ? "w" : "h"]));
+		const paths = e.shiftKey ? linkedDividers(layout, d.path) : [d.path];
+		save(moveDividers(layout, paths, positionOf(d) + step * d.area[d.dir === "row" ? "w" : "h"]));
 	}
 	/** Double click: back to the middle of the divided area. Shift does it for the whole line. */
 	function centre(e: MouseEvent, d: Divider) {
-		const paths = linkedKey(e) ? linkedDividers(group.layout, d.path) : [d.path];
+		const paths = linkedKey(e) ? linkedDividers(layout, d.path) : [d.path];
 		const mid = d.dir === "row" ? d.area.x + d.area.w / 2 : d.area.y + d.area.h / 2;
-		void app.saveLayout(group.id, moveDividers(group.layout, paths, mid));
+		save(moveDividers(layout, paths, mid));
 	}
 
 	const pct = (n: number) => `${(n * 100).toFixed(4)}%`;

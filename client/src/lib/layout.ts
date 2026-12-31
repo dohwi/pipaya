@@ -25,13 +25,28 @@ export function panesOf(l: Layout): string[] {
 
 export const has = (l: Layout, id: string) => panesOf(l).includes(id);
 
-/** Remove a session's pane; its sibling takes the space. null = nothing left. */
-export function remove(l: Layout, id: string): Layout | null {
-	if (l.type === "pane") return l.sessionId === id ? null : l;
-	const a = remove(l.a, id);
-	const b = remove(l.b, id);
+/** Collapse omitted branches into their siblings, sharing unchanged subtrees. */
+export function filterPanes(l: Layout, keep: (id: string) => boolean): Layout | null {
+	if (l.type === "pane") return keep(l.sessionId) ? l : null;
+	const a = filterPanes(l.a, keep);
+	const b = filterPanes(l.b, keep);
 	if (a && b) return a === l.a && b === l.b ? l : { ...l, a, b };
 	return a ?? b;
+}
+
+/** Remove a session's pane; its sibling takes the space. null = nothing left. */
+export function remove(l: Layout, id: string): Layout | null {
+	return filterPanes(l, (x) => x !== id);
+}
+
+/** Copy divider edits from a filtered tree back into the full tree. Hidden splits keep their ratios.
+ * Requires the same split topology: don't isolate a crossed divider on a filtered tree. */
+export function restoreSplits(full: Layout, view: Layout): Layout {
+	if (full.type === "pane" || view.type === "pane") return full;
+	const ids = panesOf(view);
+	if (!ids.some((id) => has(full.a, id))) return { ...full, b: restoreSplits(full.b, view) };
+	if (!ids.some((id) => has(full.b, id))) return { ...full, a: restoreSplits(full.a, view) };
+	return { ...full, ratio: view.ratio, a: restoreSplits(full.a, view.a), b: restoreSplits(full.b, view.b) };
 }
 
 function replaceAt(l: Layout, id: string, fn: (p: Layout) => Layout): Layout {
