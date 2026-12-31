@@ -1242,26 +1242,27 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 page.set_viewport_size({"width": width, "height": height})
                 expect(setup).to_be_visible()
                 assert setup.evaluate("""b => {
-                    const line = b.closest('.statusline');
-                    const metrics = line.querySelector('.metrics');
-                    const bounds = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
-                    // Check the content edge, not the scroller's extra focus-ring gutter.
-                    const first = metrics.firstElementChild?.getBoundingClientRect();
-                    if (!first) return Math.abs(menu.left + menu.right - bounds.left - bounds.right) < 2;
-                    return Math.abs(menu.right - bounds.right) < 1 && Math.abs(first.left - bounds.left) < 1
-                        && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
-                }"""), "only metrics may scroll, and the More button must stay clear of them"
+                    const line = b.closest('.statusline'), metrics = line.querySelector('.metrics');
+                    const box = b.closest('[data-part="composer"]').querySelector('[data-part="composer.box"]').getBoundingClientRect();
+                    const menu = b.getBoundingClientRect(), first = metrics.firstElementChild?.getBoundingClientRect();
+                    const inset = parseFloat(getComputedStyle(b, '::before').right);
+                    const left = first?.left ?? menu.left + inset;
+                    return line.dataset.align === 'center' && !b.textContent.trim()
+                        && Math.abs(left + menu.right - inset - box.left - box.right) < 2
+                        && menu.right - inset <= box.right + 1 && line.scrollWidth <= line.clientWidth + 1;
+                }"""), "center the visible badges and More circle together under the composer by default"
                 assert setup.evaluate("""b => {
                     const line = b.closest('.statusline'), metrics = line.querySelector('.metrics');
                     const align = line.dataset.align;
-                    line.dataset.align = 'center';
+                    line.dataset.align = 'start';
                     try {
                         const row = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
-                        const first = metrics.firstElementChild?.getBoundingClientRect() ?? menu;
-                        return !b.textContent.trim() && Math.abs(first.left + menu.right - row.left - row.right) < 2
-                            && menu.right <= row.right + 1 && line.scrollWidth <= line.clientWidth + 1;
+                        const first = metrics.firstElementChild?.getBoundingClientRect();
+                        if (!first) return Math.abs(menu.left + menu.right - row.left - row.right) < 2;
+                        return Math.abs(menu.right - row.right) < 1 && Math.abs(first.left - row.left) < 1
+                            && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
                     } finally { line.dataset.align = align; }
-                }"""), "center the icon-only setup button together with the readings"
+                }"""), "explicit start alignment keeps More at the right edge, clear of the scrollable metrics"
                 expect(role_count).to_have_count(0)
                 setup.click()
                 expect(role_count).to_be_visible()

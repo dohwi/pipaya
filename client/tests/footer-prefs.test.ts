@@ -4,7 +4,9 @@ import { DEFAULT_FOOTER, FOOTER_ITEMS, moveFooterItem, sanitizeFooter, visibleFo
 describe("footer preferences", () => {
 	test("nothing stored gives the default", () => {
 		expect(sanitizeFooter(null)).toEqual(DEFAULT_FOOTER);
-		expect(sanitizeFooter(null).align).toBe("start");
+		expect(sanitizeFooter(null).align).toBe("center");
+		expect(sanitizeFooter({ layout: "scroll" }).align).toBe("center");
+		expect(sanitizeFooter({ align: "invalid" }).align).toBe("center");
 		expect(sanitizeFooter({ align: "center" }).align).toBe("center");
 		expect(sanitizeFooter([])).toEqual(DEFAULT_FOOTER);
 	});

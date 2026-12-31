@@ -33,7 +33,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   workdir   distinguish working folder changes from tool rows even when paths wrap
   rowfit    session branch / parent label shrink together; preserve sidebar depth; work-status logos span both lines
   draftfit  folded Send keeps its space; the mic travels its width plus the full mic gap
-  footerfit empty metrics must not push a lone setup button to the edge
+  footerfit center the footer group by default; empty metrics must not push the button to the edge
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`; raw `vw` on drawers and Settings: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
@@ -164,6 +164,9 @@ def main():
     files = sorted(SRC.rglob("*.svelte")) + [SRC / "app.css"]
     defined_tokens = collect_defined_tokens()
     hits, allowed = [], []
+    footer = SRC / "lib/footer-prefs.ts"
+    if not re.search(r'DEFAULT_FOOTER[^=]*=\s*\{[^}]*\balign:\s*"center"', footer.read_text(encoding="utf-8")):
+        hits.append((str(footer.relative_to(ROOT)), "footerfit", "Center readings and More together by default"))
     app_css = (SRC / "app.css").read_text(encoding="utf-8")
     if not re.search(r"\.glow-working\s*\{[^{}]*--glow:\s*var\(--lv,\s*var\(--working\)\)", app_css):
         hits.append(("client/src/app.css", "working", "Tint working borders with --lv, falling back to --working"))
