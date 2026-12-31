@@ -124,6 +124,9 @@
 		}
 	}
 	@container model-slot (min-width: 132px) and (max-width: 159px) {
+		:global(.tools:not(.busy-tools)) .model-slot > :global(.trigger.inline:has(.think)) {
+			padding-left: 0;
+		}
 		:global(.tools:not(.busy-tools)) .model-slot > :global(.trigger.inline:has(.think) .mlogo) {
 			display: none;
 		}
@@ -138,10 +141,13 @@
 			display: inline-flex;
 		}
 	}
-	@container model-slot (min-width: 200px) {
-		:global(.tools:not(.compact-tools)) .model-slot > :global(.trigger.inline:has(.mlogo)) {
-			padding: 0 8px 0 11px; /* center the 16px logo like a 38px tool: (38 - 16) / 2 */
+	/* Match the action pitch whenever the logo is visible; don't indent a text-only trigger. */
+	@container model-slot (min-width: 100px) {
+		.model-slot > :global(.trigger.inline:has(.mlogo)) {
+			padding-left: var(--composer-logo-inset);
 		}
+	}
+	@container model-slot (min-width: 200px) {
 		.model-slot > :global(.trigger.inline .tag.speed) {
 			display: inline-flex;
 		}

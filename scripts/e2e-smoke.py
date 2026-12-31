@@ -491,8 +491,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(composer()).to_have_attribute("data-value", "hello smoke")
             assert page.locator('[data-part="composer.bar"]').evaluate("""bar => {
                 const mic = bar.querySelector('.mic'), send = bar.querySelector('.send');
-                return Math.abs(send.getBoundingClientRect().left - mic.getBoundingClientRect().right - 8) < 0.5;
-            }"""), "expected 8px between the desktop microphone and Send"
+                return Math.abs(send.getBoundingClientRect().left - mic.getBoundingClientRect().right - 4) < 0.5;
+            }"""), "expected 4px between the desktop microphone and Send"
             page.get_by_role("button", name="보내기", exact=True).click()
             expect(page.locator('[data-part="message.user"]').get_by_text("hello smoke")).to_be_visible()
             assert page.locator('[data-part="message.user"]').get_by_text("hello smoke").text_content() == "hello smoke", "unexpected whitespace around user text"
@@ -1462,8 +1462,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 const [attach, lock] = [...bar.querySelectorAll('.tools > button')].map(b => center(b.getBoundingClientRect()));
                 const logo = rect('.mlogo');
                 return logo.width > 0 && Math.abs(lock - attach - 42) < 0.5 && Math.abs(center(logo) - lock - 42) < 0.5
-                    && Math.abs(rect('.send.stop').left - rect('.mic').right - 8) < 0.5;
-            }"""), "expected 42px tool pitch and 8px between Mic and Stop"
+                    && Math.abs(center(rect('.send.stop')) - center(rect('.mic')) - (lock - attach)) < 0.5;
+            }"""), "expected matching 42px pitch on both sides of the desktop composer"
             # Enter variants and Escape in transient controls must not send or stop the chat.
             sid = page.locator('[data-part="pane"][data-pane]').get_attribute('data-pane')
             start = len(requests)
@@ -3538,7 +3538,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 if width == 390:
                     assert bar.evaluate("""b => {
                         const attach = b.querySelector('.tools > button'), model = b.querySelector('.model-slot button');
-                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 4) < 1;
+                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 8) < 1;
                     }""")
             tools = bar.get_by_role("button", name="첨부 및 입력창 잠금")
             draft = pane.locator("[data-composer]")
@@ -3581,13 +3581,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     if (Math.abs(clip.left + clip.width / 2 - box.left - (box.right - x)) > 0.5)
                         throw new Error('unequal toolbar insets');
                     const mid = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
-                    // Only a wide toolbar with both buttons and a shown logo has the room to compare the two pitches.
-                    const [attach, lock] = b.querySelectorAll('.tools > button');
-                    const slot = b.querySelector('.model-slot'), logo = slot.querySelector('.mlogo');
-                    if (lock && logo?.offsetWidth && slot.clientWidth >= 200) {
-                        const [a, l, g] = [attach, lock, logo].map(mid);
-                        if (Math.abs(l - a - (g - l)) > 0.5) throw new Error(`unequal toolbar pitch: ${l - a} vs ${g - l}`);
+                    // Include the visible logo, even on phones where Lock moves into Attach.
+                    const buttons = [...b.querySelectorAll('.tools > button')], logo = b.querySelector('.mlogo');
+                    if (logo?.offsetWidth) buttons.push(logo);
+                    const pitch = send.offsetWidth === 32 ? 44 : 46;
+                    for (let i = 1; i < buttons.length; i++) {
+                        if (Math.abs(mid(buttons[i]) - mid(buttons[i - 1]) - pitch) > 0.5)
+                            throw new Error(`unequal leading icon pitch at ${innerWidth}px`);
                     }
+                    if (active === send && Math.abs(mid(send) - mid(mic) - pitch) > 0.5)
+                        throw new Error(`unequal trailing icon pitch at ${innerWidth}px`);
                     // The folded mic must land exactly on the centre of the Send it replaces.
                     if (b.querySelector('.slot.folded') && Math.abs(mid(mic) - mid(send)) > 0.5)
                         throw new Error('folded mic is off the send centre');
@@ -3632,6 +3635,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const box = bar.closest('[data-part="composer.box"]').getBoundingClientRect();
                     const buttons = [...bar.querySelectorAll('button')].filter(b => getComputedStyle(b).clipPath === 'none')
                         .map(b => b.getBoundingClientRect()).filter(r => r.width);
+                    const mid = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+                    const logo = bar.querySelector('.mlogo'), mic = bar.querySelector('.mic');
+                    const pitch = mic.offsetWidth === 32 ? 44 : 46;
+                    if (logo?.offsetWidth && Math.abs(mid(logo) - mid(bar.querySelector('.tools > button')) - pitch) > 0.5) return false;
                     return buttons.length === (innerWidth <= 420 ? 5 : 6) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
                         && r.right < box.right && r.width >= 30 && r.height >= 30)
                         && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
