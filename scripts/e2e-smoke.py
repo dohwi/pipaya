@@ -616,6 +616,25 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             out.mkdir()
             (out / "report.txt").write_text("one\ntwo\nthree" + "\nline" * 100)
             (out / "README").write_text("extensionless text")
+            # Exercise the no-plugin path even on Chromium builds that have a desktop PDF reader.
+            fixture = ctx.new_page()
+            try:
+                fixture.set_content('<style>body{margin:0}div{height:100vh;break-after:page}</style>'
+                                    '<div style="background:red"></div><div style="background:blue"></div>')
+                fixture.pdf(path=out / "pages.PDF", width="4in", height="3in", print_background=True)
+            finally:
+                fixture.close()
+
+            def check_pdf(host):
+                canvas = host.locator('.pdf canvas')
+                expect(canvas).to_have_attribute("aria-label", "pages.PDF · 1 / 2")
+                pixel = "c => Array.from(c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data)"
+                assert canvas.evaluate(pixel) == [255, 0, 0, 255]
+                host.get_by_role("button", name="다음", exact=True).click()
+                expect(canvas).to_have_attribute("aria-label", "pages.PDF · 2 / 2")
+                assert canvas.evaluate(pixel) == [0, 0, 255, 255]
+                expect(host.get_by_role("button", name="다음", exact=True)).to_be_disabled()
+
             (out / "bundle.zip").write_bytes(b"PK\x03\x04binary")
             (out / "mixed.bin").write_bytes(b"a" * 5000 + b"\x00\xff")
             path = "nested/결과%20폴더"
@@ -647,6 +666,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(folder).to_have_attribute("aria-expanded", "true")
             expect(folder).to_be_focused()
             expect(page.get_by_role("dialog")).to_have_count(0)
+            page.evaluate("Object.defineProperty(navigator, 'pdfViewerEnabled', {configurable:true, value:false}); void 0")
+            tree.locator('[data-file="nested/결과 폴더/pages.PDF"]').click()
+            pane = page.locator('[data-part="workspace-file-pane"]')
+            check_pdf(pane)
+            page.keyboard.press("Control+d")
+            expect(pane).to_have_count(0)
+            page.evaluate("delete navigator.pdfViewerEnabled")
             tree.get_by_role("button", name="파일 뷰어 접기").click()
             links.nth(1).press("Enter")
             expect(page.locator('.file-preview .hl[data-ln="2"]')).to_have_text(re.compile("two"))
@@ -723,6 +749,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             try:
                 detached_links = detached.locator('[data-part="message.assistant"] .wd-file')
                 detached_links.first.click()
+                expect(detached.locator(".file-preview .entries")).to_contain_text("report.txt")
+                detached.evaluate("Object.defineProperty(navigator, 'pdfViewerEnabled', {value:false}); void 0")
+                detached.locator(".file-preview .entries").get_by_text("pages.PDF", exact=True).click()
+                check_pdf(detached.locator(".file-preview"))
+                detached.locator(".file-preview [data-back]").click()
                 expect(detached.locator(".file-preview .entries")).to_contain_text("report.txt")
                 detached.keyboard.press("Escape")
                 expect(detached.locator(".file-preview")).to_have_count(0)

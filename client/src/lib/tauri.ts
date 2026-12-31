@@ -9,7 +9,7 @@ export function isDesktopTauri(): boolean {
 type Agent = Pick<Navigator, "userAgent" | "platform" | "maxTouchPoints">;
 
 /** Phones and tablets, including an iPad that calls itself a Mac. */
-function isMobileAgent({ userAgent: ua = "", platform, maxTouchPoints }: Agent): boolean {
+export function isMobileAgent({ userAgent: ua = "", platform, maxTouchPoints }: Agent): boolean {
 	return /Android|iPhone|iPad|iPod/i.test(ua) || (platform === "MacIntel" && maxTouchPoints > 1 && !/Chrome\//.test(ua));
 }
 
