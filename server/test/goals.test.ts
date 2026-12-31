@@ -77,7 +77,7 @@ function setup(opts: { sessions?: Record<string, { closed: boolean }>; running?:
 		continueDelayMs: 250,
 		onChange: (c) => changes.push(c),
 	});
-	return { db, clock, sessions, running, tokens, sent, steered, changes, goals };
+	return { db, clock, sessions, running, tokens, sent, steered, changes, goals, host };
 }
 
 describe("GoalManager", () => {
@@ -400,6 +400,36 @@ describe("GoalManager", () => {
 			expect(() => goals.checkpoint("s1", "old", "note")).toThrow(HttpError);
 			expect(() => goals.agentUpdate("s1", "complete")).toThrow(HttpError);
 			expect(goals.get("s1")).toMatchObject({ objective: "Second", status: "active" });
+		});
+	}
+
+	for (const action of ["clear", "edit", "pause", "shutdown"] as const) {
+		test(`a continuation waiting for compaction is invalidated by ${action}`, async () => {
+			const { goals, clock, host } = setup();
+			const pending: (() => void)[] = [];
+			const accepted: string[] = [];
+			host.send = async (id, input) => {
+				await new Promise<void>(resolve => pending.push(resolve));
+				input.onAccepted();
+				accepted.push(id);
+			};
+			goals.put("s1", { objective: "First" });
+			clock.advance(500);
+			if (action === "clear") goals.clear("s1");
+			if (action === "edit") goals.patch("s1", { objective: "Second" });
+			if (action === "pause") goals.patch("s1", { status: "paused" });
+			if (action === "shutdown") goals.stop();
+			clock.advance(500);
+			pending.shift()!();
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(accepted).toEqual([]);
+			if (action === "edit") {
+				expect(goals.get("s1")?.status).toBe("active");
+				pending.shift()!();
+				await Promise.resolve();
+				expect(accepted).toEqual(["s1"]);
+			}
 		});
 	}
 

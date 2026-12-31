@@ -98,7 +98,7 @@ export interface GoalHost {
 	isRunning(id: string): boolean;
 	/** Non-cached billable token total (`input + output`, falling back to total minus cache) for the session so far. */
 	tokens(id: string): number;
-	send(id: string, input: { text: string; mode: "prompt"; origin: "goal" }): Promise<unknown>;
+	send(id: string, input: { text: string; mode: "prompt"; origin: "goal"; onAccepted: () => void }): Promise<unknown>;
 	/** Inject a steering message into a running turn (e.g. mid-turn budget wrap-up). Returns true if injected. */
 	steer?(id: string, text: string): boolean;
 }
@@ -177,6 +177,7 @@ export class GoalManager {
 	// Outlive the accounting tracker: clear/recreate and block/edit/resume may all happen within one run.
 	private readonly staleRuns = new Set<string>();
 	private readonly activeRuns = new Map<string, RunTracker>();
+	private readonly preparingContinue = new Map<string, symbol>();
 	private readonly pendingContinue = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly stalled = new Map<string, { hash?: bigint; count: number }>();
 	private readonly consecutiveLimitAborts = new Map<string, number>();
@@ -200,6 +201,7 @@ export class GoalManager {
 		this.stopped = true;
 		for (const t of this.pendingContinue.values()) this.timers.clear(t);
 		this.pendingContinue.clear();
+		this.preparingContinue.clear();
 		this.activeRuns.clear();
 		this.staleRuns.clear();
 		this.stalled.clear();
@@ -442,6 +444,7 @@ export class GoalManager {
 	}
 
 	cancelPending(sessionId: string): void {
+		this.preparingContinue.delete(sessionId);
 		const t = this.pendingContinue.get(sessionId);
 		if (t !== undefined) {
 			this.timers.clear(t);
@@ -676,7 +679,17 @@ export class GoalManager {
 			if (!session || session.closed || this.host.isRunning(sessionId)) return;
 			const g = this.get(sessionId);
 			if (!g || g.status !== "active") return;
-			void this.host.send(sessionId, { text: CONTINUATION_PROMPT, mode: "prompt", origin: "goal" }).catch((e) => {
+			// send() can wait for manual compaction. Recheck at the synchronous run boundary.
+			const ticket = Symbol();
+			this.preparingContinue.set(sessionId, ticket);
+			const current = () => this.preparingContinue.get(sessionId) === ticket;
+			const onAccepted = () => {
+				if (!current()) throw conflict("Goal continuation superseded");
+				this.preparingContinue.delete(sessionId);
+			};
+			void this.host.send(sessionId, { text: CONTINUATION_PROMPT, mode: "prompt", origin: "goal", onAccepted }).catch((e) => {
+				if (!current()) return;
+				this.preparingContinue.delete(sessionId);
 				this.log?.(`goal continuation failed for ${sessionId}: ${e instanceof Error ? e.message : String(e)}`);
 				const cur = this.get(sessionId);
 				if (cur && cur.goalId === g.goalId && cur.status === "active") {
