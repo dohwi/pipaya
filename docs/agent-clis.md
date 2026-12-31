@@ -8,6 +8,8 @@ When a system model is configured, enabled title, purpose and `@name` tasks also
 
 The **+** menu starts a conversation or a terminal; which connection it opens on is the device's **Default connection for new chats** (Settings → Servers → **Chat** → Default connection for new chats) or, with none set, the server default. The menu lists no connections or models of its own: pick the account or model in the conversation's model picker, where an account is named by its own label.
 
+In the model picker, a CLI model remains selectable while any eligible account has capacity. Accounts known to be exhausted are omitted from new choices. When none are left, the model moves to **Unavailable** at the bottom, even if starred. It returns to its saved position when the limit resets. Missing usage data alone does not disable a model.
+
 Use trusted workspaces: a CLI can run its own tools without sending an approval request, and ACP only carries what the CLI chooses to report.
 
 **OpenCode** and **Pi Coding Agent** are no longer supported as CLIs. Existing chats remain readable. Scheduled prompts for those chats cannot run; when due, their tasks are disabled. The server keeps their profiles and login folders but does not offer their models or launch either CLI. This does not affect **PI SDK** or API connections.
