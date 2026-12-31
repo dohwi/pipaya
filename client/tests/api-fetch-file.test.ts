@@ -106,3 +106,26 @@ test("chat preview probes cover the viewer prefix plus one byte, not a full resp
 	expect(await api.fileSample("s", "/home/large", signal, false, true)).toEqual({ localPath: "/home/large", tooLarge: true, blob: null });
 	await expect(api.fileSample("s", "denied", signal)).rejects.toThrow("denied");
 });
+
+test("explicit downloads authenticate ranges, preserve names, and reject shifted or incomplete bytes", async () => {
+	const api = new Api({ baseUrl: "http://example.invalid", token: "fixture" });
+	const signal = new AbortController().signal;
+	const start = 4 * 1024 * 1024;
+	let range = `bytes ${start}-${start + 1}/${start + 2}`;
+	let body = "ok";
+	const spy = spyOn(globalThis, "fetch").mockImplementation((async (url: RequestInfo | URL, init?: RequestInit) => {
+		const headers = new Headers(init?.headers);
+		expect(headers.get("authorization")).toBe("Bearer fixture");
+		expect(headers.get("range")).toBe(`bytes=${start}-${start * 2 - 1}`);
+		expect(String(url)).toBe("http://example.invalid/sessions/a%2Fb/files?path=a+%23b&download=1");
+		return new Response(body, { status: 206, headers: { etag: '"v1"', "content-range": range } });
+	}) as typeof fetch);
+	const read = () => api.downloadPart("a/b", "a #b", start, signal);
+	try {
+		expect(await (await read()).blob.text()).toBe("ok");
+		body = "o";
+		await expect(read()).rejects.toThrow();
+		range = "bytes 0-0/1";
+		await expect(read()).rejects.toThrow();
+	} finally { spy.mockRestore(); }
+});

@@ -12,7 +12,7 @@
 	import { formatCombo } from "../../lib/keys";
 	import { fileKeyTarget } from "../../lib/focus-guard";
 	import { isPhone, surfaceIn, surfaceOut } from "../../lib/motion";
-	import { saveFile } from "../../lib/save-file";
+	import { downloadSessionFile } from "../../lib/session-download.svelte";
 	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
 	import { sharedMedia } from "../../lib/media-urls";
 	import { app } from "../../lib/store.svelte";
@@ -1052,8 +1052,7 @@
 		if (!path || !sid || !api || saving) return;
 		saving = true;
 		try {
-			const full = await api.fetchFile(sid, path);
-			await saveFile(full, fileName || path);
+			await downloadSessionFile(api, sid, path, fileName || baseName(path));
 		} catch (e) {
 			app.toast(`${t("저장하지 못했습니다")}: ${errorText(e)}`, "error");
 		} finally {

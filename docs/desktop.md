@@ -6,6 +6,8 @@ Windows builds keep the executable and installer names stable. Native Bun builds
 
 The chat file menu can reveal a verified item in the system file manager only in a desktop window using its own bundled server. A remote connection never supplies paths to the OS opener.
 
+Session file downloads use `src-tauri/src/download.rs`. The native dialog selects the destination; the webview only gets a handle for that download. Chunks go to a temporary file. On desktop a completed download replaces the chosen path atomically; mobile document providers receive one copy after the transfer. Cancelling or failing the transfer drops the temporary file.
+
 ## Files
 
 | File | Role |

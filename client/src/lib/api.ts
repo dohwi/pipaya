@@ -1208,6 +1208,35 @@ export class Api {
 		if (res.headers.get("content-type")?.split(";")[0] !== "application/zip") throw new Error(t("저장하지 못했습니다"));
 		return res.blob();
 	}
+	/** Only explicit saves request unscaled ranges. Each part gets its own deadline, not the whole file. */
+	async downloadPart(id: string, path: string, start: number, signal: AbortSignal) {
+		const params = new URLSearchParams({ path, download: "1" });
+		const end = start + 4 * 1024 * 1024 - 1;
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/files?${params}`, {
+			signal: this.signalFor(this.deadline(signal, 180_000)), cache: "no-store",
+			headers: this.authHeaders({ Range: `bytes=${start}-${end}` }),
+		});
+		const range = res.headers.get("content-range");
+		if (start === 0 && res.status === 416 && range === "bytes */0") return { blob: new Blob(), size: 0, etag: null };
+		if (!res.ok) throw this.toApiError(res, await res.json().catch(() => undefined));
+		// Older servers may ignore Range or hide Content-Range from a cross-origin client.
+		// Never treat that response as a completed slice. The old preview API is still size-limited.
+		if (start === 0 && (res.status === 200 || !range)) {
+			await res.body?.cancel();
+			const blob = await this.fetchFile(id, path, signal);
+			return { blob, size: blob.size, etag: null };
+		}
+		const size = Number(range?.split("/")[1]);
+		const last = Math.min(end, size - 1);
+		const etag = res.headers.get("etag");
+		if (res.status !== 206 || !Number.isSafeInteger(size) || size <= start || !etag || range !== `bytes ${start}-${last}/${size}`) {
+			await res.body?.cancel();
+			throw new Error(t("다운로드한 파일의 크기가 일치하지 않습니다."));
+		}
+		const blob = await res.blob();
+		if (blob.size !== last - start + 1) throw new Error(t("다운로드한 파일의 크기가 일치하지 않습니다."));
+		return { blob, size, etag };
+	}
 	/** No full-file fallback on servers without range support. Request a single byte when checking only existence/location. */
 	async fileSample(id: string, path: string, signal: AbortSignal, text = true, location = false) {
 		const params = new URLSearchParams({ path });

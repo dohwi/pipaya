@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as photon from "@silvia-odwyer/photon-node";
@@ -9,6 +9,7 @@ import { imageTool } from "../src/image-generation.ts";
 import { sniffImage } from "../src/image-file.ts";
 import { previewToFit } from "../src/image-resize-core.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "../src/tool-images.ts";
+import { MAX_FILE_BYTES } from "../src/uploads.ts";
 import { ECHO_MODEL, ECHO_PNG, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 
 const IMG = { id: "img-model", name: "Img", contextWindow: 65536, maxTokens: 32768, reasoning: false, vision: true, imageGeneration: true };
@@ -243,6 +244,9 @@ describe("fast session messages, events and cached file previews", () => {
 		expect(smallRes.status).toBe(200);
 		expect(smallRes.body.byteLength).toBe(small.byteLength);
 
+		const download = await call("GET", `/sessions/${id}/files?path=big.png&max=300&download=1`);
+		expect(download.body.equals(big)).toBe(true);
+		expect(download.headers.etag).toBe(origEtag);
 		const svgRes = await call("GET", `/sessions/${id}/files?path=icon.svg&max=300`);
 		expect(svgRes.status).toBe(200);
 		expect(svgRes.headers["content-type"]).toBe("image/svg+xml");
@@ -307,5 +311,70 @@ describe("fast session messages, events and cached file previews", () => {
 		const oob = await call("GET", `/sessions/${id}/files?path=clip.bin`, undefined, { range: "bytes=100-200" });
 		expect(oob.status).toBe(416);
 		expect(oob.headers["content-range"]).toBe("bytes */20");
+	});
+
+	test("download=1 streams an over-cap file by range while previews stay 413, max never resizes a download, and content-range is CORS-exposed", async () => {
+		const id = (await call("POST", "/sessions", { cwd: ws })).json.id as string;
+		// A sparse file just over the preview cap: bytes only exist at both ends, so nothing is allocated or read whole.
+		const size = MAX_FILE_BYTES + 8192;
+		const head = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("oversized-head")]);
+		const tail = Buffer.from("oversized-tail-0123456789abcdef");
+		const fd = openSync(join(ws, "huge.png"), "w");
+		try {
+			ftruncateSync(fd, size);
+			writeSync(fd, head, 0, head.length, 0);
+			writeSync(fd, tail, 0, tail.length, size - tail.length);
+		} finally {
+			closeSync(fd);
+		}
+
+		// Previews keep refusing a file over MAX_FILE_BYTES, and a Range header must not turn a preview into a stream.
+		// Every probe of the over-cap file carries a Range so a regression answers with a few bytes, never the whole file.
+		for (const query of ["", "&max=300"]) {
+			const rangedPreview = await call("GET", `/sessions/${id}/files?path=huge.png${query}`, undefined, { range: "bytes=0-15" });
+			expect(rangedPreview.status).toBe(413);
+			expect(rangedPreview.json.error.code).toBe("too_large");
+			// ...and without the download flag it stays a preview refusal rather than a slice.
+			expect(rangedPreview.headers["content-range"]).toBeUndefined();
+			expect(rangedPreview.headers["content-disposition"]).toBeUndefined();
+		}
+
+		// An authenticated download streams exactly the requested slice, tagged like the original but never like a preview.
+		const headRes = await call("GET", `/sessions/${id}/files?path=huge.png&download=1`, undefined, {
+			range: `bytes=0-${head.length - 1}`,
+			origin: "http://localhost:1420",
+		});
+		expect(headRes.status).toBe(206);
+		expect(headRes.body.equals(head)).toBe(true);
+		expect(headRes.headers["content-type"]).toBe("image/png");
+		expect(headRes.headers["content-range"]).toBe(`bytes 0-${head.length - 1}/${size}`);
+		expect(headRes.headers["content-length"]).toBe(String(head.length));
+		expect(headRes.headers["accept-ranges"]).toBe("bytes");
+		expect(String(headRes.headers.etag ?? "")).toBeTruthy();
+		expect(String(headRes.headers.etag)).not.toContain("-m300");
+		expect(String(headRes.headers["content-disposition"] ?? "").toLowerCase().startsWith("attachment")).toBe(true);
+		expect(String(headRes.headers["access-control-expose-headers"] ?? "").toLowerCase()).toContain("content-range");
+
+		// `max` cannot take over a download: the same file comes back raw, with the original MIME and length.
+		const tailStart = size - tail.length;
+		const tailRes = await call("GET", `/sessions/${id}/files?path=huge.png&download=1&max=300`, undefined, { range: `bytes=${tailStart}-` });
+		expect(tailRes.status).toBe(206);
+		expect(tailRes.body.equals(tail)).toBe(true);
+		expect(tailRes.headers["content-type"]).toBe("image/png");
+		expect(tailRes.headers["content-range"]).toBe(`bytes ${tailStart}-${size - 1}/${size}`);
+		expect(tailRes.headers["content-length"]).toBe(String(tail.length));
+		expect(tailRes.headers.etag).toBe(headRes.headers.etag);
+
+		const oobDownload = await call("GET", `/sessions/${id}/files?path=huge.png&download=1`, undefined, { range: `bytes=${size}-${size + 99}` });
+		expect(oobDownload.status).toBe(416);
+		expect(oobDownload.headers["content-range"]).toBe(`bytes */${size}`);
+		expect(oobDownload.headers["accept-ranges"]).toBe("bytes");
+
+		// Downloads are as private as previews: no token, no bytes, whether or not the Range would be satisfiable.
+		for (const url of [`/sessions/${id}/files?path=huge.png&download=1`, `/sessions/${id}/files?path=huge.png`]) {
+			const anon = await app.server.inject({ method: "GET", url, headers: { range: "bytes=0-15" } });
+			expect(anon.statusCode).toBe(401);
+		}
+		expect((await app.server.inject({ method: "GET", url: `/sessions/${id}/files?path=huge.png&download=1`, headers: { authorization: "Bearer nope" } })).statusCode).toBe(401);
 	});
 });
