@@ -320,11 +320,14 @@
 	.pane.focused {
 		border-color: var(--accent-hover);
 	}
+	.pane[data-activity="asking"]:not(.focused) .bar {
+		background: var(--warn-soft);
+	}
 	.pane[data-activity="done"]:not(.focused) .bar {
 		background: var(--ok-soft);
 	}
-	.pane[data-activity="done"]:not(.focused) .t {
-		color: var(--ok);
+	.pane:is([data-activity="asking"], [data-activity="done"]):not(.focused) .t {
+		color: var(--pane-activity);
 	}
 	.bar {
 		flex: none;

@@ -176,7 +176,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   all four places, so a running conversation uses the selected accent in the tab bar exactly as in the sidebar row; a group chip shows its own state even
   while its group is not the open tab.
   Keep working session names accented even beside a matching logo, including split panes. Separate activity labels in the tab overview and session details stay neutral.
-  In a split tab, keep every pane frame at 1px. Focus takes priority with a high-contrast neutral frame (white on dark, charcoal on light). Other frames mix the handle's activity colour into the normal border, not the model's thinking level. Idle panes and terminals keep the normal border.
+  In a split tab, keep every pane frame at 1px. Focus takes priority with a high-contrast neutral frame (white on dark, charcoal on light). Other frames mix the handle's activity colour into the normal border, not the model's thinking level. Idle panes and terminals keep the normal border. Unfocused panes waiting for an answer or showing an unread completion also tint the title bar and title in their own tone (amber or green). Keep the path and actions neutral; clear the tint on focus.
   The graph view keeps full activity colours on its larger name lines (a chat card's 14px name, a dialog row's 13px name): a
   chat's `@name` takes its state colour on the card, in the detail dialog's chat and call rows, and a running subagent card names its
   caller in `--info` on its live line. A subagent card is one role on one model (the same role on two models is two cards, stacked
