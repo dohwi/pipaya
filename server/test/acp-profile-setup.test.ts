@@ -234,7 +234,7 @@ describe("skills and instructions in each profile's folder", () => {
 		}
 	});
 
-	test("agy: disabling questions rejects cached ask_user calls without pointing at settings, yet still asks for CLI permission", async () => {
+	test("agy: disabling questions rejects cached ask_user and unauthorized permissions without asking", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
 		const path = `/sessions/${id}`;
 		const turn = async (text: string) => {
@@ -260,13 +260,7 @@ describe("skills and instructions in each profile's folder", () => {
 			expect(await turn("ask agy bridge question")).toBe("cancelled");
 			expect(await turn('call pipaya ask_user {"question":"Continue?"}')).toMatch(/^ERROR /);
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
-			const pending = turn("ask permission");
-			const questions = async () => (await api("GET", `/questions?sessionId=${id}`)).json.questions;
-			await until(async () => (await questions()).length === 1, "CLI permission");
-			const [q] = await questions();
-			expect(q.permission).toBe(true);
-			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
-			expect(await pending).toBe("yes");
+			expect(await turn("ask permission")).toBe("cancelled");
 			expect(await turn("bridge guidance")).toBe("no hint");
 			expect((await api("PATCH", path, { toolOverrides: { ask_user: true } })).status).toBe(200);
 			expect(await turn("bridge guidance")).toContain("Only ask via pipaya's ask_user");
@@ -280,11 +274,8 @@ describe("skills and instructions in each profile's folder", () => {
 		const path = `/sessions/${id}`;
 		try {
 			await app.sessions.configureSession(id, { toolOverrides: { ask_user: false } });
-			await app.sessions.send(id, { text: "ask permission" });
-			const q = await until(async () => (await api("GET", `/questions?sessionId=${id}`)).json.questions[0], "CLI permission");
-			expect(q.permission).toBe(true);
-			await app.sessions.send(id, { text: "bridge guidance", mode: "follow_up", origin: "peer" });
-			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+			await app.sessions.send(id, { text: "say hello" });
+			expect((await app.sessions.send(id, { text: "bridge guidance", mode: "follow_up", origin: "peer" })).accepted).toBe("follow_up");
 			await until(() => !app.sessions.isRunning(id), "peer prompt");
 			const hint = (await api("GET", `${path}/messages`)).json.messages.at(-1).message.content[0].text;
 			expect(hint).toContain("This is a peer run");

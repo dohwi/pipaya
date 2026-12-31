@@ -199,10 +199,10 @@ export class SessionManager {
 	private deferredRequestKey = new WeakMap<AgentMessage, string>();
 	private editableQueue = new WeakSet<AgentMessage>();
 	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
-	private readonly userPrompts = new WeakSet<AgentMessage>();
+	private readonly cliPrompts = new WeakMap<AgentMessage, "interactive" | "ownerOff">();
 	private readonly automaticTurns = new WeakSet<Live>();
 	private readonly promptOrigins = new WeakMap<AgentMessage, RunOrigin>();
-	private readonly userCliTurns = new WeakSet<Live>();
+	private readonly cliTurns = new WeakMap<Live, "interactive" | "ownerOff">();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
@@ -2704,7 +2704,10 @@ export class SessionManager {
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		const delivery = input[peerDeliveryKey];
 		this.promptOrigins.set(message, origin);
-		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
+		if (live.acp && input[interactivePromptKey] && origin === "user" && !delivery && !question) {
+			// Only this owner message, not its whole run, can carry Off through a queue or retry.
+			this.cliPrompts.set(message, input[ownerPromptKey] && this.approvalMode(id) === "off" ? "ownerOff" : "interactive");
+		}
 		const hops = delivery?.hops;
 		if (delivery?.remote) this.batches.remote.add(message);
 		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
@@ -3430,7 +3433,7 @@ export class SessionManager {
 		live.runId = randomUUID();
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
-		this.userCliTurns.delete(live);
+		this.cliTurns.delete(live);
 		this.automaticTurns.delete(live);
 		live.origin = live.promptOrigin = origin;
 		live.unattended = false;
@@ -4284,12 +4287,15 @@ export class SessionManager {
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
-				// Disabling conversational questions must never grant execution rights.
 				denyRequests: () => acp?.cliApproval === "deny",
-				autoAllowOnce: () => {
-					if (live.unattended) return true;
-					if (!this.userCliTurns.has(live) || acp?.explicitAsk) return false;
-					return this.automatic(record.id, live) || (acp?.cliApproval === "once" && this.approvalMode(record.id) !== "always");
+				permissionFallback: () => {
+					if (live.unattended) return "once";
+					const mode = this.approvalMode(record.id);
+					const source = this.cliTurns.get(live);
+					if (live.running && !live.stopCause && source && !acp.explicitAsk && mode !== "always"
+						&& (acp.cliApproval === "once" || (source === "ownerOff" && mode === "off"))) return "once";
+					// Muting a question is not authority to execute it. Never silently upgrade Ask to Allow.
+					return mode !== "always" && this.disabledTools(record.id).includes(ASK_USER_TOOL) ? "deny" : "ask";
 				},
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live, !live.stopCause),
@@ -4443,7 +4449,11 @@ export class SessionManager {
 			const body = firstDelivery ? undefined : (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
 				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
 			const retry = body ? { role: "user" as const, content: body, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } } : undefined;
-			if (retry) this.promptOrigins.set(retry, this.promptOrigins.get(prompt) ?? live.origin);
+			if (retry) {
+				this.promptOrigins.set(retry, this.promptOrigins.get(prompt) ?? live.origin);
+				const source = this.cliPrompts.get(prompt);
+				if (source) this.cliPrompts.set(retry, source);
+			}
 			if (retry && notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
 			acp.handoffOnNextPrompt = (delivered) => {
 				if (retry && delivered !== retry && noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
@@ -5414,8 +5424,9 @@ export class SessionManager {
 				// A queued peer can join a user run. Change guidance on consumption, not on enqueue.
 				if (event.message.role === "user") live.promptOrigin = this.promptOrigins.get(event.message) ?? live.origin;
 				if (live.acp && event.message.role === "user") {
-					if (this.userPrompts.has(event.message)) this.userCliTurns.add(live);
-					else this.userCliTurns.delete(live);
+					const source = this.cliPrompts.get(event.message);
+					if (source) this.cliTurns.set(live, source);
+					else this.cliTurns.delete(live);
 				}
 				// Both pi and ACP emit this synchronously before consuming the user content.
 				this.batches.start(sessionId, event.message);
