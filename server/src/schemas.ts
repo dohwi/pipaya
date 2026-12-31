@@ -460,12 +460,20 @@ export const QuestionRequest = Type.Object({
 	requestedAt: Type.Integer(),
 });
 export const QuestionList = Type.Object({ questions: Type.Array(QuestionRequest) });
+const PrefValue = Type.Union([Type.String({ maxLength: 40 }), Type.Number(), Type.Boolean()]);
+export const DevicePrefDeltas = Type.Array(Type.Object({
+	key: Type.String({ maxLength: 80 }), before: Type.Optional(PrefValue), after: Type.Optional(PrefValue),
+}, { additionalProperties: false }), { maxItems: 200 });
+const SettingsChange = Type.Object({
+	id: Type.Integer(), seq: Type.Integer(), at: Type.Integer(), changes: DevicePrefDeltas,
+});
 const WorkdirChange = Type.Object({
 	actor: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("agent"), Type.Literal("system"), Type.Literal("peer")])),
 	peerId: Type.Optional(Type.String()), peerName: Type.Optional(Type.String()), home: Type.Optional(Type.Boolean()),
 	id: Type.Integer(), seq: Type.Integer(), from: Type.String(), to: Type.String(), back: Type.Boolean(), at: Type.Integer(),
 });
 const detailFields = {
+	settingsChanges: Type.Optional(Type.Array(SettingsChange)),
 	workdirChanges: Type.Optional(Type.Array(WorkdirChange)),
 	status: SessionStatus, usage: Usage,
 	chat: Type.Optional(Type.Object({ questions: Type.Array(QuestionRequest), hasEntries: Type.Boolean(), hasCheckpoints: Type.Boolean() })),
@@ -721,6 +729,7 @@ export const EVENTS: EventDef[] = [
 	{ type: "terminal_updated", persisted: false, description: "A terminal was renamed (sessionId is null)", data: Type.Object({ id: Type.String(), title: Type.String(), cwd: Type.String(), shell: Type.String(), pty: Type.Boolean(), pid: Type.Integer(), createdAt: Type.Integer() }) },
 	{ type: "terminal_closed", persisted: false, description: "A terminal's shell exited or was closed (sessionId is null)", data: Type.Object({ id: Type.String(), exitCode: Type.Union([Type.Integer(), Type.Null()]) }) },
 	{ type: "session_created", persisted: true, description: "A session was created", data: Session },
+	{ type: "app_settings_changed", persisted: true, description: "Agent app settings applied on a device before message seq", data: SettingsChange },
 	{ type: "workdir_changed", persisted: true, description: "Working folder switched before message seq (or at the current tail)", data: WorkdirChange },
 	{ type: "session_updated", persisted: true, description: "Session settings changed", data: Session },
 	{ type: "session_deleted", persisted: true, description: "A session was deleted (sessionId is null)", data: Type.Object({ id: Type.String() }) },

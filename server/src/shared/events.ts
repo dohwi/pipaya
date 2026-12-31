@@ -7,6 +7,7 @@ export const EVENT_TYPES = [
 	"session_created",
 	"session_updated",
 	"workdir_changed",
+	"app_settings_changed",
 	"session_deleted",
 	"session_forked",
 	"group_created",
@@ -84,6 +85,14 @@ export interface PeerEventData {
 	to: string;
 	kind: PeerEventKind;
 	group?: string;
+}
+
+/** A device-confirmed change in the requesting session, never a model message. */
+export interface SettingsChange {
+	id: number;
+	seq: number;
+	at: number;
+	changes: import("./device-prefs.ts").DevicePrefDelta[];
 }
 
 /** A transcript boundary immediately before message `seq`, or at the live tail. */

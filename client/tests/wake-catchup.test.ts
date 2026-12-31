@@ -421,3 +421,23 @@ test("workdir history survives load, duplicate replay, wake races and transcript
 	await chat.catchUp();
 	expect(chat.workdirChanges).toEqual([first, next]);
 });
+
+test("settings load, live replay and wake agree, even when an older snapshot finishes last", async () => {
+	const chat = setup(() => base);
+	const first = { id: 1, seq: 0, at: 1, changes: [{ key: "theme" }] };
+	const next = { ...first, id: 2, seq: 2, at: 2 };
+	const snapshot = { status: base, settingsChanges: [first] };
+	Object.assign(chat["api"], { getSession: async () => snapshot });
+	await chat.load();
+	expect(chat.settingsChanges).toEqual([first]);
+	const wake = chat.catchUp();
+	for (const data of [first, next, next]) chat.apply({ id: data.id, sessionId: chat.id, type: "app_settings_changed", data, ts: data.at });
+	await wake;
+	expect(chat.settingsChanges).toEqual([first, next]);
+	expect(chat.items).toEqual([]);
+	chat.apply({ id: 3, sessionId: chat.id, type: "session_rewound", data: { truncatedFromSeq: 0 }, ts: 4 });
+	expect(chat.settingsChanges).toEqual([first]);
+	Object.assign(chat["api"], { getSession: async () => ({ ...snapshot, settingsChanges: [first, next] }) });
+	await chat.catchUp();
+	expect(chat.settingsChanges).toEqual([first, next]);
+});

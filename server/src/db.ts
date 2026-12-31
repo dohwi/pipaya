@@ -516,6 +516,12 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		addColumn(db, "session_goals", "next_step", "TEXT");
 		addColumn(db, "session_goals", "stop_reason", "TEXT");
 	},
+	`CREATE TABLE IF NOT EXISTS session_settings_changes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		seq INTEGER NOT NULL, changes TEXT NOT NULL, created_at INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS settings_changes_session ON session_settings_changes(session_id, id);`,
 ];
 
 /** Cap WAL file size after checkpointing (8 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

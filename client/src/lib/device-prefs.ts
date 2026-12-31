@@ -3,7 +3,7 @@
  * change with the same setters the Settings screen uses. Free of runes so tests can import it; the live link to the
  * servers is in device-prefs.svelte.ts.
  */
-import { DEVICE_PREF_SPECS, devicePrefChangeProblem, type DevicePrefChange, type DevicePrefKey } from "@shared/device-prefs";
+import { DEVICE_PREF_SPECS, devicePrefChangeProblem, type DevicePrefChange, type DevicePrefKey, type DevicePrefDelta } from "@shared/device-prefs";
 import { getLangPref, languages, setLangPref, translate } from "./i18n";
 import { ACTIONS, DEFAULT_BINDINGS, isActionId, shownBinding, type ActionId } from "./keys";
 import type { FullPreferenceValues } from "./prefs.svelte";
@@ -37,9 +37,8 @@ export interface DevicePrefsReport {
 /** What this device has now, as the server and the agent read it. Labels are in English: an agent reads them. */
 export function buildReport(host: DevicePrefsHost, serverId: string, app?: string): DevicePrefsReport {
 	const full = host.prefs.captureFull();
-	const values: Record<string, unknown> = { ...full, language: getLangPref(), launchDefault: host.launchDefault(serverId) };
 	return {
-		values: Object.fromEntries(Object.entries(values).filter(([k]) => k in DEVICE_PREF_SPECS)),
+		values: Object.fromEntries(Object.entries(currentValues(host, serverId, full)).filter(([k]) => k in DEVICE_PREF_SPECS)),
 		keybindings: ACTIONS.map((a) => ({
 			id: a.id,
 			combo: shownBinding(a.id, host.prefs.bindings, full.sendKey) ?? "",
@@ -56,15 +55,37 @@ export function buildReport(host: DevicePrefsHost, serverId: string, app?: strin
 export interface ApplyResult {
 	applied: string[];
 	skipped: { key: string; reason: string }[];
+	/** Absent for old servers. An empty list means nothing actually changed. */
+	changes?: DevicePrefDelta[];
+}
+
+function currentValues(host: DevicePrefsHost, serverId: string, full = host.prefs.captureFull()): Record<string, unknown> {
+	return { ...full, language: getLangPref(), launchDefault: host.launchDefault(serverId) };
+}
+
+function snapshot(host: DevicePrefsHost, serverId: string): Record<string, unknown> {
+	const values = currentValues(host, serverId);
+	for (const [id, combo] of Object.entries(host.prefs.bindings)) values[`keybindings.${id}`] = combo;
+	return values;
+}
+
+function delta(key: string, before: unknown, after: unknown): DevicePrefDelta[] {
+	if (JSON.stringify(before) === JSON.stringify(after)) return [];
+	const scalar = (v: unknown) => typeof v === "number" || typeof v === "string" || typeof v === "boolean";
+	if (key === "launchDefault" || key.startsWith("keybindings.") || !scalar(before) || !scalar(after)) return [{ key }];
+	return [{ key, before, after }];
 }
 
 /**
  * Apply a change from an agent. Checked again here (the server checked it too) because this device decides what it
  * takes; a value or shortcut this version does not know is skipped with the reason rather than failing the rest.
+ * `trackChanges` also reports what really changed (`changes`) for a server that asks; otherwise the result is as before.
  */
-export function applyDevicePrefChange(host: DevicePrefsHost, serverId: string, change: DevicePrefChange): ApplyResult {
+export function applyDevicePrefChange(host: DevicePrefsHost, serverId: string, change: DevicePrefChange, trackChanges = false): ApplyResult {
 	const out: ApplyResult = { applied: [], skipped: [] };
 	const prefs = host.prefs;
+	const before = trackChanges ? snapshot(host, serverId) : null;
+	const accepted: string[] = [];
 	for (const [key, value] of Object.entries(change.values ?? {})) {
 		if (!(key in DEVICE_PREF_SPECS)) { out.skipped.push({ key, reason: "this app version does not know it" }); continue; }
 		const problem = devicePrefChangeProblem({ values: { [key]: value } });
@@ -86,6 +107,7 @@ export function applyDevicePrefChange(host: DevicePrefsHost, serverId: string, c
 			prefs.applyFull({ [k]: value } as FullPreferenceValues);
 		}
 		out.applied.push(key);
+		accepted.push(k);
 	}
 	const binds = Object.entries(change.keybindings ?? {});
 	if (binds.length) {
@@ -96,7 +118,12 @@ export function applyDevicePrefChange(host: DevicePrefsHost, serverId: string, c
 			const taken = prefs.setBinding(id as ActionId, want);
 			if (want && prefs.bindings[id as ActionId] !== want) { out.skipped.push({ key: `keybindings.${id}`, reason: `${want} belongs to a fixed shortcut` }); continue; }
 			out.applied.push(`keybindings.${id}${taken ? ` (taken from ${taken})` : ""}`);
+			accepted.push(`keybindings.${id}`);
 		}
+	}
+	if (before) {
+		const after = snapshot(host, serverId);
+		out.changes = accepted.flatMap(key => delta(key, before[key], after[key]));
 	}
 	return out;
 }

@@ -1,4 +1,4 @@
-import type { EventType as SharedEventType, WorkdirChange } from "@shared/events";
+import type { EventType as SharedEventType, SettingsChange, WorkdirChange } from "@shared/events";
 import type { GoalStatus, GoalStopReason } from "@shared/goals";
 import { THINKING_LEVELS, type ThinkingLevel } from "@shared/thinking";
 
@@ -612,6 +612,7 @@ export interface RecoveryHead { id: number; count: number }
 
 export interface SessionDetail extends Session {
 	workdirChanges?: WorkdirChange[];
+	settingsChanges?: SettingsChange[];
 	/** Only for view=chat. Older servers omit this, so callers fall back to individual reads. */
 	chat?: { questions: Question[]; hasEntries: boolean; hasCheckpoints: boolean };
 	/** Absent when the session's model is no longer registered. */

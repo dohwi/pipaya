@@ -595,7 +595,7 @@ test("a new chat starts during a profile refresh if the selected CLI account is 
 });
 
 test("a pending folder switch cannot send to or retire the source after navigation, failure or a concurrent edit", async () => {
-	for (const cause of ["navigation", "failure", "edit", "folder-history", "empty"] as const) {
+	for (const cause of ["navigation", "failure", "edit", "folder-history", "settings-history", "empty"] as const) {
 		const { ctx, api, calls } = setup();
 		const state = ctx as any;
 		const link = ctx.link!;
@@ -604,7 +604,7 @@ test("a pending folder switch cannot send to or retire the source after navigati
 		const old = { id: "old", cwd: "/work", model: "m", provider: "p", thinkingLevel: "medium" } as Session;
 		ctx.sessions.push(old);
 		ctx.activeId = old.id;
-		const before = { ready: true, items: [] as string[], workdirChanges: [] as number[] };
+		const before = { ready: true, items: [] as string[], settingsChanges: [] as number[], workdirChanges: [] as number[] };
 		Object.assign(ctx.chats, { old: before });
 		for (const [key, value] of Object.entries({ links: { test: link }, schedules: { of: () => ({ count: 0 }) },
 			effectiveOf: () => old, closeHoldFor: () => null, fail: () => {}, close: (id: string) => closed.push(id),
@@ -622,6 +622,7 @@ test("a pending folder switch cannot send to or retire the source after navigati
 		if (cause === "navigation") ctx.activeId = "elsewhere";
 		if (cause === "edit") before.items.push("new message");
 		if (cause === "folder-history") before.workdirChanges.push(1);
+		if (cause === "settings-history") before.settingsChanges.push(1);
 		slow.resolve({ ...old, id: "new", cwd: "/work/project" });
 		await pending;
 		expect(closed).toEqual(cause === "empty" ? ["old"] : []);

@@ -94,7 +94,7 @@
 	/** The chat whose folder the second line shows: the group's single shown chat, or the open session. */
 	const targetChat = $derived(group ? (crumb && !("shell" in crumb) ? crumb : null) : term ? null : (s ?? null));
 	const renaming = $derived(!!(target && rename.is(target.id)) || !!(groupTarget && rename.is(groupTarget.id)));
-	const freshSession = $derived(!!s && !group && !!app.chat?.ready && !app.chat.loadError && !app.chat.workdirChanges.length && app.chat.items.length === 0);
+	const freshSession = $derived(!!s && !group && !!app.chat?.ready && !app.chat.loadError && !app.chat.workdirChanges.length && !app.chat.settingsChanges.length && app.chat.items.length === 0);
 	const wherePath = $derived(targetChat && !freshSession ? workDir(targetChat) : s ? (app.memberDir(s.id) ?? workDir(s)) : app.workdirAbs);
 	const moved = $derived(!!targetChat?.activeDir && targetChat.activeDir !== targetChat.cwd);
 	let folderButton = $state<HTMLButtonElement>();

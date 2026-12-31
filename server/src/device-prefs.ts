@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { badRequest, conflict, notFound } from "./errors.ts";
-import { devicePrefChangeProblem, type DevicePrefChange } from "./shared/device-prefs.ts";
+import { DEVICE_PREF_SPECS, devicePrefChangeProblem, type DevicePrefChange, type DevicePrefDelta, type DevicePrefKey } from "./shared/device-prefs.ts";
 
 /**
  * Device preferences (theme, shortcuts, language, ...) live on each device, not on the server. So that an agent can
@@ -42,6 +42,7 @@ export interface PendingChange extends DevicePrefChange {
 	by: string;
 	/** Apply without a notice on the device. */
 	quiet?: boolean;
+	trackChanges?: boolean;
 }
 
 export interface ChangeResult {
@@ -50,6 +51,28 @@ export interface ChangeResult {
 	/** What the device applied, and what it left out with the reason. */
 	applied: string[];
 	skipped: { key: string; reason: string }[];
+}
+
+type Ack = Pick<ChangeResult, "applied" | "skipped"> & { changes?: DevicePrefDelta[] };
+
+/** An acknowledgement cannot add arbitrary keys or text to a session. Older devices only confirm keys. */
+function confirmed(p: PendingChange, result: Ack): DevicePrefDelta[] {
+	const applied = new Set(result.applied.map(key => key.split(" (taken from ")[0]));
+	for (const { key } of result.skipped) applied.delete(key);
+	const reported = new Map(result.changes?.map(d => [d.key, d]));
+	const keys = [...Object.keys(p.values ?? {}), ...Object.keys(p.keybindings ?? {}).map(id => `keybindings.${id}`)];
+	return keys.flatMap((key): DevicePrefDelta[] => {
+		if (!applied.has(key)) return [];
+		if (!result.changes) return [{ key }];
+		const d = reported.get(key);
+		if (!d) return [];
+		const kind = Object.hasOwn(DEVICE_PREF_SPECS, key) ? DEVICE_PREF_SPECS[key as DevicePrefKey].kind : undefined;
+		if (!kind || kind === "object" || kind === "launch") return [{ key }];
+		const { before, after } = d;
+		if (before === undefined || after === undefined || before === after) return [];
+		if ([before, after].some(v => devicePrefChangeProblem({ values: { [key]: v } }))) return [];
+		return [{ key, before, after }];
+	});
 }
 
 /** How long a reported device counts as present; it reports again on every connect and every few minutes. */
@@ -63,6 +86,8 @@ export class DevicePrefsStore {
 	private reports = new Map<string, Omit<DevicePrefsEntry, "live" | "focused">>();
 	private owners = new Map<string, string | null>();
 	private pending = new Map<string, PendingChange>();
+	// Server-only: never take a session id from the device or include it in a pending response.
+	private onApplied = new Map<string, (changes: DevicePrefDelta[]) => void>();
 	private results = new Map<string, ChangeResult & { deviceId: string }>();
 	private waiters = new Map<string, Set<(r: ChangeResult | null) => void>>();
 
@@ -137,7 +162,7 @@ export class DevicePrefsStore {
 	}
 
 	/** Queue a change for a device that has reported. Throws 400 on an invalid change, 404 for an unknown device. */
-	request(deviceId: string, change: DevicePrefChange, by: string, quiet = false): PendingChange {
+	request(deviceId: string, change: DevicePrefChange, by: string, quiet = false, onApplied?: (changes: DevicePrefDelta[]) => void): PendingChange {
 		const problem = devicePrefChangeProblem(change);
 		if (problem) throw badRequest(problem);
 		const device = this.get(deviceId);
@@ -155,6 +180,10 @@ export class DevicePrefsStore {
 		if (quiet && this.pendingFor(deviceId).length) throw conflict("a change is already pending for this device");
 		for (const [id, p] of this.pending) if (p.deviceId === deviceId) { this.pending.delete(id); this.settle(id, null); }
 		const entry: PendingChange = { id: randomUUID(), deviceId, createdAt: this.now(), by, ...(change.values ? { values: change.values } : {}), ...(change.keybindings ? { keybindings: change.keybindings } : {}), ...(quiet ? { quiet } : {}) };
+		if (onApplied) {
+			entry.trackChanges = true;
+			this.onApplied.set(entry.id, onApplied);
+		}
 		this.pending.set(entry.id, entry);
 		return entry;
 	}
@@ -171,10 +200,16 @@ export class DevicePrefsStore {
 	}
 
 	/** The device applied (part of) a change. Returns false when no such change waits for it. */
-	acknowledge(deviceId: string, id: string, result: { applied: string[]; skipped: { key: string; reason: string }[] }): boolean {
+	acknowledge(deviceId: string, id: string, result: Ack): boolean {
 		this.sweep();
 		const p = this.pending.get(id);
 		if (!p || p.deviceId !== deviceId) return false;
+		// Commit before consuming the request so a failed write can be retried with the same ack.
+		const record = this.onApplied.get(id);
+		if (record) {
+			const changes = confirmed(p, result);
+			if (changes.length) record(changes);
+		}
 		this.pending.delete(id);
 		const done = { id, at: this.now(), applied: result.applied, skipped: result.skipped, deviceId };
 		this.results.set(id, done);
@@ -210,6 +245,7 @@ export class DevicePrefsStore {
 	}
 
 	private settle(id: string, r: ChangeResult | null) {
+		this.onApplied.delete(id);
 		for (const fn of [...(this.waiters.get(id) ?? [])]) fn(r);
 	}
 }

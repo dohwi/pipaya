@@ -236,8 +236,10 @@ test("evicting a chat aborts its outstanding history prefetch and releases the a
 test("older workdir markers appear with their transcript page", async () => {
 	const { chat } = await setup(false);
 	const change = { id: 1, seq: chat.historyStart - 1, from: "/a", to: "/b", back: false, at: 1 };
+	const setting = { id: 1, seq: change.seq, at: 2, changes: [{ key: "theme" }] };
 	chat.workdirChanges = [change];
-	expect(chat.visibleWorkdirChanges).toEqual([]);
+	chat.settingsChanges = [setting];
+	expect(chat.visibleChanges).toEqual([]);
 	await chat.loadEarlier();
-	expect(chat.visibleWorkdirChanges).toEqual([change]);
+	expect(chat.visibleChanges).toEqual([change, setting]);
 });

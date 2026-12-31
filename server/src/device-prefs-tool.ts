@@ -17,7 +17,7 @@ type Action = (typeof ACTIONS)[number];
 export interface DevicePrefsOps {
 	list(): DevicePrefsEntry[];
 	get(deviceId: string): DevicePrefsEntry | undefined;
-	request(deviceId: string, change: DevicePrefChange): PendingChange;
+	request(deviceId: string, change: DevicePrefChange, sessionId?: string): PendingChange;
 	waitFor(id: string, ms: number, signal?: AbortSignal): Promise<ChangeResult | null>;
 	/** The display name, OS and client a device reported for notifications, when it did. */
 	describe?(deviceId: string): string | undefined;
@@ -105,7 +105,7 @@ export const devicePrefsTool: ToolDef = {
 					}
 					case "set": {
 						const d = pick();
-						const change = ops.request(d.deviceId, { ...(p.values ? { values: p.values } : {}), ...(p.keybindings ? { keybindings: p.keybindings } : {}) });
+						const change = ops.request(d.deviceId, { ...(p.values ? { values: p.values } : {}), ...(p.keybindings ? { keybindings: p.keybindings } : {}) }, ctx?.sessionId);
 						const result = await ops.waitFor(change.id, 15_000, signal);
 						if (!result) return text(`Sent to device ${d.deviceId}, but it did not confirm within 15s (the app may be in the background). It applies the change when it comes back within 5 minutes.`, { action: a, device: d.deviceId, change: change.id, confirmed: false });
 						const lines = [`Device ${d.deviceId} applied: ${result.applied.join(", ") || "nothing"}.`];

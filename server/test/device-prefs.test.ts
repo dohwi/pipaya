@@ -47,6 +47,26 @@ describe("change validation", () => {
 });
 
 describe("store", () => {
+	test("late confirmation records only requested, applied changes; no-op, skipped and repeated acks leave no mark", async () => {
+		const s = new DevicePrefsStore();
+		s.report("d", report());
+		const log: unknown[] = [];
+		const request = () => s.request("d", { values: { theme: "dark", sound: false, terminal: { fontSize: 16 } } }, "agent", false, ds => log.push(ds));
+		const first = request();
+		const ack = { applied: ["theme", "sound", "terminal", "volume"], skipped: [{ key: "sound", reason: "unsupported" }], changes: [
+			{ key: "theme", before: "light", after: "dark" }, { key: "sound", before: true, after: false },
+			{ key: "terminal", before: "untrusted", after: "text" }, { key: "volume", before: 10, after: 20 },
+		] };
+		expect(await s.waitFor(first.id, 1)).toBeNull();
+		expect(s.acknowledge("other", first.id, ack)).toBe(false);
+		expect(log).toEqual([]);
+		expect(s.acknowledge("d", first.id, ack)).toBe(true);
+		expect(s.acknowledge("d", first.id, ack)).toBe(false);
+		s.acknowledge("d", request().id, { ...ack, changes: [] });
+		s.acknowledge("d", request().id, { ...ack, changes: [{ key: "theme", before: "no", after: "dark" }] });
+		s.acknowledge("d", request().id, { applied: ["theme"], skipped: [] }); // legacy client
+		expect(log).toEqual([[ack.changes[0], { key: "terminal" }], [{ key: "theme" }]]);
+	});
 	test("queues for a reported device, rejects fixed/unknown actions and languages it lacks", () => {
 		const s = new DevicePrefsStore();
 		expect(() => s.request("d1", { values: { theme: "dark" } }, "t")).toThrow("not found");
@@ -337,6 +357,33 @@ describe("routes", () => {
 		expect(done.status).toBe(200);
 		expect(done.json.result.applied).toEqual(["theme"]);
 		off();
+	});
+
+	test("app_settings commits a session marker with the ack, not the request or an unrelated API change", async () => {
+		await api("PUT", "/configuration/providers/echo", echoProviderBody("http://127.0.0.1:1/v1"));
+		const session = await app.sessions.create({ provider: "echo", model: ECHO_MODEL.id });
+		const path = `/sessions/${session.id}`;
+		const device = "/device-prefs/marker";
+		await api("PUT", device, report());
+		const tool = devicePrefsTool.create("/", [], app.sessions["toolContext"](session.id));
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "app_settings_changed") seen.push({ sessionId: e.sessionId, data: e.data }); });
+		try {
+			const run = tool.execute("change", { action: "set", device: "marker", values: { theme: "dark" } });
+			const { pending } = (await api("GET", `${device}/changes`)).json;
+			expect(pending).toMatchObject([{ trackChanges: true, by: "agent" }]);
+			expect((await api("GET", path)).json.settingsChanges).toBeUndefined();
+			const changes = [{ key: "theme", before: "system", after: "dark" }];
+			const ack = { applied: ["theme"], skipped: [], changes };
+			expect((await api("POST", `${device}/changes/${pending[0].id}/ack`, ack)).json).toEqual({ ok: true });
+			await run;
+			const manual = (await api("POST", `${device}/changes`, { values: { theme: "dark" } })).json.change;
+			await api("POST", `${device}/changes/${manual.id}/ack`, ack);
+			const markers = (await api("GET", `${path}?view=chat`)).json.settingsChanges;
+			expect(markers).toMatchObject([{ seq: 0, changes }]);
+			expect(seen).toEqual([{ sessionId: session.id, data: markers[0] }]);
+			expect((await api("GET", `${path}/messages`)).json.messages).toEqual([]);
+		} finally { off(); }
 	});
 
 	test("a changed report is announced once, and a quiet change says so to the device", async () => {
