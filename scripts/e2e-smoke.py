@@ -1420,6 +1420,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             composer().press("Enter")
             running_input = page.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
             expect(running_input).to_be_empty()
+            # Empty running draft: measure the visible Stop, not a fading Send or a queued action.
+            bar = page.locator('[data-part="composer.bar"]')
+            expect(bar.locator('.send.stop')).to_be_visible()
+            expect(bar.locator('.slot')).to_have_count(0)
+            assert bar.evaluate("""bar => {
+                const rect = selector => bar.querySelector(selector).getBoundingClientRect();
+                const center = r => r.left + r.width / 2;
+                const [attach, lock] = [...bar.querySelectorAll('.tools > button')].map(b => center(b.getBoundingClientRect()));
+                const logo = rect('.mlogo');
+                return logo.width > 0 && Math.abs(lock - attach - 42) < 0.5 && Math.abs(center(logo) - lock - 42) < 0.5
+                    && Math.abs(rect('.send.stop').left - rect('.mic').right - 8) < 0.5;
+            }"""), "expected 42px tool pitch and 8px between Mic and Stop"
             # Enter variants and Escape in transient controls must not send or stop the chat.
             sid = page.locator('[data-part="pane"][data-pane]').get_attribute('data-pane')
             start = len(requests)
