@@ -1861,7 +1861,7 @@
 		{#key chat}<QueueRecovery {chat} api={app.api} head={chat.queueRecovery} blocked={recoveryBlocked} onrestore={recoverQueueDraft} />{/key}
 	{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
-	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} use:dropTarget={sessionDrop}>
+	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && model?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
 		{#if dragging === "box"}<DropZone />{/if}
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
@@ -2038,7 +2038,7 @@
 	@media (max-height: 480px) {
 		.centered .field-wrap :global(.editor) { min-height: 40px; }
 	}
-	/* Focus uses the caret and a stronger hairline. Keep the blue working border even during input. */
+	/* Focus uses the caret and a stronger hairline. Keep the working border even during input. */
 	.box:focus-within:not(.glow-working) {
 		border-color: var(--text-faint);
 	}

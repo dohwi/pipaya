@@ -29,8 +29,8 @@
 	 * What the user sent: attached pictures and files, who it came from when another session sent it, a quoted answer,
 	 * the text (an extension command's note can fold it), and copy / reply / branch buttons under the bubble.
 	 *
-	 *  working  this is the prompt the agent is busy answering (the bubble has a blue working border)
-	 *  level    the thinking level exposed to bubble extensions
+	 *  working  this is the prompt the agent is busy answering
+	 *  level    the thinking level for the working border and bubble extensions
 	 */
 	let {
 		item,

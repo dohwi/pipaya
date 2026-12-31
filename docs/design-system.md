@@ -102,13 +102,13 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   (`--border` #2b2b30, `--border-strong` #3f3f46). The one exception is `--shadow-overlay` (a light-mode whisper) on a **non-modal** floating
   layer over content: `Select`, `RowMenu`, `SlashMenu`, `SendControls`, `FindBar`, `ExtensionFloating`, `SkillPicker`, `.app-tooltip`. A hairline `inset 0 0 0 1px` ring is not elevation.
   `ui-lint` flags `shadow` and `halo`.
-- **Display → Accent color**: six device presets and an anchored custom color popover (saturation/brightness, hue and hex; Apply saves, dismissal discards) drive `--primary` and `--primary-soft` (blue by default). Show theme-specific swatches with a check and the selected name. Show the exact custom swatch and hex value, adjusting only the applied color for theme contrast. Use the selection for primary buttons (including send, the default queue/steer action and answer submission), links, streaming carets, upload and extension progress, and file, mention and split drop targets. Pair solid fills with `--primary-fg` through hover and press. Keep working indicators blue (`--working`), secondary controls and focus neutral (`--accent`), and `--ok`, `--warn`, `--danger`, brand and syntax palettes independent.
+- **Display → Accent color**: six device presets and an anchored custom color popover (saturation/brightness, hue and hex; Apply saves, dismissal discards) drive `--primary` and `--primary-soft` (blue by default). Show theme-specific swatches with a check and the selected name. Show the exact custom swatch and hex value, adjusting only the applied color for theme contrast. Use the selection for primary buttons (including send, the default queue/steer action and answer submission), links, streaming carets, upload and extension progress, and file, mention and split drop targets. Pair solid fills with `--primary-fg` through hover and press. Keep general activity indicators blue (`--working`), secondary controls and focus neutral (`--accent`), and `--ok`, `--warn`, `--danger`, brand and syntax palettes independent.
 - **Ordinary selection and expansion are neutral.** Use surface, weight or neutral stroke, not `--primary` or `--info`. In account limits, tint the open meter, not the read-only card it came from. Keep activity, links, drop destinations and provider colours distinct.
 - **Focus is an outline, never a halo.** `:focus-visible { outline: 2px solid var(--accent) }`; `outline-offset: 2px` on buttons and switches,
   `-1px` on a bordered input, select, textarea or row (the ring sits on the border: no double border, never clipped by a scrolling parent).
   `input/textarea/select` no longer reset `outline`. No `0 0 0 3px var(--accent-soft)`.
   Exception: the composer box draws no ring. The caret and a 1px `--text-faint` border show focus; while working it keeps the
-  blue `.glow-working` border regardless of the thinking level. Buttons inside it keep their own rings.
+  same `.glow-working` border as when unfocused. Buttons inside it keep their own rings.
 - **Only the user closes the on-screen keyboard.** While it is up, pressing a composer control or a `RowMenu` item keeps the
   text field focused (`use:keepKeyboard`, `lib/focus.ts`), and a script does not move focus to a button (`typingOnTouch`). A closed
   keyboard stays closed. Dialogs still take focus, and the system file picker and camera hide the keyboard themselves.
@@ -126,6 +126,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   `lib/motion.ts` keeps centred dialogs, menus and pane changes within 4px without scaling text. Sheets and swipes follow the gesture.
   Honour both reduced-motion preferences. Use `--ease` for a calm ease-out; no `--ease-spring`, no idle shake, no expanding
   ping ring, no `box-shadow` in a `transition`. "Working" is a steady tinted border (`.glow-working`, no loop) and the logo / pin opacity breath.
+  The composer and active user bubble tint their borders with the thinking level (`--lv`), falling back to `--working` for models without reasoning. During compaction the composer uses `--warn`.
   `ui-lint` flags `motion`.
 
 ### Shared dialog parts (use these, do not re-write the CSS)
@@ -175,7 +176,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   It also carries the activity colour (`working` `--working`, `asking` `--warn`, `done` `--ok`, `failed` `--danger`, idle `--text-faint`) in
   all four places, so a running conversation uses blue in the tab bar exactly as in the sidebar row; a group chip shows its own state even
   while its group is not the open tab.
-  Working always uses theme blue (`--working`, `--working-soft`), never the device accent. This includes handles beside logos, state labels, dots, counts, active goals and graph card rings.
+  General activity status uses theme blue (`--working`, `--working-soft`), never the device accent. This includes handles beside logos, state labels, dots, counts, active goals and graph card rings.
   In a split tab, selection changes only the 1px frame: white on dark, charcoal on light, otherwise the normal border. Keep activity visible in the title bar even when focused. Give the title and handle the same activity colour and use its soft tint behind them. Working uses theme blue regardless of accent or thinking level. Opening a completed or failed pane still marks it read; keep that result in the header until the user leaves the pane or new activity starts. Keep paths, actions, idle headers and terminals neutral.
   The graph view keeps full activity colours on its larger name lines (a chat card's 14px name, a dialog row's 13px name): a
   chat's `@name` takes its state colour on the card, in the detail dialog's chat and call rows, and a running subagent card names its

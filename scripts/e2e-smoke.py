@@ -3575,7 +3575,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(bar.locator('.mode.primary')).to_have_css('background-color', violet)
             expect(pp.locator('.agent.working').first).to_have_css('color', blue)
             box = pane.locator('[data-part="composer.box"].glow-working')
-            expect(box).to_have_css('--glow', pp.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--preset-blue').trim()"))
+            # Typing must not override the thinking-level border with focus or activity blue.
+            expect(box).to_have_attribute("data-level", "medium")
+            expect(box).to_have_css('--glow', pp.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--lv-medium').trim()"))
             pp.wait_for_function("bar => !bar.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)", arg=bar.element_handle())
             for width in (320, 341, 362, 390, 420, 421, 480, 362):
                 pp.set_viewport_size({"width": width, "height": 487})
