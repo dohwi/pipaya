@@ -1,7 +1,7 @@
 import { flushUpdateDrafts } from "./composer/draft-flush";
 import { prepareUpdateWindows } from "./session-windows.svelte";
 import { isTauri, openExternal } from "./tauri";
-import { notificationPlatform } from "./notifications";
+import { attended, notificationPlatform } from "./notifications";
 import { APK_NAME, DOWNLOAD_PREFIX, fetchLatestRelease, isNewer } from "./update-check";
 import { LocalizedError, t } from "./i18n";
 import { serverUpdater } from "./server-update.svelte";
@@ -42,8 +42,8 @@ class Updater {
 	current = $state("");
 	progress = $state(0); // 0..1, 0 while the size is unknown
 	error = $state("");
-	/** Silent startup checks and “later” leave the offer available in settings. */
-	private dismissed = $state("");
+	/** A desktop startup prompt must not mount a focus-taking modal in a background webview. */
+	private prompt = $state<"settings" | "pending" | "open">("settings");
 	auto = $state(localStorage.getItem(AUTO) !== "0");
 	notify = $state(localStorage.getItem(NOTIFY) !== "0");
 	supported = mode() !== "none";
@@ -80,25 +80,32 @@ class Updater {
 	}
 
 	get visible(): boolean {
-		return (this.retrying || this.phase === "restart-error" || this.phase === "available" || this.phase === "downloading" || this.phase === "ready" || this.phase === "ready-install" || this.phase === "install-error") && this.dismissed !== this.version;
+		return (this.retrying || this.phase === "restart-error" || this.phase === "available" || this.phase === "downloading" || this.phase === "ready" || this.phase === "ready-install" || this.phase === "install-error") && this.prompt === "open";
 	}
 
 	setAuto(on: boolean) {
 		this.auto = on;
+		if (!on && this.prompt === "pending") this.dismiss();
 		localStorage.setItem(AUTO, on ? "1" : "0");
 	}
 
 	setNotify(on: boolean) {
 		this.notify = on;
+		if (!on && this.prompt === "pending") this.dismiss();
 		localStorage.setItem(NOTIFY, on ? "1" : "0");
 	}
 
+	/** Focus and visibility can return in either order when restoring from the taskbar. */
+	resumeOffer() {
+		if (this.prompt === "pending" && this.phase === "available" && attended()) this.showOffer();
+	}
+
 	showOffer() {
-		if (this.phase === "available" || this.phase === "ready-install" || this.phase === "install-error") this.dismissed = "";
+		if (this.phase === "available" || this.phase === "ready-install" || this.phase === "install-error") this.prompt = "open";
 	}
 
 	dismiss() {
-		this.dismissed = this.version;
+		this.prompt = "settings";
 	}
 
 	/** Called at every launch: respects the setting; a newer version can be offered silently. */
@@ -146,13 +153,16 @@ class Updater {
 	}
 
 	private found(version: string, manual: boolean) {
-		this.dismissed = manual || (this.auto && this.notify) ? "" : version;
 		this.version = version;
 		this.phase = "available";
+		if (!manual && !(this.auto && this.notify)) this.prompt = "settings";
+		else if (!manual && mode() === "desktop" && !attended()) this.prompt = "pending";
+		else this.prompt = "open";
 	}
 
 	private none() {
 		this.upToDate = true;
+		this.prompt = "settings";
 		this.phase = "idle";
 		this.version = "";
 	}

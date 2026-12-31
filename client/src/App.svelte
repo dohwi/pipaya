@@ -105,14 +105,18 @@
 	// "작업 완료" on what is on screen is read as soon as the user comes back to the window or clicks on it (blank space included).
 	onMount(() => {
 		const seen = () => app.markSeen();
-		const visible = () => document.visibilityState === "visible" && seen();
+		const resume = () => {
+			if (document.visibilityState !== "visible") return;
+			seen();
+			updater.resumeOffer();
+		};
 		window.addEventListener("pointerdown", seen, true);
-		window.addEventListener("focus", seen);
-		document.addEventListener("visibilitychange", visible);
+		window.addEventListener("focus", resume);
+		document.addEventListener("visibilitychange", resume);
 		return () => {
 			window.removeEventListener("pointerdown", seen, true);
-			window.removeEventListener("focus", seen);
-			document.removeEventListener("visibilitychange", visible);
+			window.removeEventListener("focus", resume);
+			document.removeEventListener("visibilitychange", resume);
 		};
 	});
 
