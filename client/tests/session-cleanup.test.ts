@@ -308,6 +308,22 @@ describe("handleOpenServerEvent lifecycle cleanup callbacks", () => {
 		expect(fullDropped).toEqual(["g1"]);
 	});
 
+	test("silent recovery applies completion and questions without ringing or showing old notices", () => {
+		const { ctx } = makeCtx();
+		const alerts: string[] = [];
+		ctx.cue = k => alerts.push(k);
+		ctx.announce = (id, k) => alerts.push(`${id}:${k}`);
+		ctx.running.a = true;
+		const done = { type: "run_finished", sessionId: "a", id: 1, ts: 1, data: { status: "ok" } } as PipayaEvent;
+		handleOpenServerEvent(ctx, done, true);
+		handleOpenServerEvent(ctx, { ...done, type: "question_requested", sessionId: "b", data: {} }, true);
+		expect(ctx.running.a).toBe(false);
+		expect(ctx.awaiting.b).toBe(1);
+		expect(alerts).toEqual([]);
+		handleOpenServerEvent(ctx, { ...done, id: 2 });
+		expect(alerts).toEqual(["done", "a:done"]);
+	});
+
 	test("cueBackgroundEvent suppresses ok done cue while an active goal is running, but still reports errors", () => {
 		const cues: string[] = [];
 		const announced: string[] = [];

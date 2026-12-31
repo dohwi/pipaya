@@ -254,7 +254,6 @@ export function applyLinkEvent(d: LinkData, e: PipayaEvent, onUnknownCompaction?
 			if (sid) {
 				d.running[sid] = true;
 				delete d.compacting[sid];
-				delete d.failed[sid];
 			}
 			break;
 		case "run_finished":

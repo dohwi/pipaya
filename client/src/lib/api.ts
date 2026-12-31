@@ -273,6 +273,8 @@ export const CALL_METHOD_TIMEOUT_MS = 35_000;
 export const TRANSCRIBE_TIMEOUT_MS = 90_000;
 export const DEFAULT_STREAM_OPEN_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
+/** Don't treat a burst of buffered events as fresh alerts on a suspended phone. */
+const STREAM_BACKLOG_MS = 5_000;
 
 /**
  * Compute the request timeout for `POST /sessions/:id/messages`. Plain text gets 30 s; large base64 images/files
@@ -1495,7 +1497,7 @@ export class Api {
 	 * because a dropped stream also loses live-only deltas and needs a full resync rather than a replay.
 	 */
 	subscribe(
-		handlers: { onEvent: (e: PipayaEvent) => void; onOpen?: () => void; onError?: () => void; onReset?: () => void },
+		handlers: { onEvent: (e: PipayaEvent, backlogged: boolean) => void; onOpen?: () => void; onError?: () => void; onReset?: () => void },
 		after: number,
 	): EventSubscription {
 		let dead = false;
@@ -1555,8 +1557,18 @@ export class Api {
 			void this.req<{ sent: boolean }>("POST", "/events/probe", { stream, nonce }, this.combineSignals(signal, ctl.signal))
 				.then((r) => { if (!r?.sent) finish(false); }, abort);
 		});
-		const onPing = () => {
+		// The first ping precedes history and uses the same clock as event.ts. The smallest
+		// observed offset also detects frames buffered on a suspended (but still live) socket;
+		// a batch of delayed pings must not reset that baseline on wake.
+		let openedAt = 0;
+		let offset = Infinity;
+		const onPing = (m?: MessageEvent) => {
 			if (dead) return;
+			const ts = Number(m?.data);
+			if (Number.isFinite(ts) && ts > 0) {
+				openedAt ||= ts;
+				offset = Math.min(offset, Date.now() - ts);
+			}
 			watchdogArmed = true;
 			touchIdle();
 		};
@@ -1564,7 +1576,9 @@ export class Api {
 			if (dead) return;
 			touchIdle();
 			try {
-				handlers.onEvent(JSON.parse(m.data) as PipayaEvent);
+				const e = JSON.parse(m.data) as PipayaEvent;
+				const delayed = Date.now() - e.ts - (Number.isFinite(offset) ? offset : 0) > STREAM_BACKLOG_MS;
+				handlers.onEvent(e, e.ts < openedAt || delayed);
 			} catch {
 				/* ignore malformed frame */
 			}

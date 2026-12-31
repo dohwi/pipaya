@@ -25,7 +25,7 @@ Paths are relative to `client/`.
 
 ## Update prompts
 
-Checking on launch and showing a new-version dialog are separate device preferences. Silent offers stay in Advanced settings. Only a completed check can report that the app is up to date. Installation requires confirmation even when the offer was opened from settings. If installation fails, checking again fetches a fresh offer without installing it. If only relaunch fails, the app asks for a manual restart instead of offering another installation.
+Checking on launch and showing a new-version dialog are separate device preferences. If the desktop check finishes in the background, the dialog waits until the main window is both visible and focused. This keeps the dialog from taking focus in a hidden or minimized webview. Silent or dismissed offers stay in Advanced settings. Only a completed check can report that the app is up to date. Installation requires confirmation even when the offer was opened from settings. If installation fails, checking again fetches a fresh offer without installing it. If only relaunch fails, the app asks for a manual restart instead of offering another installation.
 
 ## Starting the server
 

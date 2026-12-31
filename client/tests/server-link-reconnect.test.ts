@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
+import { applyLinkEvent } from "../src/lib/server-link-model";
 import { ApiError } from "../src/lib/api";
 import { chatRecovered, invalidateChat, recoverChat } from "../src/lib/chat-recovery";
 import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
@@ -509,6 +510,52 @@ describe("foreground recovery", () => {
 			expect(link.online).toBe(true);
 			expect(counts()).toEqual({ probes: 1, closed: 1, activityReads: 1 });
 			expect(ready).toEqual([true]);
+		} finally { link.stop(); }
+	});
+
+	test("a long phone return recovers unread marks without replacing a responsive stream", async () => {
+		const { link, api, finish, counts } = setup(true);
+		Object.assign(api, { activity: async () => ({ sessions: [], unread: [{ sessionId: "a", kind: "done" }] }) });
+		try {
+			const wake = link.resume(true, false, true);
+			finish(true);
+			await wake;
+			expect(link.data.unread).toEqual({ a: true });
+			expect(counts().closed).toBe(0);
+		} finally { link.stop(); }
+	});
+
+	test("replay racing both activity reads recovers missed marks and keeps newer live reads", async () => {
+		const { link, state, api, streams } = setup(true);
+		const snapshot = { sessions: [], unread: [
+			{ sessionId: "a", kind: "done" }, { sessionId: "b", kind: "failed" }, { sessionId: "c", kind: "done" },
+		] };
+		const silent: boolean[] = [];
+		state.hooks.event = (_: unknown, e: Parameters<typeof applyLinkEvent>[1], quiet: boolean) => {
+			silent.push(quiet);
+			applyLinkEvent(link.data, e);
+		};
+		Object.assign(api, {
+			eventHead: async () => ({ latestId: 43, activity: snapshot }),
+			activity: async () => {
+				for (const [sessionId, kind] of [["c", null], ["d", "done"]]) {
+					state.receive({ id: 0, type: "session_unread", sessionId: null, data: { sessionId, kind } });
+				}
+				return snapshot;
+			},
+		});
+		try {
+			await link.resume(true, true);
+			streams[0]!.onOpen!();
+			state.receive({ id: 41, type: "run_finished", sessionId: "a", data: { status: "ok" } }, true);
+			await Bun.sleep(0);
+			state.receive({ id: 42, type: "run_started", sessionId: "b", data: {} }, true);
+			state.receive({ id: 43, type: "run_finished", sessionId: "b", data: { status: "error" } }, true);
+			state.receive({ id: 44, type: "question_requested", sessionId: "new", data: {} });
+			expect(silent).toEqual([true, false, false, true, true, false]);
+			expect(link.data.unread).toEqual({ a: true, d: true });
+			expect(link.data.failed).toEqual({ b: true });
+			expect(link.data.awaiting.new).toBe(1);
 		} finally { link.stop(); }
 	});
 
