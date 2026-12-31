@@ -2164,19 +2164,16 @@
 	.locked.stacked .draft-content, .locked.stacked .unlock {
 		grid-area: 1 / 1 / 2 / 2;
 	}
-	.tools, .send-slot {
+	.tools, .send-slot, .end-actions {
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: var(--composer-action-gap);
+	}
+	.tools, .send-slot {
 		min-width: 0;
 		transition: opacity var(--motion-normal) var(--ease-std);
 	}
-	/* Keep Mic and the filled action together without changing the gaps inside the send stack. */
 	.end-actions {
-		--composer-mic-gap: max(8px, var(--composer-action-gap));
-		display: flex;
-		align-items: center;
-		gap: var(--composer-mic-gap);
 		flex: none;
 	}
 	/* Only the built-in folded Send lends its place to the mic. Both keep their layout width. */
@@ -2184,7 +2181,7 @@
 		transition: translate var(--motion-fast) var(--ease-std);
 	}
 	.end-actions:has(> .send-slot :global(.slot.folded)) > :global(.voice) {
-		translate: calc(100% + var(--composer-mic-gap));
+		translate: calc(100% + var(--composer-action-gap));
 		z-index: 1; /* keep the mic clickable above the inert send slot */
 	}
 	@media (prefers-reduced-motion: reduce) {
@@ -2275,6 +2272,7 @@
 	}
 	.bar {
 		--composer-action-gap: 4px;
+		--composer-logo-inset: 11px; /* 38px actions: (38 - 16) / 2 */
 		display: flex;
 		align-items: center;
 		gap: var(--composer-action-gap);
@@ -2325,7 +2323,8 @@
 		}
 	}
 	@container (max-width: 340px) {
-		/* Match the 32px end control's center while preserving the 38px attach target. */
+		/* Attach stays 38px. Its extra 3px toward the logo comes out of the 32px action's 8px inset. */
+		.bar { --composer-logo-inset: 5px; }
 		.bar:has(> .tools) { padding-inline-start: 1px; }
 		.tools > :global(.iconbtn:first-child) { outline-offset: -2px; }
 	}
