@@ -93,12 +93,31 @@
 			transform: scale(1);
 		}
 	}
-	@media (prefers-reduced-motion: reduce) {
-		.painting,
-		.sheen,
-		.mark,
-		.ring::before {
-			animation: none;
+	/* Only the mark signals progress under reduced motion. Override the global
+	   duration and iteration limits here, without moving or scaling the mark. */
+	@keyframes pulse {
+		0%,
+		100% {
+			opacity: 0.95;
 		}
+		50% {
+			opacity: 0.5;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.sheen,
+		.ring::before {
+			display: none;
+		}
+		.mark {
+			animation: pulse 3.2s ease-in-out infinite !important;
+		}
+	}
+	:global(html[data-reduced-motion="true"]) .sheen,
+	:global(html[data-reduced-motion="true"]) .ring::before {
+		display: none;
+	}
+	:global(html[data-reduced-motion="true"]) .mark {
+		animation: pulse 3.2s ease-in-out infinite !important;
 	}
 </style>
