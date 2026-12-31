@@ -28,7 +28,7 @@
 		line-height: 16px; /* whole-pixel line box centred by the row: the handle's ink centre lands on the title's (centre line, not baseline) */
 	}
 	.working {
-		color: var(--info);
+		color: var(--working);
 	}
 	.asking {
 		color: var(--warn);

@@ -1152,7 +1152,7 @@
 		border-radius: var(--radius-pill);
 	}
 	.md :global(button.wd-mention[data-activity="working"]::before) {
-		background: var(--info);
+		background: var(--working);
 		animation: wd-dot-pulse var(--anim-working-duration) var(--anim-working-ease) infinite;
 	}
 	.md :global(button.wd-mention[data-activity="asking"]::before) {

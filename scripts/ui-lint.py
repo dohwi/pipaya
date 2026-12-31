@@ -17,6 +17,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   shadow    box-shadow: var(--shadow | --shadow-soft | --shadow-sm | --shadow-up) or a literal elevation: hybrid zero-shadow, the only
             elevation is var(--shadow-overlay) on a light non-modal overlay (a hairline `inset 0 0 0 1px` ring is not elevation)
   quiet-ui  neutral routine feedback and controls
+  working   agent activity uses its own blue, independent of the device accent
   info-ring a blue information outline used as selection or focus instead of a neutral control state
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
@@ -196,6 +197,10 @@ def main():
                     if abs(int(m.group(1))) > 9:
                         (allowed if ok else hits).append((where, "z-index", line.strip()))
             nc = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
+            for m in re.finditer(r'''(?:\.(?:[\w-]+-)?working\b|\[data-activity=["']working["']\])[^{}]*\{([^{}]*)\}''', nc):
+                if re.search(r"var\(--(?:info|accent)(?:-soft)?\)", m[1]):
+                    line_no = offset + nc[:m.start()].count("\n") + 1
+                    hits.append((f"{f.relative_to(ROOT)}:{line_no}", "working", "Use --working, not the device accent"))
             # Blocking dialogs share the global scrim, including its reduced-transparency fallback.
             if f.suffix == ".svelte" and re.search(r"\bbackdrop-filter\s*:\s*blur\(", nc) and f.name != "Lightbox.svelte":
                 hits.append((str(f.relative_to(ROOT)), "backdrop", "use the shared .modal-scrim for blocking dialogs"))

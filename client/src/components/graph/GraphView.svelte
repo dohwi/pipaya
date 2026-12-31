@@ -1856,12 +1856,12 @@
 	}
 	/*
 	 * A card at work: a light runs round its border (a conic gradient behind a transparent border, turning on the
-	 * registered --ring-a), in the colour of the line it sits on: green for a chat, blue for a subagent. No glow
+	 * registered --ring-a), in working blue for both chats and subagents. No glow
 	 * around it (a blurred halo read as decoration). A chat waiting for an answer holds a steady amber ring, no running light.
 	 */
 	.card.working,
 	.card.asking {
-		--ring: var(--ok);
+		--ring: var(--working);
 		border-color: transparent;
 		background:
 			linear-gradient(var(--bg), var(--bg)) padding-box,
@@ -1875,9 +1875,6 @@
 				)
 				border-box;
 		animation: ring-turn 4.8s linear infinite;
-	}
-	.card.subagent.working {
-		--ring: var(--info);
 	}
 	.card.asking {
 		--ring: var(--warn);
@@ -1918,7 +1915,7 @@
 	.card.ghost {
 		pointer-events: none;
 	}
-	.computing { color: var(--info); }
+	.computing { color: var(--working); }
 	.lead {
 		position: relative;
 		grid-row: 1 / 3;
@@ -1949,7 +1946,7 @@
 		color: var(--danger);
 	}
 	.run .lead {
-		color: var(--info);
+		color: var(--working);
 		animation: pulse var(--anim-working-duration) var(--anim-working-ease) infinite;
 	}
 	.nm {
@@ -2064,7 +2061,7 @@
 	.title.dated { grid-column: 2; }
 	/* a chat's `@name` takes its badge's state colour, as the handle does in the sidebar, the tabs and the strip (Handle) */
 	.working .nm.who {
-		color: var(--info);
+		color: var(--working);
 	}
 	.asking .nm.who {
 		color: var(--warn);
@@ -2120,7 +2117,7 @@
 		min-width: 0;
 		flex: 0 1 auto;
 		font-weight: 600;
-		color: var(--info);
+		color: var(--working);
 	}
 	.doing b.by + .what {
 		flex: none;

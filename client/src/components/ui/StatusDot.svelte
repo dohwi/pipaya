@@ -10,7 +10,7 @@
 		pulse = false,
 		size = 8,
 	}: {
-		tone?: "neutral" | "ok" | "warn" | "danger" | "accent" | "info";
+		tone?: "neutral" | "ok" | "warn" | "danger" | "accent" | "info" | "working";
 		pulse?: boolean;
 		size?: number;
 	} = $props();
@@ -24,6 +24,9 @@
 		display: inline-block;
 		border-radius: 50%;
 		background: var(--dot, var(--text-faint));
+	}
+	.working {
+		--dot: var(--working);
 	}
 	.info {
 		--dot: var(--info);

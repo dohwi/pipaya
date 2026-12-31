@@ -281,7 +281,7 @@
 		color: var(--accent);
 	}
 	/* a session that is working / asking / done / failed: its name takes the same colour as its status elsewhere */
-	.n.act-info { color: var(--info); }
+	.n.act-working { color: var(--working); }
 	.n.act-warn { color: var(--warn); }
 	.n.act-ok { color: var(--ok); }
 	.n.act-danger { color: var(--danger); }

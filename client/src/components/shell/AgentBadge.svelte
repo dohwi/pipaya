@@ -60,7 +60,7 @@
 		color: inherit;
 	}
 	.working {
-		color: var(--info);
+		color: var(--working);
 	}
 	.asking {
 		color: var(--warn);

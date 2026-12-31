@@ -24,7 +24,7 @@ Display → Chat appearance / Footer and Input → Open chat / Terminal start co
 
 | Key | Values |
 |---|---|
-| `accentColor` | `"blue"` (default), `"teal"`, `"green"`, `"violet"`, `"rose"`, `"mono"` or a custom `"#RRGGBB"`. Display → Accent color. Applies to working sessions, links and progress, not primary buttons or success/warning/error colours. |
+| `accentColor` | `"blue"` (default), `"teal"`, `"green"`, `"violet"`, `"rose"`, `"mono"` or a custom `"#RRGGBB"`. Display → Accent color. Applies to links and progress, not primary buttons or activity colours. Working stays blue. |
 | `theme` | `"system"`, `"dark"`, `"light"` |
 | `language` | `"system"` or a tag the device lists under "Languages it can show" (`"ko"`, `"en"`, or a language-pack tag) |
 | `sound` · `volume` | boolean · 0–200 (100 = base loudness) |

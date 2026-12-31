@@ -251,7 +251,7 @@
 						>
 							<div class="top">
 								{#if x.kind === "group"}
-									<span class="ico"><Icon name="columns" />{#if st !== "idle"}<Pin tone={ACTIVITY_TONE[st] === "neutral" ? "danger" : ACTIVITY_TONE[st]} pulse={st === "working"} ping={st === "asking"} />{/if}{#if pinned(x.id)}<PinMark />{/if}</span>
+									<span class="ico"><Icon name="columns" />{#if st !== "idle"}<Pin tone={ACTIVITY_TONE[st]} pulse={st === "working"} ping={st === "asking"} />{/if}{#if pinned(x.id)}<PinMark />{/if}</span>
 								{:else if x.kind === "terminal"}
 									<span class="ico"><Icon name="terminal" />{#if pinned(x.id)}<PinMark />{/if}</span>
 								{:else}
@@ -562,7 +562,7 @@
 		stroke-width: 2;
 	}
 	.state.working {
-		color: var(--text);
+		color: var(--working);
 	}
 	.state.asking {
 		color: var(--warn);

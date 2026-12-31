@@ -523,7 +523,7 @@
 		color: var(--danger);
 	}
 	.run {
-		color: var(--info);
+		color: var(--working);
 	}
 	.model {
 		display: flex;
@@ -602,7 +602,7 @@
 	}
 	/* a chat's `@name` in its badge's state colour, as the Handle shows it everywhere else */
 	.row .nm.who.working {
-		color: var(--info);
+		color: var(--working);
 	}
 	.row .nm.who.asking {
 		color: var(--warn);
