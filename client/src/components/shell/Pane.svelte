@@ -106,7 +106,16 @@
 	const restoring = $derived(!id && (!app.serverId || app.restoringPane));
 	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
 	const centered = $derived(!restoring && !isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.workdirChanges.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
-	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
+	const activity = $derived(id && !isTerm ? activityOf(app, id) : "idle");
+	// Opening a pane acknowledges done/failed. Keep the result in this header for the visit,
+	// without keeping the session unread or masking the next run.
+	let result = $state<"done" | "failed" | null>(null);
+	$effect.pre(() => {
+		if (!grouped) return;
+		if (activity === "done" || activity === "failed") result = activity;
+		else if (activity !== "idle" || id !== app.activeId) result = null;
+	});
+	const headerActivity = $derived(grouped && id === app.activeId && activity === "idle" && result ? result : activity);
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session, extensions.labelOf(id))) : undefined);
 
@@ -173,7 +182,7 @@
 
 <!-- Capture moves focus between panes; the background menu is a shortcut to existing commands. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" use:spaceMenu data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} class:finished={grouped && !focused && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+<section class="pane" use:spaceMenu data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} data-activity={grouped ? headerActivity : undefined} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
 	{#if results && showingResults}
 		{#key results}<Lazy load={loadResults} target={results} onclose={() => (app.ui.resultsDialog = null)} />{/key}
 	{/if}
@@ -198,7 +207,7 @@
 			{#if isTerm}
 				<span class="ticon"><Icon name="terminal" /></span>
 			{:else}
-				<AgentBadge {id} {state} size={16} />
+				<AgentBadge {id} state={headerActivity} size={16} />
 			{/if}
 			{#if rename.is(id)}
 				<InlineRenameField
@@ -216,7 +225,7 @@
 				<span class="t">{term.title}{#if app.terminalSupport}<span class="os mono">{platformName(app.terminalSupport.platform)}</span>{/if}</span>
 				<span class="cwd mono" data-tip={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 				{:else}
-				{#snippet label()}{#if tag}<span class="who mono {state}" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
+				{#snippet label()}{#if tag}<span class="who mono" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
 				<span class="t" use:marquee={`${tag?.text ?? ""}${session ? sessionTitle(session.title) : ""}`}><span class="track"><span class="mq">{@render label()}</span><span class="dup" aria-hidden="true">{@render label()}</span></span></span>
 				{#if session}<span class="cwd mono" data-tip={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
 				{/if}
@@ -323,13 +332,23 @@
 		overflow: hidden;
 	}
 	.pane.focused {
-		border-color: var(--text-faint);
+		border-color: var(--accent-hover);
 	}
-	.pane.finished .bar {
+	.pane[data-activity="working"] .bar {
+		--pane-activity: var(--working);
+		background: var(--working-soft);
+	}
+	.pane[data-activity="asking"] .bar {
+		--pane-activity: var(--warn);
+		background: var(--warn-soft);
+	}
+	.pane[data-activity="done"] .bar {
+		--pane-activity: var(--ok);
 		background: var(--ok-soft);
 	}
-	.pane.finished .t {
-		color: var(--ok);
+	.pane[data-activity="failed"] .bar {
+		--pane-activity: var(--danger);
+		background: var(--danger-soft);
 	}
 	.bar {
 		flex: none;
@@ -410,21 +429,12 @@
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		font-weight: 500;
-		color: var(--text-dim);
+		color: var(--pane-activity, var(--text-dim));
 	}
 	.who {
 		margin-right: 4px;
 		font-size: var(--fs-2xs);
-		color: var(--text-dim);
 		font-weight: 700;
-	}
-	.who.working { color: var(--working); }
-	.who.asking { color: var(--warn); }
-	.who.done { color: var(--ok); }
-	.who.failed { color: var(--danger); }
-	.focused .t {
-		font-weight: 600;
-		color: var(--text);
 	}
 	/* a title that does not fit flows by while the pane is focused, looping back to its start */
 	.t .track {
