@@ -116,6 +116,19 @@ def check_guide(page):
     assert all(ink(i, y) for i in range(x+5, x+10)), 'missing final elbow'
     assert not any(ink(x, j) for j in range(y+2, round(chat['y'] + chat['height']))), 'guide extends into chat'
 
+    # At fractional zoom a snapped 1px border and a -1px layout offset can differ by a device pixel.
+    page.evaluate('demo.prefs.setUiScale(170)')
+    children = page.locator('.dirblock.nested')
+    expect(children).to_have_count(2)
+    image = Image.open(BytesIO(page.screenshot())).convert('RGB')
+    for row in children.all():
+        guide = row.locator('.guide').bounding_box()
+        heading = row.locator('.dir').bounding_box()
+        x = round(guide['x'])
+        y = round(heading['y'] + heading['height']/2)
+        assert ink(x, y-18) and ink(x, y-10), 'elbow detached from folder guide'
+        assert not ink(x-1, y-10), 'elbow protrudes left of folder guide'
+
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
