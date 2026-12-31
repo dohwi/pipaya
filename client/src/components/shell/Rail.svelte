@@ -208,7 +208,6 @@
 		const entry = manual ? manualEntry(sec, b.root) : undefined;
 		const dir = projectHomeDir({
 			root: b.root,
-			parent: b.parent,
 			dirs: b.dirs,
 			repos: repos(sec),
 			manualDirs: entry?.dirs ?? [],
@@ -272,16 +271,16 @@
 	{@const cur = projectCur(sv, b.dirs)}
 	{@const folded = !projectExpandedInRail(sv, b.dirs)}
 	{@const manual = isManualRoot(b.root) || !!b.manual}
-	{@const lbl = projectLabel({ root: b.root, parent: b.parent, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
+	{@const lbl = projectLabel({ root: b.root, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
 	{@const face = manual ? { id: b.root, name: lbl.name, seed: lbl.name } : faceOf(sec, b.root, b.root)}
 	{#snippet projectIcon(size: number)}
-		<ProjectMark {...face} custom={app.links[sec.server.id]?.sidebarIcons?.[b.root]} server={sec.server.id} dirs={manual || b.parent ? [] : b.dirs} fallback="repo" {size} />
+		<ProjectMark {...face} custom={app.links[sec.server.id]?.sidebarIcons?.[b.root]} server={sec.server.id} dirs={manual ? [] : b.dirs} fallback="repo" {size} />
 	{/snippet}
 	{@const total = dirsTotal(b.dirs)}
 	{@const st = dirsState(b.dirs, sec.state)}
 	{@const pcount = dirsCount(b.dirs, sec.state, st)}
 	{@const shown = projectShown(sv, sec.server.id, b.root, b.dirs)}
-	{@const shownPath = manual ? "" : tilde(gitDisplayRoot(b.root, b.dirs, repos(sec)), home(sec))}
+	{@const shownPath = manual ? "" : tilde(b.inline ? b.dirs[0]!.path : gitDisplayRoot(b.root, b.dirs, repos(sec)), home(sec))}
 	{@const ptitle = `${lbl.name}${shownPath && shownPath !== lbl.name ? ` · ${shownPath}` : ""}${total ? ` · ${t("탭 모두 보기")}` : ""}${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
 	{#if folded}
 		<button
@@ -312,7 +311,7 @@
 				{@render projectIcon(20)}
 			</button>
 			{#each b.dirs as d (d.path)}
-				{@render dirBtn(sec, d, true, { git: !manual && !b.parent, shown })}
+				{@render dirBtn(sec, d, true, { git: !manual, shown })}
 			{/each}
 		</div>
 	{/if}

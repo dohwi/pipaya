@@ -1,6 +1,6 @@
 import { tabPanes, type DirBlock } from "./nav";
 import { projectKey, type SidebarBlock } from "./projects";
-import { groupKey, nestKey } from "./sidebar-model";
+import { groupKey, hiddenByFolder, nestKey } from "./sidebar-model";
 
 /** One server as the sidebar lists it. `hidden`: the whole band is unreadable (offline, refused) or not loaded yet. */
 export interface StepServer {
@@ -106,7 +106,7 @@ export function stepRowTarget(
 				}
 				continue;
 			}
-			pushDirRows(rows, s.id, b.dir, off, folded, dirFolded, anchor, outsideSplit);
+			pushDirRows(rows, s.id, b.dir, off || hiddenByFolder(b, s.id, folded), folded, dirFolded, anchor, outsideSplit);
 		}
 	}
 	if (!rows.length) return null;
@@ -164,7 +164,7 @@ export function stepWorkspaceTarget(
 				continue;
 			}
 			const panes = b.dir.tabs.flatMap((t) => tabPanes(t));
-			if (panes.length) blocks.push({ server: s.id, panes, hidden: off, dir: b.dir.path });
+			if (panes.length) blocks.push({ server: s.id, panes, hidden: off || hiddenByFolder(b, s.id, folded), dir: b.dir.path });
 			else if (anchor && anchor.server === s.id && anchor.dir === b.dir.path) {
 				blocks.push({ server: s.id, panes: [], hidden: true, dir: b.dir.path });
 			}

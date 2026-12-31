@@ -26,7 +26,7 @@
 	import RowTitle from "./RowTitle.svelte";
 	import TabRow from "./TabRow.svelte";
 
-	/** A conversation: the model's logo (it takes the state colour and a dot while working, asking, done or failed), an extension's label, its title.
+	/** A conversation: the agent logo and its activity state, an optional extension label and its title.
 	 * `under`: listed under the one that made it, so it names the branch it works on instead of its maker. `kids`: the ones listed under it. */
 	let { n, x, drop, member = false, under = false, kids = [] }: { n: SidebarNode; x: Session; drop: DropOpts; member?: boolean; under?: boolean; kids?: readonly Session[] } = $props();
 
@@ -55,7 +55,10 @@
 </script>
 
 {#snippet body(pinned: boolean)}
-	<span class="lead"><AgentBadge id={x.id} server={n.server.id} state={st} size={16} />{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
+	<span class="lead">
+		<AgentBadge id={x.id} server={n.server.id} state={st} size={16} selected={active} />
+		{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}
+	</span>
 	<span class="copy" class:identified={!!label}>
 		{#if label}<span class="handle"><Handle text={label.text} state={st} /></span>{/if}
 		<span class="details">

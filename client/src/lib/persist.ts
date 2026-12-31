@@ -48,7 +48,7 @@ export const K = {
   voiceDuckMedia: "pipaya.voice.duckMedia", // lower other media volume while voice input (STT) is recording: true | false
   voiceDuckLevel: "pipaya.voice.duckLevel", // target media volume percent (0-80) while voice input is recording
   settingsFold: "pipaya.settings.fold", // settings sections folded or unfolded by the user: { <tabId>: true (folded) | false }
-  folded: "pipaya.folded", // sidebar tree nodes collapsed: "<serverId>", "project\u0000<serverId>\u0000<root>", "group\u0000<groupId>"
+  folded: "pipaya.folded", // sidebar tree nodes collapsed: "<serverId>", "project\u0000<serverId>\u0000<root>", "branch\u0000<serverId>\u0000<path>", "group\u0000<groupId>"
   openDirs: "pipaya.opendirs", // sidebar folders opened to list their tabs (folders start folded): ["<serverId>\u0000<workdir>", ...]
   pendingTreeFolds: "pipaya.pendingtreefolds", // pre-tree folder paths awaiting local fold carry-over by server
   foldedProjectDirs: "pipaya.foldedprojdirs", // folders inside a project folded by hand (they start open): ["<serverId>\u0000<workdir>", ...]

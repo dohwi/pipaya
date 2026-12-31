@@ -67,11 +67,19 @@ export function treeKeys(node: HTMLElement) {
 		const fold = foldOf(row);
 		const open = fold?.getAttribute("aria-expanded") === "true";
 		const block = header ? blockOf(row) : null;
-		const firstChild = header && block ? rows.findIndex((r, i) => i > index && block.contains(r)) : -1;
+		let firstChild = header && block ? rows.findIndex((r, i) => i > index && block.contains(r)) : -1;
 		// the header of the closest block around this row (for a header: the block around its own block)
 		const BLOCK = ".dirblock, .projblock, .grp, .srv";
 		let around = (header ? blockOf(row)?.parentElement : row)?.closest(BLOCK);
 		let parentRow: HTMLElement | undefined;
+		// A plain section's subheadings are DOM siblings, never a chain of folders.
+		if (block?.matches(".dirblock.nested")) {
+			let prev = block.previousElementSibling;
+			while (prev?.matches(".dirblock.nested")) prev = prev.previousElementSibling;
+			if (prev?.matches(".dirblock")) parentRow = rows.find(r => r.parentElement === prev && r.matches(HEAD));
+		} else if (firstChild < 0 && block?.matches(".dirblock") && block.nextElementSibling?.matches(".dirblock.nested")) {
+			firstChild = rows.findIndex(r => r.parentElement === block.nextElementSibling && r.matches(HEAD));
+		}
 		// an open split tab has no header row: go on to the folder around it
 		for (; around && !parentRow; around = around.parentElement?.closest(BLOCK)) parentRow = rows.find((r) => r.matches(HEAD) && blockOf(r) === around);
 		const parent = parentRow && parentRow !== row ? rows.indexOf(parentRow) : -1;

@@ -331,7 +331,7 @@
 				{:else if x.kind === "terminal"}
 					<span class="ico"><Icon name="terminal" />{#if pinned}<PinMark />{/if}</span>
 				{:else}
-					<span class="ico"><AgentBadge id={x.id} state={st} size={16} />{#if pinned && !app.goals.of(app.serverId, x.id)}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
+					<span class="ico"><AgentBadge id={x.id} state={st} size={16} selected={on} />{#if pinned && !app.goals.of(app.serverId, x.id)}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
 				{/if}
 				{#if rename.is(x.id)}
 					<InlineRenameField

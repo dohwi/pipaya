@@ -115,7 +115,7 @@ const strMap = (v: unknown): Record<string, string> =>
  * the opened ones are listed instead (`openDirs`). Old folder entries would only hide rows from the previous / next walk.
  */
 export function withoutDirKeys(keys: string[]): string[] {
-  return keys.filter((k) => !k.includes("\u0000") || k.startsWith("group\u0000") || k.startsWith("project\u0000") || k.startsWith("new\u0000"));
+  return keys.filter((k) => !k.includes("\u0000") || k.startsWith("group\u0000") || k.startsWith("branch\u0000") || k.startsWith("project\u0000") || k.startsWith("new\u0000"));
 }
 
 export class SidebarState {
@@ -129,7 +129,7 @@ export class SidebarState {
   dockCollapsed = $state(read<boolean>(K.dock, false));
   /** The width the user dragged to, or null: follow `--sidebar-w` (app.css, or an extension theme). See `shownWidth`. */
   width = $state<number | null>(storedWidth(read<unknown>(K.sidebarW, null)));
-  /** Folded servers, projects and split tabs. Folders are kept apart (`openDirs`): they start folded instead. */
+  /** Folded servers, projects, folder branches and split tabs. Folders are kept apart (`openDirs`): they start folded instead. */
   folded = $state<string[]>(withoutDirKeys(read<string[]>(K.folded, [])));
   /**
    * Folders opened to list their tabs, by `dirKey`. Folders start folded: the tab bar lists the open folder's tabs, so the
@@ -881,7 +881,7 @@ export class SidebarState {
       return [next, true];
     };
 
-    const nextFolded = this.folded.filter((k) => k !== serverId && !k.startsWith(projPrefix) && !k.startsWith(prefix));
+    const nextFolded = this.folded.filter((k) => k !== serverId && !k.startsWith(projPrefix) && !k.startsWith(`branch\u0000${prefix}`) && !k.startsWith(prefix));
     if (nextFolded.length !== this.folded.length) { this.folded = nextFolded; write(K.folded, this.folded); }
     const nextOpenDirs = this.openDirs.filter((k) => !k.startsWith(prefix));
     if (nextOpenDirs.length !== this.openDirs.length) { this.openDirs = nextOpenDirs; write(K.openDirs, this.openDirs); }

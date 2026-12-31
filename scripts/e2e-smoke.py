@@ -3381,7 +3381,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(mark).to_have_text("Q")
 
         def parent_folder_rail():
-            # The same non-git folder must keep its icon when a parent header appears.
+            # Siblings stay separate. A real parent can fold them without taking their icons or tabs.
             parent = work / "data/workspace/rail-demo"
             folder = parent / "team-tools"
             folder.mkdir(parents=True, exist_ok=True)
@@ -3392,14 +3392,66 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA rail", "cwd": str(folder)})
                 api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": {"text": "Z"}})
                 group = page.locator(f'[data-part="sidebar"] [data-block="project:{parent}"]')
-                child = group.locator(".dirblock .dirtoggle")
+                row = page.locator(f'[data-part="sidebar"] [data-block="dir:{folder}"]')
+                child = row.locator(".dirtoggle")
                 expect(child.locator(".tile")).to_have_text("Z")
-                expect(group.locator(".proj .dirnew")).to_have_count(0)
+                expect(group).to_have_count(0)
+                sibling = parent / "team-docs"
+                sibling.mkdir(exist_ok=True)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA sibling", "cwd": str(sibling)})
+                sibling_row = page.locator(f'[data-part="sidebar"] [data-block="dir:{sibling}"]')
+                expect(sibling_row).to_be_visible()
+                expect(group).to_have_count(0)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA parent", "cwd": str(parent)})
+                parent_row = page.locator(f'[data-part="sidebar"] [data-block="dir:{parent}"]')
+                expect(row).to_have_class(re.compile(r"\bnested\b"))
+                expect(sibling_row).to_have_class(re.compile(r"\bnested\b"))
+                expect(group).to_have_count(0)
+                header = parent_row.locator(".dir")
+                header.hover()
+                expect(header.locator(".dirnew:not(.listbtn)")).to_have_css("opacity", "1")
+                header.locator(".dirfold").click()
+                expect(row).to_have_count(0)
+                expect(sibling_row).to_have_count(0)
+                header.locator(".dirfold").click()
+                expect(child.locator(".tile")).to_have_text("Z")
+                if row.locator(".dirfold").get_attribute("aria-expanded") != "true":
+                    child.press("ArrowRight")
+                expect(row.locator(".item .lead").first).to_be_visible()
+                # One child step only. A deeper path uses a relative heading, not another indent.
+                deep = folder / "lib/icons"
+                deep.mkdir(parents=True, exist_ok=True)
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA deep", "cwd": str(deep)})
+                sub = page.locator(f'[data-part="sidebar"] [data-block="dir:{deep}"]')
+                expect(sub.locator(".prefix")).to_have_text("lib/")
+                expect(sub.locator(".leaf")).to_have_text("icons")
+                expect(sub.locator(".dirtoggle")).to_have_accessible_name(re.compile(r"team-tools/lib/icons"))
+                sub.locator(".dirtoggle").press("ArrowRight")
+                expect(sub.locator(".item .lead").first).to_be_visible()
+                xs = [block.locator(".item .lead").first.bounding_box()["x"] for block in (parent_row, row, sub)]
+                assert abs(xs[1] - xs[0] - 20) < 0.5 and abs(xs[2] - xs[1]) < 0.5, xs
+                expect(parent_row.locator(".trunk")).to_have_count(1)
+                expect(sub.locator(".guide")).to_have_count(1)
+                # An expanded last folder ends the guide at its heading, not at a chat.
+                assert sub.evaluate("""row => {
+                    const guide = row.querySelector('.guide');
+                    const line = guide.getBoundingClientRect();
+                    const elbow = getComputedStyle(guide, '::after');
+                    const heading = row.querySelector('.dir').getBoundingClientRect();
+                    const end = line.top + parseFloat(elbow.top) + parseFloat(elbow.height);
+                    return line.bottom <= end && Math.abs(end - (heading.top + heading.bottom) / 2) < 1;
+                }""")
+                plus_x = [block.locator(".dirnew:not(.listbtn)").bounding_box()["x"] for block in (parent_row, row, sub)]
+                assert max(plus_x) - min(plus_x) < 0.5, plus_x
+                child.press("ArrowLeft")
+                expect(sub.locator(".item .lead").first).to_be_visible()
+                child.press("ArrowLeft")
+                expect(header.locator(".dirtoggle")).to_be_focused()
                 child.click()
-                rail = page.locator('[data-part="rail"] .agent.member[aria-label^="team-tools"]')
+                rail = page.locator('[data-part="rail"] .agent.dir[aria-label^="team-tools"]')
                 expect(rail.locator(".tile")).to_have_text("Z")
                 api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": None})
-                expect(rail.locator(".ini")).to_have_text("TT")
+                expect(rail.locator(".tile")).to_have_text("T")
             finally:
                 page.unroute(api_base + "/fs/repos", no_repo)
 
@@ -3679,7 +3731,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
-            step("e6p. parent-group folder icon matches the rail", parent_folder_rail)
+            step("e6p. listed folders nest once and keep their rail icons", parent_folder_rail)
             step("e7. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None

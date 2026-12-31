@@ -507,6 +507,13 @@ export function foldAllSidebar(collapse: boolean, serverId?: string) {
     for (let b = active.closest(".projblock, .dirblock"); b; b = b.parentElement?.closest(".projblock, .dirblock") ?? null) {
       if (b.querySelector(":scope > .fold")?.contains(active)) block = b;
     }
+    // Path rows are siblings in the DOM. A nested header itself also disappears on collapse.
+    const nested = active.closest<HTMLElement>(".dirblock.nested");
+    if (nested && (!serverId || serverId === nested.dataset.server)) {
+      let root = nested.previousElementSibling;
+      while (root?.matches(".dirblock.nested")) root = root.previousElementSibling;
+      if (root?.matches(".dirblock")) block = root;
+    }
   }
   const changed = collapse ? app.collapseAllSidebar(serverId) : app.expandAllSidebar(serverId);
   if (changed && block) {

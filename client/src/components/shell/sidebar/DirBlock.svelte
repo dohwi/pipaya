@@ -3,27 +3,22 @@
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
 	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
-	import { dirPaneCount, tabPanes, tabTree, type Tab } from "../../../lib/nav";
+	import { dirPaneCount, tabPanes } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
 	import { dropTarget } from "../../../lib/dnd.svelte";
 	import type { DirBlock as Dir } from "../../../lib/nav";
-	import { asWorkdir, dirKey, parentPath } from "../../../lib/sidebar-model";
+	import { asWorkdir, branchKey, dirKey, parentPath } from "../../../lib/sidebar-model";
+	import FolderTabs from "./FolderTabs.svelte";
 	import { branchLabel } from "../../../lib/projects";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
-	import type { Session } from "../../../lib/types";
-	import type { TerminalInfo } from "../../../lib/terminal";
 	import Icon from "../../ui/Icon.svelte";
 	import InlineRenameField from "../../ui/InlineRenameField.svelte";
 	import PinMark from "../../ui/PinMark.svelte";
-	import GroupBlock from "./GroupBlock.svelte";
 	import ListButton from "./ListButton.svelte";
-	import NestBlock from "./NestBlock.svelte";
 	import NewButton from "./NewButton.svelte";
 	import ProjectMark from "./ProjectMark.svelte";
 	import { folderIcon } from "@shared/sidebar-icons";
 	import { markOf } from "../../../lib/project-icons.svelte";
-	import SessionRow from "./SessionRow.svelte";
-	import TerminalRow from "./TerminalRow.svelte";
 
 	/**
 	 * One folder of a server: its header (fold, name, "+") and, once opened, its tabs. Folders start folded: the tab bar
@@ -33,27 +28,36 @@
 	 * reorder folders, and a split-tab pane dropped on it steps out of its group.
 	 */
 	/** `inProject`: listed under a project header; "git" names the folder by its branch, "manual" (hand-made) by its own label */
-	let { n, d, inProject = false }: { n: SidebarNode; d: Dir; inProject?: false | "git" | "manual" } = $props();
+	let { n, d, inProject = false, section, descendants, afterLine }: { n: SidebarNode; d: Dir; inProject?: false | "git" | "manual"; section?: string; descendants?: Dir[]; afterLine?: string } = $props();
 
 	const sb = getSidebarCtx();
 	const key = $derived(dirKey(n.server.id, d.path));
-	const folded = $derived(sb.isDirFolded(key, !!inProject));
+	const branchFold = $derived(branchKey(n.server.id, d.path));
+	const folded = $derived(descendants ? sb.isFolded(branchFold) : sb.isDirFolded(key, !!inProject));
+	const foldLabel = $derived(descendants ? (folded ? t("펼치기") : t("접기")) : (folded ? t("탭 펼치기") : t("탭 접기")));
+	function toggle() {
+		if (descendants) app.sidebar.toggleFolded(branchFold);
+		else app.sidebar.toggleDir(key, !!inProject);
+	}
 	/** Inside a project: the folder is named by the branch checked out there (a project lists one repository's worktrees) */
 	const repo = $derived(inProject === "git" ? n.repos[d.path] ?? null : null);
 	const branch = $derived(repo ? branchLabel(d.path, repo) : null);
 	/** The folder whose tabs the tab bar shows */
 	/** (while the tab bar lists its whole project, the project's row is the open one instead) */
-	const cur = $derived(!app.graphOpen && n.current && d.path === (app.activeTab?.dir.path ?? app.workdirAbs) && !(inProject && app.stripDirs.length > 1));
+	const activePath = $derived(app.activeTab?.dir.path ?? app.workdirAbs);
+	const cur = $derived(!app.graphOpen && n.current && (d.path === activePath || !!(folded && descendants?.some(child => child.path === activePath))) && !(inProject && app.stripDirs.length > 1));
 	const mark = $derived(sb.marks.blockMark(`dir:${d.path}`, n.server.id));
 	const pinned = $derived(app.sidebar.isPinned(n.server.id, d.path));
-	const label = $derived(sb.shortLabel(n, d.path));
+	const siblings = $derived(n.folderLabels.get(d.path));
+	const sub = $derived(siblings?.subsection);
+	const label = $derived(sub?.full ?? sb.shortLabel(n, d.path));
 	const face = $derived(markOf(d.path, n.repos[d.path]?.root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
 	const custom = $derived(folderIcon(app.links[n.server.id]?.sidebarIcons ?? {}, d.path, n.repos[d.path]));
 	const parent = $derived(sb.pretty(n, d.path));
-	const usesBranch = $derived(Boolean(branch && !app.sidebar.dirName(n.server.id, d.path)));
+	const alias = $derived(app.sidebar.dirName(n.server.id, d.path));
+	const usesBranch = $derived(Boolean(branch && !alias));
 	/** What shows dim after the name: the path above it, without the part the name already says */
 	const above = $derived(parentPath(d.path, n.home, usesBranch ? branch!.name : label));
-	const siblings = $derived(n.folderLabels.get(d.path));
 	const peerAboves = $derived(siblings?.parents.filter(p => p.path !== d.path).map(p => p.above) ?? []);
 	const peerBranchNames = $derived(siblings?.branchNames.filter(name => name !== branch?.name) ?? []);
 	const branchNameHints = $derived(
@@ -62,35 +66,51 @@
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
 	/** The most urgent state among the folder's tabs: tints the count while folded */
-	const dstate = $derived(activitySummary(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
-	const dcount = $derived(dirPaneCount(d));
-	const dropOf = (tab: Tab) => ({ accepts: (id: string) => n.current && id !== tab.id, hover: sb.tabHover(n, d, tab), drop: sb.tabDropAt(n, d, tab) });
+	const counted = $derived(folded && descendants ? [d, ...descendants] : [d]);
+	const dstate = $derived(activitySummary(counted.flatMap(dir => dir.tabs.flatMap(x => tabPanes(x))).map(id => sb.stateOfId(n, id))));
+	const dcount = $derived(counted.reduce((count, dir) => count + dirPaneCount(dir), 0));
 	/** No tabs inside: keep the chevron's column for alignment, but hide the arrow and never mount an empty fold block */
 	const empty = $derived(d.tabs.length === 0);
 </script>
 
+{#snippet folderMark()}
+	<span class="dicon">
+		{#if inProject === "git" || ((inProject || section) && !custom)}
+			<Icon name={branch ? "fork" : "folder"} />
+		{:else}
+			<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />
+		{/if}
+		{#if pinned}<PinMark />{/if}
+	</span>
+{/snippet}
+
 <!-- A drop and drag target for folders; the folder toggle inside is a real button. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="dirblock" class:inproj={!!inProject} data-block={`dir:${d.path}`} data-server={n.server.id} class:carried={mark.carried} class:before={mark.before} class:after={mark.after}>
+<div class="dirblock" class:nested={!!section} class:subhead={!!section || !!inProject} class:inproj={!!inProject} data-block={`dir:${d.path}`} data-server={n.server.id} class:carried={mark.carried} class:before={mark.before} class:after={afterLine ? afterLine === d.path : mark.after} class:sectionAfter={!!section && afterLine === d.path && !mark.after}>
+	{#if section || inProject}
+		<span class="guide" aria-hidden="true"></span>
+	{:else if descendants && !folded}
+		<span class="trunk" aria-hidden="true"></span>
+	{/if}
 	<div
 		class="dir grabbable"
 		class:folded
-		class:empty
+		class:empty={empty && !descendants}
 		class:cur
 		class:over={sb.marks.over(key) || mark.over}
 		use:dropTarget={{ accepts: sb.acceptsOnDir(n, d.path), hover: sb.hover(key), drop: sb.dropOnDir(n, d.path) }}
 		use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: d.path, paths: n.paths, disabled: n.dirs.length < 2 && n.blocks.length < 2, menu: (pt) => sb.headMenuAt(pt, n, d.path, key) }}
 	>
-		{#if empty}
+		{#if empty && !descendants}
 			<span class="dirfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
 		{:else}
-			<button class="dirfold" onclick={() => app.sidebar.toggleDir(key, !!inProject)} aria-expanded={!folded} aria-label={folded ? t("탭 펼치기") : t("탭 접기")} data-tip={folded ? t("탭 펼치기") : t("탭 접기")}>
+			<button class="dirfold" onclick={toggle} aria-expanded={!folded} aria-label={descendants || sub ? `${label} · ${foldLabel}` : foldLabel} data-tip={foldLabel}>
 				<span class="chev" class:folded><Icon name="chevron-down" /></span>
 			</button>
 		{/if}
 		{#if sb.dirRename.is(key)}
 			<div class="dirtoggle">
-				<span class="dicon">{#if inProject === "git" || (inProject && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				{@render folderMark()}
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -105,8 +125,8 @@
 				</span>
 			</div>
 		{:else}
-			<button class="dirtoggle wide" onclick={() => (d.tabs.length ? app.openDir(n.server.id, d.path) : undefined)} aria-disabled={empty ? "true" : undefined} aria-current={cur ? "true" : undefined} data-tip={parent}>
-				<span class="dicon">{#if inProject === "git" || (inProject && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+			<button class="dirtoggle wide" onclick={() => d.tabs.length ? app.openDir(n.server.id, d.path) : descendants ? toggle() : undefined} aria-disabled={empty && !descendants ? "true" : undefined} aria-current={cur ? "true" : undefined} data-tip={parent}>
+				{@render folderMark()}
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->
@@ -114,6 +134,12 @@
 						{#if branch.sub}
 							<span class="dparent mono" use:tail={branch.sub}></span>
 						{/if}
+					{:else if sub}
+						<span class="sr-only">{alias ? `${label} · ${parent}` : parent}</span>
+						<span class="dname relative" aria-hidden="true">
+							{#if sub.prefix}<span class="prefix">{sub.prefix}</span>{/if}
+							<span class="leaf">{sub.name}</span>
+						</span>
 					{:else}
 						<span class="dname">{label}</span>
 					{/if}
@@ -125,22 +151,11 @@
 			</button>
 		{/if}
 		<ListButton serverId={n.server.id} filter={{ cwd: d.path }} name={t("닫은 대화 목록")} tip={t("이 폴더의 닫은 대화 목록")} />
-		<NewButton {n} workdir={asWorkdir(d.path, n.root)} {key} name={parent} tip={t("이 폴더에서 새 대화 또는 터미널")} />
+		<NewButton {n} historyCwd={d.path} workdir={asWorkdir(d.path, n.root)} {key} name={parent} tip={t("이 폴더에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded && !empty}
 		<div class="fold" transition:folderFold>
-			{#each tabTree(d.tabs) as { tab, nested } (tab.id)}
-				{@const drop = dropOf(tab)}
-				{#if tab.kind === "session" && nested.length}
-					<NestBlock {n} x={tab} {nested} {dropOf} />
-				{:else if tab.kind === "session"}
-					<SessionRow {n} x={tab.session} {drop} />
-				{:else if tab.kind === "terminal"}
-					<TerminalRow {n} x={tab.terminal} {drop} />
-				{:else}
-					<GroupBlock {n} g={tab.group} members={tab.members as (Session | TerminalInfo)[]} {drop} {nested} {dropOf} />
-				{/if}
-			{/each}
+			<FolderTabs {n} {d} />
 		</div>
 	{/if}
 </div>
@@ -172,8 +187,9 @@
 	.fold:has(> :global(.tab:only-child)) {
 		align-content: unsafe center;
 	}
-	/* An open folder keeps 8px before the next block (this 4px + the next header's 4px). */
-	.dirblock:not(.inproj):not(:last-child) > .fold {
+	/* Separate the last chat from the next heading, inside the fold so the guide stays continuous.
+	   A new top-level heading adds its own 4px; a sibling subsection adds none. */
+	.dirblock:not(:last-child) > .fold {
 		padding-bottom: 4px;
 	}
 	.dir.grabbable {
@@ -188,17 +204,16 @@
 	.dirblock.before::before,
 	.dirblock.after::after {
 		left: 0;
-		right: 0; /* ends at the card content edge (8px inside the row highlight, matching docs/design-system.md) */
-	}
-	.dirblock.inproj.before::before,
-	.dirblock.inproj.after::after {
-		left: 20px; /* align with the indented folder row */
+		right: 0; /* ends at the section content edge (8px inside the row highlight, matching docs/design-system.md) */
 	}
 	.dirblock.before::before {
 		top: -5px; /* centres the 6px drop-line cap in the 4px gap above the block */
 	}
 	.dirblock.after::after {
 		bottom: -5px; /* centres the 6px drop-line cap in the 4px gap below the block */
+	}
+	.dirblock.sectionAfter::after {
+		left: -20px; /* a whole-section drop belongs on the parent axis */
 	}
 	.dirblock.inproj.before::before {
 		top: -3px; /* centres the 6px drop-line cap on the 0px seam between project folders */
@@ -239,8 +254,7 @@
 	.dir.cur .dname {
 		font-weight: 700;
 	}
-	/* folded, the list button is hidden, so the toggle runs to the "+" and its count takes the column it gives up: x 256 on a mouse
-	   (the "+" is out of the flow there), x 236 on touch (the "+" keeps x 256, so the count lands on the list column) — both measured */
+	/* On a folded folder the count uses the remaining space before the touch action. */
 	.dir.folded .dirtoggle {
 		padding-right: 0;
 	}
@@ -324,20 +338,90 @@
 		height: 40px;
 	}
 	}
-	/* a folder inside a project: one step in, under the project's icon (x 48 -> chevron, x 68 -> branch icon) */
-	.dirblock.inproj > .dir {
+	/* One step for the entire child block. A deeper path changes only its label. */
+	.dirblock.subhead {
+		margin-left: 20px;
+	}
+	/* The guide runs from the parent chevron (x 28) to each child chevron (x 48).
+	   Keep it independent of the folding body and the drag insertion lines. */
+	.guide,
+	.trunk {
+		--mid: 16px; /* half the header height */
+		--bridge: 0px;
+		position: absolute;
+		z-index: 1; /* above opaque row hover washes, below drag indicators */
+		pointer-events: none;
+		border-left: 1px solid var(--tree-line);
+		bottom: 0;
+	}
+	.trunk {
+		left: 11px; /* parent chevron centre relative to the 17px content edge */
+		top: calc(var(--mid) + 12px);
+	}
+	.guide {
+		left: -9px; /* same axis after the single 20px step */
+		top: calc(-1 * var(--bridge));
+		height: calc(var(--mid) + var(--bridge) - 4px); /* stop at the folder elbow, regardless of its chats */
+	}
+	.dirblock:has(+ :global(.dirblock.subhead)) > .guide {
+		height: auto;
+	}
+	.guide::after {
+		content: "";
+		position: absolute;
+		left: -1px; /* share the trunk stroke */
+		top: calc(var(--mid) + var(--bridge) - 8px);
+		height: 8px;
+		width: 10px;
+		border-left: 1px solid var(--tree-line);
+		border-bottom: 1px solid var(--tree-line);
+		border-bottom-left-radius: var(--radius-xs);
+	}
+	@media (pointer: coarse) {
+		.guide, .trunk { --mid: 20px; }
+	}
+	.dirblock.subhead > .dir {
 		margin-top: 0;
-		margin-left: 20px; /* the 20px column step; a margin, so the highlight starts at the folder's own column, not the project's */
 	}
-	.dirblock.inproj:first-child > .dir {
-		margin-top: 1px; /* rows sit 1px apart, like .item */
+	.dirblock:not(.subhead) .dirtoggle {
+		color: var(--text);
 	}
-	.dirblock.inproj .dname.mono {
+	.dirblock:not(.subhead) .dir:not(.cur) .dname {
+		font-weight: 600;
+	}
+	.dirblock.subhead .dname {
 		font-size: var(--fs-xs);
-		font-weight: 500;
 	}
-	.dirblock.inproj .dir.cur .dname.mono {
-		font-weight: 700;
+	/* Preserve the leaf and give only the remaining width to its path. */
+	.relative {
+		--context-min: min(32px, 40%);
+		display: flex;
+		align-items: baseline;
+	}
+	.relative .prefix,
+	.relative .leaf {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.relative .prefix {
+		color: var(--text-faint);
+		font-weight: 400;
+		min-width: var(--context-min);
+	}
+	.relative .leaf {
+		flex-shrink: 0;
+		max-width: 100%;
+		font-weight: inherit;
+		color: inherit;
+	}
+	.prefix + .leaf {
+		max-width: calc(100% - var(--context-min));
+	}
+	.dirblock.subhead .dicon {
+		color: var(--text-dim);
+	}
+	.dirblock.inproj:first-child > .guide {
+		--bridge: calc(var(--mid) - 12px); /* start 12px below the project chevron */
 	}
 	@media (hover: hover) {
 	.dir.folded {
@@ -354,7 +438,7 @@
 	.dir.folded .cbadge {
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	.dir.folded:global([data-hovered]) .cbadge,
+	.dir.folded:is(:global([data-hovered]), :has(:global(:focus-visible))) .cbadge,
 	.dir.folded:has(:global(.dirnew.on)) .cbadge {
 		opacity: 0;
 	}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { indexFolderLabels, indexProjectLabels } from "../src/lib/sidebar-labels";
+import { indexFolderLabels, indexProjectLabels, subsectionLabel } from "../src/lib/sidebar-labels";
 import type { SidebarBlock } from "../src/lib/projects";
 
 const dir = (path: string) => ({ path, tabs: [] });
@@ -50,4 +50,62 @@ test("project names are indexed once, with aliases but without manual or standal
 	expect(index.get(roots[1]!)!.parents).toBe(index.get(roots[0]!)!.parents);
 	expect(index.get(roots[2]!)!.parents).toHaveLength(1);
 	expect(index.get("manual:custom")).toEqual({ name: "src/app0", parents: [], manual });
+});
+
+test("a nested row reads as its concise path below the top listed ancestor, not as its whole path", () => {
+	// `/x/lab` is listed too, yet the header above is `/x`: one sheet of `x` names a place once
+	expect(subsectionLabel("/x/lab/icons", "/x")).toBe("lab/icons");
+	expect(subsectionLabel("/x/lab/icons", "/x/lab")).toBe("icons");
+	expect(subsectionLabel("/x/lab/icons", "/")).toBe("x/lab/icons");
+	expect(subsectionLabel("/x/a/b/c", "/x")).toBe("a/b/c");
+	expect(subsectionLabel("C:\\x\\lab\\icons", "C:\\x")).toBe("lab/icons");
+});
+
+test("a folder outside the ancestor falls back to its alias, else its own last name", () => {
+	expect(subsectionLabel("/other/lab/icons", "/x")).toBe("icons");
+	expect(subsectionLabel("/other/lab/icons", "/x", "Icons")).toBe("Icons");
+	expect(subsectionLabel("/x/lab/icons", "/x/lab/icons", "Icons")).toBe("Icons");
+	expect(subsectionLabel("/", "/x")).toBe("/");
+});
+
+test("the alias replaces the leaf only, keeping the relative parent", () => {
+	expect(subsectionLabel("/x/lab/icons", "/x", "Icons")).toBe("lab/Icons");
+	expect(subsectionLabel("/x/lab/icons", "/x", "lab/Icons")).toBe("lab/Icons");
+	expect(subsectionLabel("/x/lab/icons", "/x", " ")).toBe("lab/icons");
+	expect(subsectionLabel("/x/icons", "/x", "Icons")).toBe("Icons");
+	expect(subsectionLabel("/x/lab/icons", "/x", "lab\\Icons")).toBe("lab/Icons");
+});
+
+test("prefixes, trailing slashes, Windows case, UNC and root never confuse the ancestor", () => {
+	expect(subsectionLabel("/xylophone/lab", "/x")).toBe("lab");
+	expect(subsectionLabel("/x/lab/", "/x/")).toBe("lab");
+	expect(subsectionLabel("/x", "/x/")).toBe("x");
+	expect(subsectionLabel("C:\\Work\\Lab\\Icons", "c:\\work")).toBe("Lab/Icons");
+	expect(subsectionLabel("C:\\work\\lab", "C:\\Work\\Lab")).toBe("lab");
+	expect(subsectionLabel("C:\\work\\lab", "/x")).toBe("lab");
+	expect(subsectionLabel("\\\\host\\share\\lab\\icons", "\\\\HOST\\Share")).toBe("lab/icons");
+	expect(subsectionLabel("\\\\host\\share\\lab\\icons", "//host/share/lab")).toBe("icons");
+	expect(subsectionLabel("/lab/icons", "/")).toBe("lab/icons");
+	expect(subsectionLabel("/", "/")).toBe("/");
+	expect(subsectionLabel("", "/x")).toBe("");
+});
+
+const nested = (section: string, path: string): SidebarBlock => ({ kind: "dir", dir: dir(`${section}/${path}`), section });
+
+test("a section shows only the nearest parent unless the result would be ambiguous", () => {
+	const rows = [nested("/x", "draw"), nested("/x", "lab/icons/tools"), nested("/x", "web/ui/preview"), nested("/x", "app/ui/preview"), nested("/y", "lab/web/ui/preview")];
+	const labels = indexFolderLabels(rows, {}, undefined, () => undefined);
+	expect(labels.get("/x/draw")?.subsection).toEqual({ full: "draw", prefix: "", name: "draw" });
+	expect(labels.get("/x/lab/icons/tools")?.subsection).toEqual({ full: "lab/icons/tools", prefix: "icons/", name: "tools" });
+	expect(labels.get("/x/web/ui/preview")?.subsection?.prefix).toBe("web/ui/");
+	expect(labels.get("/x/app/ui/preview")?.subsection?.prefix).toBe("app/ui/");
+	expect(labels.get("/y/lab/web/ui/preview")?.subsection?.prefix).toBe("ui/");
+});
+
+test("shared aliases keep the real names without leaking into other sections or standalone labels", () => {
+	const labels = indexFolderLabels([nested("/w", "one"), nested("/w", "two"), nested("/z", "one"), { kind: "dir", dir: dir("/other/one") }], {}, undefined, () => "문서");
+	expect(labels.get("/w/one")?.subsection).toEqual({ full: "문서", prefix: "one · ", name: "문서" });
+	expect(labels.get("/w/two")?.subsection?.prefix).toBe("two · ");
+	expect(labels.get("/z/one")?.subsection?.prefix).toBe("");
+	expect(labels.get("/other/one")?.parents).toHaveLength(1);
 });

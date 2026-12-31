@@ -82,6 +82,21 @@ describe("resolveDirDrop", () => {
 		expect(resolveDirDrop({ blocks, repos, dragPath: "/r-2", hit: { kind: "dir", path: "/r-1" }, y: 105, headerRect: RECT })).toEqual({ id: "dir:/r-1", place: "before" });
 	});
 
+	test("dragging a sole inline checkout within its own header never opts out of Git", () => {
+		const root = "/repo", dragPath = "/checkout";
+		const repos = { [dragPath]: repo(root, dragPath, "dev") };
+		const blocks: SidebarBlock[] = [{ kind: "project", root, dirs: [dir(dragPath)], inline: true }, { kind: "dir", dir: dir("/other") }];
+		for (const folded of [false, true]) {
+			for (const y of [102, 116, 130, 140]) {
+				expect(resolveDirDrop({ blocks, repos, dragPath, hit: { kind: "project", root, folded, atBottom: true }, y, headerRect: RECT })).toBeNull();
+			}
+		}
+		const ctx = { blocks, repos, overrides: {}, dirOrder: [dragPath, "/other"], labelOf: String, projectNameOf: String };
+		for (const place of ["before", "after", "over"] as const) {
+			expect(applyDirDrop(ctx, dragPath, { id: `project:${root}`, place })).toBeNull();
+		}
+	});
+
 	test("project header hit-testing distinguishes folded vs expanded and own vs external folders", () => {
 		const over: ProjectOverrides = { projects: [{ id: "p1", name: "P1", dirs: ["/a", "/b"] }] };
 		const blocks = projectBlocks([dir("/x"), dir("/a"), dir("/b"), dir("/y")], {}, over);

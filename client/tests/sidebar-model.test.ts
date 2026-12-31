@@ -415,6 +415,16 @@ describe("sidebar fold all", () => {
 		expect(sidebarFoldSummary(s, { ...none, openDirs: [dirKey("a", "/one")] })).toEqual({ hasFoldable: true, anyExpanded: true });
 	});
 
+	test("inline checkouts have only a project fold, and no fold at all when pinned empty", () => {
+		const rows = (d: DirBlock) => [srv("a", [{ kind: "project", root: "/r", inline: true, dirs: [d] }])];
+		const empty = rows(dir("/r", []));
+		expect(sidebarFoldSummary(empty, none)).toEqual({ hasFoldable: false, anyExpanded: false });
+		expect(collectSidebarFoldTargets(empty).projects).toEqual([]);
+		const targets = collectSidebarFoldTargets(rows(dir("/r")));
+		expect(targets.projects).toEqual([projectKey("a", "/r")]);
+		expect(targets.projectDirs).toEqual([]);
+	});
+
 	test("summary: a project is expanded unless folded", () => {
 		const s = [srv("a", [{ kind: "project", root: "/r", dirs: [dir("/r/a")] }])];
 		expect(sidebarFoldSummary(s, none)).toEqual({ hasFoldable: true, anyExpanded: true });

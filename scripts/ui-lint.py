@@ -260,11 +260,28 @@ def main():
                 logo = re.search(r"\.task\s+\.hit\s*>\s*:global\(\.agent\)\s*\{([^}]*)\}", nc)
                 if not logo or not re.search(r"grid-(?:area:\s*1\s*/\s*1\s*/\s*3\s*/\s*2|row:\s*1\s*/\s*3)\s*;", logo[1]):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Center each work-status logo across the title and metadata rows"))
+            if f.name in {"DirBlock.svelte", "ProjectBlock.svelte"}:
+                if f.name == "DirBlock.svelte" and re.search(r"\.dirblock[^{}]*:has\([^{}]*\.fold\)[^{}]*>\s*\.guide\s*\{", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End the folder guide at the heading independently of its chats"))
+                # One inset for the child heading and its whole list, never one per path component.
+                if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock:not\(:last-child\)\s*>\s*\.fold\s*\{[^{}]*padding-bottom:\s*4px\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate an open folder from its next sibling inside the fold"))
+                if f.name == "DirBlock.svelte" and not re.search(r"\.relative\s+\.leaf\s*\{[^{}]*flex-shrink:\s*0\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Shorten the parent path before the folder name"))
+                if f.name == "DirBlock.svelte" and not re.search(r"\.dirblock\.subhead\s*\{[^{}]*margin-left:\s*20px\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Inset the entire child folder by one 20px step"))
+                if re.search(r"(?:\.dirblock|\.projdirs|\.single-tabs|\.fold)\s*\{[^{}]*(?:margin|padding)-(?:left|inline-start)\s*:\s*(?!0\s*;)[^;]+;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Do not indent the tab list again inside a child folder"))
+            if f.name == "ServerBlock.svelte" and re.search(r"\.srv\.band\s*\{[^{}]*(?:background|border|border-radius)\s*:", nc):
+                hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate servers without enclosing each in a card"))
             if f.name == "Sidebar.svelte":
-                # Compact drawers can trim gutters, never an individual branch or descendant's indent.
+                # Project headers expose the same creation action as folder rows, even with one child.
+                if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))
+                # Compact drawers can trim gutters, never move individual tab columns.
                 for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
                     if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):
-                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Preserve the 20px sidebar tree step at every zoom"))
+                        hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep sidebar rows on the same grid at every zoom"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.workdir\s*\{([^{}]*)\}", nc):
                     if re.search(r"(?:^|;)\s*(?:min-)?width\s*:", m[1]):
@@ -348,6 +365,9 @@ def main():
     for f in files:
         if f.suffix != ".svelte":
             continue
+        if f.name in ("SessionRow.svelte", "TabBar.svelte"):
+            if not re.search(r"<AgentBadge\b[^>]*\bselected=", f.read_text(encoding="utf-8")):
+                hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the selected conversation's agent logo visible"))
         if f.name in ("AssistantMessage.svelte", "UserMessage.svelte", "BtwPopover.svelte"):
             source = f.read_text()
             group = {"AssistantMessage.svelte": "acts", "UserMessage.svelte": "actions", "BtwPopover.svelte": "btw-actions"}[f.name]

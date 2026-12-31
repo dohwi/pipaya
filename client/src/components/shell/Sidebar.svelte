@@ -179,7 +179,7 @@
 		const host = listEl;
 		if (!host) return;
 		lastMove = app.movedRow;
-		const selector = moved ? `.dirblock[data-server="${CSS.escape(moved.server)}"] .item[data-sidebar-tab="${CSS.escape(moved.id)}"]:not(.fold[inert] *)` : OPEN_ROW;
+		const selector = moved ? `:is(.dirblock, .projblock)[data-server="${CSS.escape(moved.server)}"] .item[data-sidebar-tab="${CSS.escape(moved.id)}"]:not(.fold[inert] *)` : OPEN_ROW;
 		schedule(host, () => {
 			const row = offscreen(host, selector);
 			return row ? () => row.scrollIntoView({ block: "nearest" }) : undefined;
@@ -343,13 +343,11 @@
 		if (!n) return;
 		const sid = n.server.id;
 		const rawDirOrder = (app.rawDirsByServer[sid] ?? n.dirs).map((d) => d.path);
+		const withClosed = (order: string[]) => includeClosedMembers(order, bid(kind, dragPath), drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
 		if (kind === "project") {
 			const members = n.projectLabels.get(dragPath)?.manual?.dirs ?? [];
 			const order = moveProjectBlock(n.blocks, rawDirOrder, dragPath, drop, members);
-			if (order) {
-				const placed = includeClosedMembers(order, dragPath, drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
-				app.sidebar.setDirOrder(sid, placed);
-			}
+			if (order) app.sidebar.setDirOrder(sid, withClosed(order));
 			return;
 		}
 		const res = applyDirDrop(
@@ -365,7 +363,11 @@
 			drop,
 		);
 		if (!res) return;
-		if (res.dirOrder) app.sidebar.setDirOrder(sid, res.dirOrder);
+		if (res.dirOrder) {
+			// Only a project can bring back closed members at an earlier slot.
+			const besideProject = drop.place !== "over" && drop.id.startsWith("project:") && !res.overrides;
+			app.sidebar.setDirOrder(sid, besideProject ? withClosed(res.dirOrder) : res.dirOrder);
+		}
 		if (res.overrides) app.sidebar.setOverrides(sid, res.overrides);
 		if (res.revealRoot) app.sidebar.reveal(projectKey(sid, res.revealRoot));
 		if (res.promotedFrom && res.revealRoot && app.tabProject?.serverId === sid && app.tabProject.root === res.promotedFrom) {
@@ -407,7 +409,7 @@
 	function dirHitFromEl(el: HTMLElement, y: number): { hit: DirDropHit; headerRect: { top: number; bottom: number; height: number } } {
 		const raw = el.dataset.block!;
 		if (raw.startsWith("project:")) {
-			const folded = el.dataset.folded === "1";
+			const folded = el.dataset.folded === "1" || !!el.querySelector(":scope > .single-tabs");
 			const header = el.querySelector<HTMLElement>(":scope > .proj") ?? el;
 			const rect = header.getBoundingClientRect();
 			const firstChild = folded ? null : el.querySelector<HTMLElement>(":scope > .fold > .dirblock:first-child");
@@ -440,7 +442,7 @@
 			if (!srv) return;
 			// If keyboard focus lives inside a session row that is about to be hidden, move focus to the carried folder header.
 			const focused = document.activeElement;
-			if (focused instanceof HTMLElement && srv.contains(focused) && focused.closest(".dirblock > .fold")) {
+			if (focused instanceof HTMLElement && srv.contains(focused) && focused.closest(".dirblock > .fold, .single-tabs")) {
 				(node.querySelector<HTMLElement>("button") ?? node).focus({ preventScroll: true });
 			}
 			const beforeTop = node.getBoundingClientRect().top;
@@ -512,7 +514,7 @@
 					// Treat expanded projects (including all their children) as one drop target.
 					let previous: string | undefined;
 					for (const child of fold.children) {
-						if (!(child instanceof HTMLElement) || child.dataset.server !== o.serverId) continue;
+						if (!(child instanceof HTMLElement) || child.dataset.server !== o.serverId || child.classList.contains("nested")) continue;
 						const id = child.dataset.block;
 						if (!id || (!id.startsWith("dir:") && !id.startsWith("project:"))) continue;
 						if (id.startsWith("dir:") && isScheduledDir(id.slice(4))) continue;
@@ -585,21 +587,28 @@
 		else if (movesTo(n, id, path)) void app.moveWorkdir(id, path);
 	};
 	/** The "+" of a server or directory: a conversation or a terminal, both starting in that place. */
-	const newItems = (n: Node, path: string): RowMenuItem[] =>
-		newMenuEntries(platformName(n.platform), {
+	const newItems = (n: Node, path: string, historyCwd?: string): RowMenuItem[] => {
+		const items: RowMenuItem[] = newMenuEntries(platformName(n.platform), {
 			prepareChat: () => app.prepareChat(n.server.id, path),
 			chat: () => app.openIn(n.server.id, { workdir: path }),
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
 		});
-	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
-		rowMenu?.hover(e, newKey(key), () => newItems(n, path), () => {
+		// A touch drawer has one trailing folder action. The history filter always
+		// uses the absolute path even when new conversations start in ".".
+		if (historyCwd && matchMedia("(pointer: coarse)").matches) {
+			items.push({ icon: "list", label: t("닫은 대화 목록"), title: t("이 폴더의 닫은 대화 목록"), run: () => app.openSessions(n.server.id, { cwd: historyCwd }) });
+		}
+		return items;
+	};
+	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string, historyCwd?: string) => {
+		rowMenu?.hover(e, newKey(key), () => newItems(n, path, historyCwd), () => {
 			trackAnchor(e.currentTarget as Element | null);
 			app.prepareChat(n.server.id, path, "menu");
 		});
 	};
-	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
+	const clickNew = (e: MouseEvent, n: Node, path: string, key: string, historyCwd?: string) => {
 		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.click(e, newKey(key), () => newItems(n, path), () => app.prepareChat(n.server.id, path, "menu"));
+		rowMenu?.click(e, newKey(key), () => newItems(n, path, historyCwd), () => app.prepareChat(n.server.id, path, "menu"));
 	};
 	/** The workdir value `openIn` expects: "." for the server default, else the absolute path */
 
@@ -695,7 +704,7 @@
 			pinned: app.sidebar.isPinned(n.server.id, path),
 			rename: () => dirRename.start(key, shortLabel(n, path)),
 			// a git project's folders show their branch, not an icon
-			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || proj.parent || manualProj)
+			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
 				? () => (iconEdit = { server: n.server.id, key: folderIconKey(path, n.repos[path]), title: shortLabel(n, path), face: markOf(path, n.repos[path]?.root, n.home, givenName(n)) })
 				: undefined,
 			copyPath: () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
@@ -1023,7 +1032,6 @@
 	}
 	.list {
 		container: sidebar-list / inline-size;
-		--band: color-mix(in srgb, var(--text) 3.5%, var(--bg-side));
 		position: relative;
 		flex: 1;
 		min-height: 0;
@@ -1063,7 +1071,8 @@
 			linear-gradient(var(--accent), var(--accent)) 4px center / calc(100% - 4px) 2px no-repeat;
 	}
 	/* While dragging a folder, collapse session lists so every drop target sits cleanly between folder/project headers. */
-	:global(:where(.side) .srv.dirdrag .dirblock > .fold) {
+	:global(:where(.side) .srv.dirdrag .dirblock > .fold),
+	:global(:where(.side) .srv.dirdrag .projblock > .fold.single-tabs) {
 		display: none;
 	}
 	/* Breathing room below open projects and at the server's bottom while dragging a folder so top-level escape is effortless. */
@@ -1122,8 +1131,8 @@
 		color: var(--text-faint);
 		opacity: 0;
 	}
-	:global(:where(.side) .dir[data-hovered] .dirnew),
-	:global(:where(.side) .srvhead[data-hovered] .dirnew),
+	:global(:where(.side) .dir:is([data-hovered], :has(:focus-visible)) .dirnew),
+	:global(:where(.side) .srvhead:is([data-hovered], :has(:focus-visible)) .dirnew),
 	:global(:where(.side) .dirnew:focus-visible) {
 		opacity: 1;
 	}
@@ -1131,16 +1140,19 @@
 	:global(:where(.side) .dirnew) {
 		opacity: 1;
 	}
-	/* touch rows are 40px (a finger needs more than 32); the 20px buttons keep the x 236 / 256 columns and their hit boxes are
-	   28 wide x the full row high, each grown 8px away from the other (the list button to the left, the "+" to the right
-	   into the row's padding), so the two boxes touch at x 246 but never overlap (the 44px .tap box overlapped by 24) */
-	:global(:where(.side) .dirnew.tap::after) {
-		width: 28px;
-		height: 40px;
-		transform: translate(calc(-50% + 4px), -50%);
+	/* Keep the + on its desktop axis. Give server actions separate touch targets. */
+	:global(:where(.side) .dir .dirnew.listbtn) { display: none; }
+	:global(:where(.side) .dirnew.tap) {
+		width: 36px;
+		height: 36px;
+		border-radius: var(--radius-sm);
 	}
-	:global(:where(.side) .dirnew.listbtn.tap::after) {
-		transform: translate(calc(-50% - 4px), -50%);
+	:global(:where(.side) .dirnew.tap:last-child) {
+		margin-right: -8px; /* compensate for the wider touch target */
+	}
+	:global(:where(.side) .dirnew.tap::after) {
+		width: 100%;
+		height: 40px;
 	}
 	}
 	:global(:where(.side) .dirnew.on) {
@@ -1192,14 +1204,14 @@
 	:global(:where(.side) .list .item.active) {
 		background: transparent;
 	}
-	/* the open tab: a soft even wash and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
+	/* The open tab gets one soft wash, not a second outline. */
 	:global(:where(.side) .list .slide-ind),
 	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
 		background: color-mix(in srgb, var(--text) 9%, transparent);
 	}
 	:global(:where(.side) .list .slide-ind) {
-		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
+		z-index: 1; /* keep the translucent wash above section dividers */
 	}
 	:global(:where(.side) .item.active .lead > svg) {
 		color: var(--text);
@@ -1388,7 +1400,7 @@
 		padding-left: 5px; /* chevron ends at x 55; the 16px lead starts at 60, centred at 68 */
 	}
 	:global(:where(.side) .grp .item.member .open) {
-		padding-left: 59px; /* grid: the pane icon centres on x 88, 20px past the book */
+		padding-left: 39px; /* peer sessions share the tab column; their elbow uses the fold column */
 		min-height: 32px;
 	}
 	:global(:where(.side) .grp .item.member .title) {
