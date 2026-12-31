@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { sessionTitle } from "../../../lib/session-title";
 	import { extensions } from "../../../lib/extensions/host.svelte";
-	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
+	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
 	import { t } from "../../../lib/i18n";
 	import { liveNext } from "../../../lib/minute-clock.svelte";
 	import { tilde } from "../../../lib/format";
@@ -26,7 +26,7 @@
 	import RowTitle from "./RowTitle.svelte";
 	import TabRow from "./TabRow.svelte";
 
-	/** A conversation: a fixed status slot, an optional extension label and its title.
+	/** A conversation: the agent logo and its activity state, an optional extension label and its title.
 	 * `under`: listed under the one that made it, so it names the branch it works on instead of its maker. `kids`: the ones listed under it. */
 	let { n, x, drop, member = false, under = false, kids = [] }: { n: SidebarNode; x: Session; drop: DropOpts; member?: boolean; under?: boolean; kids?: readonly Session[] } = $props();
 
@@ -56,15 +56,8 @@
 
 {#snippet body(pinned: boolean)}
 	<span class="lead">
-		{#if goal || pinned}
-			<AgentBadge id={x.id} server={n.server.id} state={st} size={16} />
-			{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}
-		{:else if st !== "idle"}
-			<span class="activity {ACTIVITY_TONE[st]}" role="img" aria-label={ACTIVITY_LABEL[st]}><Icon name={ACTIVITY_ICON[st]} /></span>
-		{:else}
-			<span class="sr-only">{ACTIVITY_LABEL.idle}</span>
-			{#if active}<span class="current-dot" aria-hidden="true"></span>{/if}
-		{/if}
+		<AgentBadge id={x.id} server={n.server.id} state={st} size={16} selected={active} />
+		{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}
 	</span>
 	<span class="copy" class:identified={!!label}>
 		{#if label}<span class="handle"><Handle text={label.text} state={st} /></span>{/if}
@@ -85,19 +78,6 @@
 <TabRow {n} {x} target={{ kind: "session", x }} {tip} {drop} {member} {under} {foldKey} holdsOpen={kids.some((k) => k.id === app.activeId)} {body} />
 
 <style>
-	/* Keep titles aligned as work starts and stops. Model identity stays on the tab. */
-	.activity { display: grid; place-items: center; }
-	.activity :global(svg) { width: 14px; height: 14px; stroke-width: 2; }
-	.activity.info { color: var(--info); }
-	.activity.warn { color: var(--warn); }
-	.activity.ok { color: var(--ok); }
-	.activity.danger { color: var(--danger); }
-	.current-dot {
-		width: 6px; /* optical centre inside the 16px status slot */
-		height: 6px;
-		border-radius: 50%;
-		background: var(--text-dim);
-	}
 	/* After the title, which gives way first (it is the one that shrinks and gets the ellipsis). A 20px box like the "+" / "⋯" buttons, pulled
 	   8px into the open button's padding so its glyph centres on the action column (x 256); on hover the "⋯" takes that column and the clock steps to the list button's (x 236). */
 	.marks {

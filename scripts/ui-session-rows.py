@@ -122,16 +122,16 @@ with sync_playwright() as pw:
         rows = page.locator('.srv .item.tab')
         rows.nth(4).wait_for()
         assert page.locator('.item.member').count() == 3
-        # Idle rows keep the title column without repeating model logos. A pinned
-        # chat still needs its badge host, even after activity stops.
-        expect(rows.locator('.lead .agent.working')).to_have_count(1)
-        expect(rows.locator('.lead .activity.info')).to_have_count(1)
-        expect(rows.locator('.lead .agent.idle')).to_have_count(0)
+        # A state change reuses the same logo and keeps the title column fixed.
+        expect(rows.locator('.lead .agent')).to_have_count(5)
+        expect(rows.locator('.lead .agent.working')).to_have_count(2)
+        expect(rows.locator('.lead .agent.idle')).to_have_count(3)
+        logo = page.locator('.item[data-sidebar-tab="x0"] .lead .agent').element_handle()
         page.evaluate("demo.links.demo.data.running.x0 = false")
-        expect(rows.locator('.lead .agent.idle')).to_have_count(1)
+        expect(rows.locator('.lead .agent.idle')).to_have_count(4)
+        assert logo.evaluate("el => el.isConnected && el.classList.contains('idle')")
         page.evaluate("demo.links.demo.data.running.x0 = true")
-        expect(rows.locator('.lead .agent.working')).to_have_count(1)
-        expect(rows.locator('.lead .activity.info')).to_have_count(1)
+        expect(rows.locator('.lead .agent.working')).to_have_count(2)
         if viewport < 900:
             folder = page.locator('.dirblock').first
             expect(folder.locator('.listbtn')).to_be_hidden()

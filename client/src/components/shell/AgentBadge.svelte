@@ -14,7 +14,7 @@
 	 * (PinMark): the logo's colour says what is happening (blue while the goal keeps it working, amber when it stopped and
 	 * needs the person), the mark says it is the goal's doing. `server`: the server the session lives on (the open one when left out).
 	 */
-	let { id, state = "idle", size = 20, server }: { id: string; state?: Activity; size?: number; server?: string } = $props();
+	let { id, state = "idle", size = 20, server, selected = false }: { id: string; state?: Activity; size?: number; server?: string; selected?: boolean } = $props();
 	const link = $derived(app.links[server ?? app.serverId ?? ""]);
 
 	/** The session's current model: the logo follows a model change at once (see lib/agent-logo). */
@@ -29,7 +29,7 @@
 	const icon = $derived(link?.modelByKey.get(`${logoModel.provider ?? ""}\u0000${logoModel.model ?? ""}`)?.icon);
 </script>
 
-<span class="agent {state}" style="width:{size}px;height:{size}px" role="img" aria-label={goal ? `${ACTIVITY_LABEL[state]} · ${t("목표")} ${goalLabel(goal.status)}` : ACTIVITY_LABEL[state]}>
+<span class="agent {state}" class:selected style="width:{size}px;height:{size}px" role="img" aria-label={goal ? `${ACTIVITY_LABEL[state]} · ${t("목표")} ${goalLabel(goal.status)}` : ACTIVITY_LABEL[state]}>
 	<!-- .cut holds still and takes PinMark's cut-out; the logo inside it pulses or swells under that fixed hole, so the
 	     air around the mark never closes up mid-animation (a cut on the animated .logo moved with it, up to 1.5px) -->
 	<span class="cut"><span class="logo" use:syncAnim={state === "idle" || state === "done" ? false : state}><ModelLogo conn={link?.conn} provider={logoModel.provider} model={logoModel.model} {icon} {size} /></span></span>
@@ -52,7 +52,10 @@
 		color: var(--text-dim);
 		transition: color var(--motion-fast) var(--ease-std);
 	}
-	/* the logo takes the state colour too, not just the dot */
+	/* Selection strengthens an idle logo without overriding its activity colour. */
+	.idle.selected .logo {
+		color: var(--text);
+	}
 	.working .logo,
 	.asking .logo,
 	.done .logo,

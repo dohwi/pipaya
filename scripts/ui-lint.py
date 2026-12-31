@@ -325,6 +325,9 @@ def main():
     for f in files:
         if f.suffix != ".svelte":
             continue
+        if f.name in ("SessionRow.svelte", "TabBar.svelte"):
+            if not re.search(r"<AgentBadge\b[^>]*\bselected=", f.read_text(encoding="utf-8")):
+                hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the selected conversation's agent logo visible"))
         if f.name in ("AssistantMessage.svelte", "UserMessage.svelte", "BtwPopover.svelte"):
             source = f.read_text()
             group = {"AssistantMessage.svelte": "acts", "UserMessage.svelte": "actions", "BtwPopover.svelte": "btw-actions"}[f.name]
