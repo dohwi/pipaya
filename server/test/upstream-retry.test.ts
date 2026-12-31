@@ -417,6 +417,7 @@ test("payload-size and explicit picture-limit refusals are recognised and never 
 		"github-copilot API error (413): failed to parse request",
 		"413 Request Entity Too Large",
 		"400 Too many images in request. Max is 100.",
+		'400: {"message":"input_image image_url could not parse image: unexpected end of file"}',
 		"400 messages.3.content.1.image.source.base64: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes",
 		"400 Invalid request: number of images exceeds the limit of 20",
 		"400 At most 20 images per request",
@@ -442,6 +443,9 @@ test("payload-size and explicit picture-limit refusals are recognised and never 
 		"openai API error (503): image too large for the queue, max 5 MB",
 		"502 Bad Gateway: upstream said 413 earlier",
 		"the image could not be decoded",
+		"unexpected EOF",
+		"400 could not parse request: unexpected end of file",
+		"503 input_image image_url could not parse image: unexpected end of file",
 		"",
 	]) expect(isImageLimitError(msg({ stopReason: "error", errorMessage }))).toBe(false);
 	expect(isImageLimitError(msg({ stopReason: "stop", errorMessage: "413 Request Entity Too Large" }))).toBe(false);

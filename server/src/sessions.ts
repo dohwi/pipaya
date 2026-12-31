@@ -3772,7 +3772,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * After a run that ended because the provider refused the request's size (413) or its pictures (too many, too large):
+	 * After a run that ended because the provider refused the request's size (413) or its pictures (too many, too large, truncated):
 	 * leave old inline pictures out of the request, oldest first (half, then all), drop the failed reply and continue.
 	 * Only the request changes: stored history keeps every picture, and the latest user message keeps its attachments.
 	 * At most IMAGE_RECOVERY_STEPS resends; nothing to leave out, a stop, or a reply that already started tool calls

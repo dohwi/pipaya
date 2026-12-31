@@ -164,8 +164,8 @@ export interface Live {
 	/** Set while a compaction runs; aborting it cancels the summary call. */
 	compacting?: AbortController;
 	/**
-	 * Pictures (image-guard keys) left out of every request after the provider refused a request for its size or picture
-	 * count. Projection only: the stored history keeps them. Lives as long as this runtime, so later turns do not fail again.
+	 * Pictures (image-guard keys) left out of every request after the provider refused a request for its size or
+	 * pictures. Projection only: the stored history keeps them. Lives as long as this runtime, so later turns do not fail again.
 	 */
 	omittedImages?: Set<string>;
 	/** A session model change not yet used for a request in this run. Never set by automatic fallback. */

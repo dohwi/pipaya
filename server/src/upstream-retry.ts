@@ -121,10 +121,11 @@ const PROXY_WARMUP_ERROR = /\bunknown provider for model\b/i;
  */
 const PAYLOAD_TOO_LARGE_ERROR = /(?<![a-z0-9_])request_too_large(?![a-z0-9_])|^(?:[\w -]+ API error \(413\):|(?:HTTP\s*)?413(?!\s+tokens\b)(?:\s|:|$))|request entity too large|payload too large|request payload size exceeds the limit|decoded body exceeds \d+ bytes/i;
 
-/** A provider refused the pictures themselves: too many in one request, or one too large in bytes or pixels. */
+/** A provider refused the pictures themselves: too many, too large, or an explicit input image EOF. */
 const IMAGE_LIMIT_ERROR = new RegExp(
 	[
 		"too many (?:total )?images",
+		"input_image image_url could not parse image: unexpected (?:end of file|EOF)\\b",
 		"(?:number of images|image count)\\b.{0,40}(?:exceed|limit|maximum|at most)",
 		"maximum of \\d+ (?:images|image inputs)",
 		"at most \\d+ images",
@@ -141,7 +142,7 @@ const OUTER_TRANSIENT = /^(?:[\w -]+ API error \()?(?:429|5\d\d)\b|\b(?:bad gate
 
 /**
  * True when a failed reply says the request was rejected for its size or its pictures (413 payload, or an explicit
- * image count/size 400), the cases that leaving old inline pictures out of the request can fix. Token overflows
+ * image count/size or truncated input image 400), the cases that leaving old inline pictures out of the request can fix. Token overflows
  * ("prompt is too long") are not included: those go to compaction.
  */
 export function isImageLimitError(message: { stopReason?: string; errorMessage?: string } | undefined): boolean {
