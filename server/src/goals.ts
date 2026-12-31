@@ -443,6 +443,15 @@ export class GoalManager {
 		}
 	}
 
+	/** Stop can arrive before send() has created a live run. */
+	stopPending(sessionId: string): boolean {
+		if (!this.pendingContinue.has(sessionId) && !this.preparingContinue.has(sessionId)) return false;
+		this.cancelPending(sessionId);
+		const g = this.get(sessionId);
+		if (g?.status === "active") this.transitionStatus(sessionId, g.goalId, "paused");
+		return true;
+	}
+
 	cancelPending(sessionId: string): void {
 		this.preparingContinue.delete(sessionId);
 		const t = this.pendingContinue.get(sessionId);

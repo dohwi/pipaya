@@ -403,7 +403,7 @@ describe("GoalManager", () => {
 		});
 	}
 
-	for (const action of ["clear", "edit", "pause", "shutdown"] as const) {
+	for (const action of ["clear", "edit", "pause", "shutdown", "stop"] as const) {
 		test(`a continuation waiting for compaction is invalidated by ${action}`, async () => {
 			const { goals, clock, host } = setup();
 			const pending: (() => void)[] = [];
@@ -419,6 +419,10 @@ describe("GoalManager", () => {
 			if (action === "edit") goals.patch("s1", { objective: "Second" });
 			if (action === "pause") goals.patch("s1", { status: "paused" });
 			if (action === "shutdown") goals.stop();
+			if (action === "stop") {
+				expect(goals.stopPending("s1")).toBe(true);
+				expect(goals.get("s1")?.status).toBe("paused");
+			}
 			clock.advance(500);
 			pending.shift()!();
 			await Promise.resolve();

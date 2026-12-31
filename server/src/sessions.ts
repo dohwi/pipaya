@@ -2622,8 +2622,12 @@ export class SessionManager {
 		const uploadDir = isAcpProvider(fresh.provider) ? cwd : workDirOf(fresh);
 
 		const content: ({ type: "text"; text: string } | ImageContent)[] = [{ type: "text", text: input.text }, ...extraParts];
-		const moved = this.workdirOps.takeNote(id);
-		if (moved) content.push({ type: "text", text: `${HINT_OPEN}${moved}</pipaya-hint>` });
+		const appendMoveNote = () => {
+			const moved = this.workdirOps.takeNote(id);
+			if (moved) content.push({ type: "text", text: `${HINT_OPEN}${moved}</pipaya-hint>` });
+		};
+		const continuation = input.origin === "goal" && requestedMode === "prompt";
+		if (!continuation) appendMoveNote();
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
 		if (!cliCommand) for (const hint of modelHints(input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
@@ -2780,6 +2784,7 @@ export class SessionManager {
 		const handedOver = this.handoffNotes.peek(id);
 		if (handedOver && !this.noteInHistory(id, live, handedOver)) content.push({ type: "text", text: `${HINT_OPEN}${handedOver}</pipaya-hint>` });
 		input.onAccepted?.();
+		if (continuation) appendMoveNote();
 		this.run(id, live, "prompt", origin, async () => {
 			await this.autoCompact(id, [message]);
 			if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
@@ -3103,7 +3108,8 @@ export class SessionManager {
 	private abortChat(id: string): boolean {
 		this.get(id);
 		// Suggestions are left alone: a run or compaction already hid them, and a repeated stop must not drop restored ones.
-		const stopped = this.stopPreparingAcpSends(id);
+		const pendingGoal = this.goals?.stopPending(id) ?? false;
+		const stopped = this.stopPreparingAcpSends(id) || pendingGoal;
 		// Terminal transcript import is history synchronization, not a prompt. Do not discard it on Stop.
 		const live = this.live.get(id);
 		if (!live) return stopped;
