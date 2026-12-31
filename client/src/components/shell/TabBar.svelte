@@ -327,7 +327,7 @@
 				<!-- the hover pill: a box of its own, since ::before / ::after are the drop line -->
 				<span class="fill" aria-hidden="true"></span>
 				{#if x.kind === "group"}
-					<span class="ico gico"><Icon name="columns" />{#if st !== "idle"}<Pin tone={st === "working" ? "info" : st === "asking" ? "warn" : st === "done" ? "ok" : "danger"} pulse={st === "working"} ping={st === "asking"} />{/if}{#if pinned}<PinMark />{/if}</span>
+					<span class="ico gico"><Icon name="columns" />{#if st !== "idle"}<Pin tone={ACTIVITY_TONE[st]} pulse={st === "working"} ping={st === "asking"} />{/if}{#if pinned}<PinMark />{/if}</span>
 				{:else if x.kind === "terminal"}
 					<span class="ico"><Icon name="terminal" />{#if pinned}<PinMark />{/if}</span>
 				{:else}

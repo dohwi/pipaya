@@ -528,7 +528,7 @@
 		width: 16px;
 		height: 16px;
 	}
-	.gico.info { color: var(--info); }
+	.gico.working { color: var(--working); }
 	.gico.ok { color: var(--ok); }
 	.gico.warn { color: var(--warn); }
 	.gico.danger { color: var(--danger); }

@@ -7,7 +7,7 @@
 	 * share the corner, the ring and the shape. (Labels that sit in a row of text are a `Badge`; a dot in a row is a `StatusDot`.)
 	 *
 	 *  The host must be `position: relative`.
-	 *  tone     meaning: neutral | accent | ok | warn | danger | info
+	 *  tone     meaning: neutral | accent | ok | warn | danger | info | working
 	 *  count    shows the number (99+ above 99) instead of a dot
 	 *  pulse    fades in and out: something is still happening
 	 *  ping     sends a ring outwards: it needs the user
@@ -25,7 +25,7 @@
 		ping = false,
 		label,
 	}: {
-		tone?: "neutral" | "accent" | "ok" | "warn" | "danger" | "info";
+		tone?: "neutral" | "accent" | "ok" | "warn" | "danger" | "info" | "working";
 		count?: number;
 		size?: "md" | "sm";
 		pulse?: boolean;
@@ -89,6 +89,9 @@
 	}
 	.accent {
 		--pin-bg: var(--text);
+	}
+	.working {
+		--pin-bg: var(--working);
 	}
 	.info {
 		--pin-bg: var(--info);

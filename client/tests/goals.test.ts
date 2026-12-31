@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { activityOf, activitySummary, setGoalActivity, type ActivityView } from "../src/lib/activity";
+import { ACTIVITY_TONE, activityOf, activitySummary, setGoalActivity, type ActivityView } from "../src/lib/activity";
 import { lastPromptOf, sentPrompts } from "../src/lib/composer/input-keys";
 import { goalActivity, goalLevel, goalTime, goalTone, goalUsage, resumable } from "../src/lib/goals";
 import { setLang } from "../src/lib/i18n";
@@ -34,7 +34,8 @@ describe("goals helpers", () => {
 		expect(goalActivity("paused")).toBeNull();
 		expect(goalActivity("complete")).toBeNull();
 
-		expect(goalTone("active")).toBe("info");
+		expect(ACTIVITY_TONE.working).toBe("working");
+		expect(goalTone("active")).toBe(ACTIVITY_TONE.working);
 		expect(goalTone("complete")).toBe("ok");
 		expect(goalTone("paused")).toBe("neutral");
 		expect(goalTone("blocked")).toBe("warn");

@@ -235,9 +235,9 @@
 		font-weight: 600;
 		line-height: 18px;
 	}
-	.pill.info {
-		color: var(--info);
-		background: var(--info-soft);
+	.pill.working {
+		color: var(--working);
+		background: var(--working-soft);
 	}
 	.pill.warn {
 		color: var(--warn);
@@ -319,7 +319,7 @@
 		border-radius: var(--radius-pill);
 		flex: none;
 	}
-	.dot.info { background: var(--info); }
+	.dot.working { background: var(--working); }
 	.dot.warn { background: var(--warn); }
 	.dot.ok { background: var(--ok); }
 	.dot.danger { background: var(--danger); }
