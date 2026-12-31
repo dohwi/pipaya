@@ -885,6 +885,19 @@ function navigatingLaunch() {
 	return { ctx, link, api, made };
 }
 
+test("only the first render of a new tab gets the entrance, not a revisit or folder replacement", async () => {
+	for (const replaceEmpty of [undefined, "source"]) {
+		const { ctx, api, made } = navigatingLaunch();
+		api.createSession = async () => made;
+		const hints: (string | null)[] = [];
+		Object.assign(ctx, { ensureChat: async () => { hints.push(ctx.ui.enteringChat ?? null); } });
+		await ctx.startChat(undefined, { replaceEmpty });
+		await ctx.openSession("source");
+		await ctx.openSession(made.id);
+		expect(hints).toEqual([replaceEmpty ? null : made.id, null, null]);
+	}
+});
+
 test("a new-chat click after navigation can reclaim the pending launch before or after its POST", async () => {
 	for (const beforePost of [true, false]) {
 		const { ctx, link, api, made } = navigatingLaunch();

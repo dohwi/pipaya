@@ -2,7 +2,7 @@
 	import { errorText, type TrashEntry } from "../../lib/api";
 	import { copyText } from "../../lib/clipboard";
 	import { openContextMenu, type MenuItem } from "../../lib/context-menu";
-	import { saveFile } from "../../lib/save-file";
+	import { downloadSessionFile } from "../../lib/session-download.svelte";
 	import { absolute, childOf, duplicateName, leafOf, parentOf, snapshot, treeError, under, uploadContent, type TreeScope, type TreeSource } from "../../lib/tree-actions";
 	import { contextAt, pressMenu, recentTouch, type Point } from "../../lib/press-menu";
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
@@ -630,7 +630,7 @@
 			if (!missing) {
 				if (workspaceViewer.search.trim() || workspaceViewer.filter === "changed") more("target", t("파일 위치 열기"), () => reveal(path));
 				more("pin", pins.includes(path) ? t("고정 해제") : t("상단 고정"), () => savePins(pins.includes(path) ? pins.filter((p) => p !== path) : [...pins, path]));
-				if (!dir) more("download", t("파일 다운로드"), async () => saveFile(await api.fetchFile(sid, path), leafOf(path)));
+				if (!dir) more("download", t("파일 다운로드"), () => downloadSessionFile(api, sid, path, leafOf(path)));
 				if (can) more("info", dir ? t("폴더 정보") : t("파일 정보"), async () => {
 					const stat = await snapshot(s, path, dir);
 					if (current(s)) app.toast([leafOf(path), dir ? t("폴더") : formatBytes(stat.size), new Date(stat.modified).toLocaleString(localeTag())].join(" · "), "info");

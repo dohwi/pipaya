@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { favoriteMoveKey } from "../../lib/composer/input-keys";
 	import { ariaShortcut, shortcutTitle, type ActionId } from "../../lib/keys";
-	import type { Api } from "../../lib/api";
+	import { accountUsage } from "../../lib/account-limit-view.svelte";
+	import { Api } from "../../lib/api";
 	import TierOptions from "./TierOptions.svelte";
 	import { takesTier } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
@@ -14,10 +15,10 @@
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
 	import { isAcpProvider } from "../../lib/agent-family";
-	import { chatModelOptions, modelGroups } from "../../lib/chat-model-options";
+	import { chatModelOptions, modelGroups, withModelLimits } from "../../lib/chat-model-options";
 	import Select from "../ui/Select.svelte";
 	import Segmented from "../ui/Segmented.svelte";
-	import { accountModelsFor, autoModelFor, cliValue, isAutoModelId, profileOf } from "../../lib/acp-auto";
+	import { autoModelFor, cliValue, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { serialSaves } from "../../lib/serial-saves";
 	import { availableThinkingLevels, clampThinkingLevel, thinkingLabel } from "../../lib/thinking";
@@ -102,8 +103,14 @@
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
 	// one list everywhere: a CLI model every account offers is one row (the account is an option below); settings also
 	// list what cannot be chosen now (disabled). An account's own "the CLI picks" entry is never listed
-	const options = $derived(chatModelOptions(models, providerName, { all: !concreteOnly, includeUnavailable: true }));
+	const catalog = $derived(chatModelOptions(models, providerName, { all: !concreteOnly, includeUnavailable: true }));
+	const usage = accountUsage(() => {
+		if (!models.some(m => isAcpProvider(m.provider))) return null;
+		return tierApi ?? (conn ? new Api(conn) : null);
+	});
+	const options = $derived(withModelLimits(catalog, usage.readings));
 	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
+	const blocked = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.blocked;
 	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
 	const matches = (m: ModelInfo) => !filter || `${labels.get(key(m.provider, m.id))?.group ?? providerName(m.provider)} ${m.name} ${m.id}`.toLowerCase().includes(filter.toLowerCase());
 	/**
@@ -111,7 +118,7 @@
 	 * account is then an option below ("자동", or one account: the chat stays on it, a setting saves that account's model).
 	 */
 	const auto = $derived(sel ? (isAutoModelId(sel.model) ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : autoModelFor(models, sel)) : undefined);
-	const accountChoices = $derived(auto ? accountModelsFor(models, auto) : []);
+	const accountChoices = $derived(auto ? labels.get(key(auto.provider, auto.id))?.ready ?? [] : []);
 	/** A legacy or disabled auto entry can be represented by a concrete row instead. */
 	const rowOf = (s: { provider: string; model: string } | null) => {
 		if (!s || !isAcpProvider(s.provider)) return s?.model;
@@ -119,6 +126,8 @@
 	};
 	// a chat on an account's model whose row stands for every account: that model's own settings (its account's strengths)
 	const info = $derived(sel ? (labels.get(key(sel.provider, sel.model))?.model ?? models.find((m) => m.provider === sel!.provider && m.id === sel!.model)) : undefined);
+	const selectedRow = $derived(sel ? labels.get(key(sel.provider, rowOf(sel) ?? sel.model)) : undefined);
+	const currentUnavailable = $derived(!!auto && !!info && !info.acpAuto && !accountChoices.some(m => m.id === info?.id));
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
 	const reasoning = $derived(info ? info.reasoning : !concreteOnly && models.some((m) => m.reasoning));
 	/** Only the strengths this model accepts. */
@@ -131,9 +140,10 @@
 		return clampThinkingLevel(want, info);
 	});
 
-	const groups = $derived(modelGroups(options, localeTag()));
+	const groups = $derived(modelGroups(options.filter(o => !o.blocked), localeTag()));
+	const unavailable = $derived(options.filter(o => o.blocked && matches(o.model)).map(o => o.model));
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
-	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && matches(m)));
+	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && !blocked(m) && matches(m)));
 	/** Arrows only when there is an order to change: two or more favorites on screen. */
 	const moveUpKey = favoriteMoveKey("Up");
 	const moveDownKey = favoriteMoveKey("Down");
@@ -249,14 +259,16 @@
 		opening = undefined;
 		failed = false;
 		if (!sel) return void queue(() => onpick(null));
+		if (selectedRow?.blocked) return;
 		// built now, from what is on screen at this click, not when its turn comes
 		const choice = { provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto && concreteOnly ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) };
 		void queue(() => onpick(choice));
 	}
 	function choose(m: ModelInfo) {
-		if (!m.configured || m.available === false) return;
+		if (!m.configured || m.available === false || blocked(m)) return;
 		tucked = false;
-		if (same(m)) return;
+		// Reselecting the current model can recover from a spent account via Auto.
+		if (same(m) && !currentUnavailable) return;
 		sel = { provider: m.provider, model: m.id };
 		pin = false; // a model row (one for all accounts, or one account's) starts with the account picked automatically
 		spd = undefined;
@@ -277,16 +289,16 @@
 	}
 	/** "auto" (whichever account can run it; a chat stays on its account when that one can) or one account's model id. */
 	function account(id: string) {
-		if (!sel || !auto) return;
+		if (!sel || !auto || !accountChoices.length) return;
 		if (id === "auto") {
 			if (!pin) return;
 			pin = false;
 			// a chat still on the account it is on: only the pin goes (a setting saves "any account" instead)
-			if (concreteOnly && !isAutoModelId(sel.model)) return applyOption();
+			if (concreteOnly && !currentUnavailable && !isAutoModelId(sel.model)) return applyOption();
 			sel = { provider: sel.provider, model: auto.id };
 			return applyOption();
 		}
-		if (pin && sel.model === id) return;
+		if (!accountChoices.some(m => m.id === id) || (pin && sel.model === id)) return;
 		sel = { provider: sel.provider, model: id };
 		pin = true;
 		applyOption();
@@ -297,6 +309,8 @@
 	const accountOptions = $derived([
 		{ value: "auto", label: runningOn ? t("자동 · 현재 {name}", { name: accountLabel(runningOn) }) : t("자동"), short: t("자동") },
 		...accountChoices.map((m) => ({ value: m.id, label: concreteOnly ? t("{name}에 고정", { name: accountLabel(m) }) : accountLabel(m) })),
+		// Preserve the label of an existing pin without offering it as a new choice.
+		...(pin && info && currentUnavailable ? [{ value: info.id, label: accountLabel(info), disabled: true }] : []),
 	]);
 	function strength(l: ThinkingLevel) {
 		if (l === shownLvl) return;
@@ -311,11 +325,14 @@
 
 {#snippet opt(m: ModelInfo, inFavs: boolean)}
 	{@const fav = isFav(m)}
-	<PickerOption tip={tipOf(m)} selected={same(m)} disabled={!m.configured || m.available === false} onclick={() => choose(m)}>
+	{@const reason = blocked(m)}
+	<PickerOption tip={tipOf(m)} selected={!reason && same(m)} disabled={!!reason} onclick={() => choose(m)}>
 		<!-- the maker's mark in the text colour, whichever connection runs it: the group heading says where it runs -->
 		{#snippet lead()}<ModelLogo {conn} icon={m.icon} provider={m.provider} model={m.id} size={20} />{/snippet}
 		{#snippet name()}{rowName(m)}{/snippet}
-		{#snippet meta()}{#if inFavs}<span>{labels.get(key(m.provider, m.id))?.group}</span>{/if}{#if m.available === false}<span>{t("불러오지 못함")}</span>{:else if !m.configured}<span>{t("키 없음")}</span>{/if}{/snippet}
+		{#snippet meta()}
+			{#if inFavs || reason}{[reason && t(reason), labels.get(key(m.provider, m.id))?.group].filter(Boolean).join(" · ")}{/if}
+		{/snippet}
 		{#snippet trailing()}
 			{#if inFavs && movable}
 				{@const i = starred.indexOf(m)}
@@ -337,7 +354,7 @@
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
 <!-- Fit the list and options up to the desktop cap; phones use the shared roomy sheet. -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width={noModels ? "m" : "min(var(--modal-w-l), 560px)"} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width={noModels ? "m" : "min(var(--modal-w-l), 560px)"} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length && !unavailable.length ? t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		<span class="picker-marker" class:empty={noModels} bind:this={marker} hidden></span>
 		{#if noModels}
@@ -365,11 +382,17 @@
 			</div>
 		{/if}
 		{#each shown as g (g.id)}
-			<div class="pk-group">{g.name}{#if !g.configured} <Badge size="sm">{t("키 없음")}</Badge>{/if}</div>
+			<div class="pk-group">{g.name}</div>
 			<div class="model-rows">
 				{#each g.models as m (m.id)}{@render opt(m, false)}{/each}
 			</div>
 		{/each}
+		{#if unavailable.length}
+			<div class="pk-group">{t("선택 불가")}</div>
+			<div class="model-rows unavailable">
+				{#each unavailable as m (key(m.provider, m.id))}{@render opt(m, false)}{/each}
+			</div>
+		{/if}
 	{/snippet}
 
 	{#snippet after()}
@@ -377,7 +400,7 @@
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if retrying}<p class="section-label">{t("재시도 중입니다. 호환되는 모델로 변경하면 현재 요청을 새 모델로 다시 시도합니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
-		{#if hasLevel || showsTier || hasAccount}
+		{#if !selectedRow?.blocked && (hasLevel || showsTier || hasAccount)}
 		<div class="option-panel" class:tucked inert={tucked}>
 			<div class="option-clip">
 				<div class="opts" role="group" aria-label={t("모델 옵션")}>
@@ -478,6 +501,11 @@
 	}
 	.fav.on :global(svg) {
 		fill: currentColor;
+	}
+	.unavailable :global(.pk-opt .lead),
+	.unavailable .fav.on {
+		color: var(--disabled-fg);
+		filter: grayscale(1);
 	}
 	.model-rows {
 		display: flex;

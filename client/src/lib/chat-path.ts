@@ -6,6 +6,7 @@ import { baseName, MAX_FILE_BYTES, PREVIEW_TEXT_LIMIT, previewKind, previewText,
 import { t } from "./i18n";
 import type { PaneCtx } from "./pane";
 import type { Point } from "./press-menu";
+import { downloadSessionFile } from "./session-download.svelte";
 import { saveFile } from "./save-file";
 import { app } from "./store.svelte";
 import { isDesktopTauri } from "./tauri";
@@ -61,15 +62,15 @@ export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: strin
 			else app.toast(t("파일 위치를 열 수 없습니다"), "error");
 		};
 		let diskPath = info && rel !== null && native() ? absolute(root, rel) : undefined;
-		let readable = !folder && (!info || info.size <= MAX_FILE_BYTES);
-		let canPreview = readable && previewKind(name) !== "other";
+		let withinPreviewLimit = !folder && (!info || info.size <= MAX_FILE_BYTES);
+		let canPreview = withinPreviewLimit && previewKind(name) !== "other";
 		// The file route also resolves worktrees and archived text with no workspace stat.
 		// Keep probes bounded, and distinguish an unavailable entry from a binary file.
-		if (readable && (!info || (!canPreview && info.size))) {
+		if (withinPreviewLimit && (!info || (!canPreview && info.size))) {
 			try {
 				const sample = await api.fileSample(sid, path, ctl.signal, !canPreview, !info && native());
 				if (!info) diskPath = sample.localPath;
-				if (sample.tooLarge) readable = canPreview = false;
+				if (sample.tooLarge) withinPreviewLimit = canPreview = false;
 				if (!canPreview && sample.blob) canPreview = await previewText(sample.blob, PREVIEW_TEXT_LIMIT, true) !== null;
 			} catch (e) {
 				if (!live()) return;
@@ -79,12 +80,11 @@ export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: strin
 					if (!live() || listing.workDir !== root || listing.dir !== rel) return;
 					if (!(listing.dirExists ?? listing.entries.length)) return app.toast(t("파일이나 폴더를 찾을 수 없습니다"), "error");
 					folder = true;
-					readable = canPreview = false;
+					withinPreviewLimit = canPreview = false;
 				} else throw e;
 			}
 		}
 		if (!live()) return;
-		if (!folder && !readable) app.toast(t("50 MB를 초과한 파일은 미리보거나 다운로드할 수 없습니다."), "error");
 		if (!menu && folder && rel !== null) return reveal();
 		if (folder && rel === null) app.toast(t("현재 작업 폴더 안의 폴더만 열 수 있습니다."), "error");
 		if (!menu && canPreview) return preview();
@@ -99,10 +99,10 @@ export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: strin
 			};
 		}
 		if (canPreview) add("file", t("미리보기"), preview);
-		if (readable) add("download", t("파일 다운로드"), async () => {
+		if (!folder) add("download", t("파일 다운로드"), async () => {
 			try {
 				// Once chosen, the download belongs to the captured file, not the visible pane.
-				await saveFile(await api.fetchFile(sid, path), name);
+				await downloadSessionFile(api, sid, path, name);
 			} catch (e) { app.toast(`${t("저장하지 못했습니다")}: ${errorText(e)}`, "error"); }
 		});
 		if (rel !== null && folder) add("folder", t("폴더 열기"), reveal);
@@ -127,7 +127,7 @@ export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: strin
 			});
 		}
 		// For external/archived links keep the supplied path, never invent a workspace-relative row.
-		const insert = info ? rel : readable || (folder && rel === null && localDiskPath(path)) ? path : null;
+		const insert = info ? rel : withinPreviewLimit || (folder && rel === null && localDiskPath(path)) ? path : null;
 		if (insert && !/[\x00-\x1f\x7f]/.test(insert) && pane.insertPath) add("attach", t("입력창에 넣기"), () => pane.insertPath?.(insert, folder));
 		if (rel !== null && info) {
 			add("link", t("상대 경로 복사"), copy(rel || "."));

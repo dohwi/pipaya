@@ -1,3 +1,4 @@
+mod download;
 #[cfg(windows)]
 mod microphone;
 #[cfg(any(windows, test))]
@@ -934,6 +935,9 @@ pub fn run() {
             local_server::save_client_state,
             local_server::read_stable_client_state,
             file_clipboard::copy_file_to_clipboard,
+            download::begin_download,
+            download::write_download,
+            download::end_download,
             media_duck::set_media_duck
         ])
         .on_page_load(|window, _payload| {

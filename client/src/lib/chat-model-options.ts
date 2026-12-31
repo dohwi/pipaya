@@ -1,5 +1,8 @@
+import { modelLimitReached } from "@shared/model-limits";
+import type { AccountLimits } from "./account-limits";
+import { msg } from "./i18n";
 import { isAcpProvider } from "./agent-family";
-import { AUTO_ACCOUNT, cliValue, profileOf } from "./acp-auto";
+import { AUTO_ACCOUNT, accountModelsFor, cliValue, profileOf } from "./acp-auto";
 import type { ModelInfo } from "./types";
 
 const cli = (m: ModelInfo) => m.api === "acp" || isAcpProvider(m.provider);
@@ -62,6 +65,28 @@ export function chatModelOptions(models: readonly ModelInfo[], providerName: (id
 		const chosen = rowFor(variants);
 		if (!chosen) return [];
 		return [{ model: chosen, listings: variants, name: nameOf(chosen, value), group: providerName(chosen.provider), groupId: `${chosen.provider}\0${AUTO_ACCOUNT}` }];
+	});
+}
+
+/** The picker and `$` share the same account pool. Keep the wildcard when available; older servers
+ * need a concrete id, so dispatch to the first remaining account rather than a spent sibling. */
+export function withModelLimits(options: ReturnType<typeof chatModelOptions>, readings?: ReadonlyMap<string, AccountLimits>, now = Date.now()) {
+	return options.map(option => {
+		const { model, listings } = option;
+		const accounts = cli(model) ? accountModelsFor(listings, model) : [];
+		const ready = accounts.filter(m => {
+			if (m.accountSpent && m.accountSpent.until > now) return false;
+			const reading = readings?.get(`${m.provider}\0${profileOf(m.id)}`);
+			return !modelLimitReached(reading, m.provider.slice(4), cliValue(m.id), now);
+		});
+		let blocked: string | undefined;
+		if (model.available === false) blocked = msg("불러오지 못함");
+		else if (!model.configured) blocked = msg("키 없음");
+		else if (accounts.length && !ready.length) {
+			const signedOut = accounts.some(m => m.accountSpent?.reason === "auth" && m.accountSpent.until > now);
+			blocked = signedOut ? msg("로그인 필요") : msg("잔량 없음");
+		}
+		return { ...option, model: model.acpAuto ? model : ready[0] ?? model, ready, blocked };
 	});
 }
 

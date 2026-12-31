@@ -1,3 +1,4 @@
+import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { forgetServerNotes, saveSessionNote } from "./session-note";
 import { modelDisplayName, providerDisplayName } from "./model-name";
@@ -3496,6 +3497,12 @@ class AppStore {
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
       if (!current()) return;
       this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
+      if (!replaceEmpty) {
+        this.ui.enteringChat = s.id;
+        void tick().then(() => {
+          if (this.ui.enteringChat === s.id) this.ui.enteringChat = null;
+        });
+      }
       await this.openSession(s.id, true, true, { created: true, bootstrap });
       if (replaceEmpty && this.link === link && this.activeId === s.id && this.chat?.ready && !this.chat.loadError) {
         // No transcript does not mean no user data. Keep a drafted tab in its original folder,

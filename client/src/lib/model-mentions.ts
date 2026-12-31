@@ -1,9 +1,6 @@
 import { modelMentions } from "@shared/model-mentions";
-import { modelLimitReached } from "@shared/model-limits";
 import type { AccountLimits } from "./account-limits";
-import { cliValue, profileOf } from "./acp-auto";
-import { isAcpProvider } from "./agent-family";
-import { chatModelOptions } from "./chat-model-options";
+import { chatModelOptions, withModelLimits } from "./chat-model-options";
 import { localeTag, msg, t } from "./i18n";
 import type { MenuRow } from "./slash-menu";
 import { delegateModel, mentionableModel } from "./tool-settings";
@@ -25,22 +22,10 @@ export function modelRows(query: string, models: readonly ModelInfo[], providers
 		return undefined;
 	};
 	const providerName = (id: string) => providers.find(p => p.id === id)?.name || id;
-	for (const { model, listings, name, group: provider } of chatModelOptions(catalog, providerName)) {
+	const options = withModelLimits(chatModelOptions(catalog, providerName), readings, now);
+	for (const { model: target, listings, name, group: provider, ready, blocked } of options) {
 		if (needle && !listings.some(m => `${name} ${m.name} ${refOf(m)} ${m.account ?? m.accountName ?? ""} ${provider}`.toLowerCase().includes(needle))) continue;
-		const accounts = isAcpProvider(model.provider) ? listings.filter(m => !m.acpAuto) : [];
-		const ready = accounts.filter(m => {
-			if (m.accountSpent && m.accountSpent.until > now) return false;
-			const reading = readings?.get(`${m.provider}\0${profileOf(m.id)}`);
-			return !modelLimitReached(reading, m.provider.slice(4), cliValue(m.id), now);
-		});
-		// Never synthesize a wildcard for an older server: use the first remaining concrete id instead.
-		const target = model.acpAuto ? model : ready[0] ?? model;
 		const id = tokenOf(target);
-		let blocked: string | undefined;
-		if (accounts.length && !ready.length) {
-			const signedOut = accounts.some(m => m.accountSpent?.reason === "auth" && m.accountSpent.until > now);
-			blocked = signedOut ? msg("로그인 필요") : msg("잔량 없음");
-		}
 		// Keep disabled favorites at the tail of the regular group without changing saved stars.
 		const starred = !blocked && listings.some(m => fav.has(`${m.provider}\0${m.id}`));
 		const group = starred ? msg("즐겨찾기") : msg("모델");
