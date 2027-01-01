@@ -165,14 +165,10 @@
 			margin: 0;
 			flex-direction: column;
 		}
-		/* Top-level rows share the first column with the folder guide. Centre marks
-		   between the guide and the fold/peer line, one half-step from each. */
-		:global(.trunk ~ .fold .item.tab) .marks {
+		/* Where the parent guide continues past this folder, centre marks
+		   between the two axes, one half-step from each. */
+		:global(.dirblock.subhead:has(+ .dirblock.subhead) > .fold .item.tab) .marks {
 			left: 7px;
-		}
-		/* Leave one pixel beyond the compact 4px turn at the foot of a standalone list. */
-		:global(.trunk:not(.through) ~ .fold .item.tab) .marks {
-			left: 9px;
 		}
 		.marks > span { height: 16px; }
 		/* Only borrow the 8px padding before the action. */

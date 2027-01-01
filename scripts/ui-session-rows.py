@@ -124,7 +124,7 @@ def check_selection(page):
 
 def check_guide(page):
     # A bounding box can be correct even when a row wash covers the line. Check the
-    # painted trunk through the hovered row, past both headings to the final turn.
+    # painted branches, including a hovered parent and the gaps around chevrons.
     page.evaluate("""() => {
         const link = demo.links.demo;
         const paths = ['/work', '/work/a', '/work/b', '/notes'];
@@ -156,27 +156,34 @@ def check_guide(page):
     assert color != image.getpixel((x-2, start))
     def ink(i, j):
         return max(abs(a-b) for a, b in zip(image.getpixel((i, j)), color)) < 20
-    assert all(ink(x, j) for j in range(start, y-5)), 'interrupted folder guide'
-    for heading_row in page.locator('.dirblock.nested > .dir').all():
-        box = heading_row.bounding_box()
+    assert round(trunk['x']) == x
+    first = page.locator('[data-block="dir:/work/a"]')
+    for block in (root, first, last, solo):
+        icon = block.locator('.dicon').bounding_box()
+        axis = round(icon['x'] + icon['width']/2)
+        assert block.locator('.trunk').bounding_box()['x'] == axis
+        start = round(icon['y'] + icon['height']/2) + 12
+        for row in block.locator('.item').all():
+            box = row.bounding_box()
+            mid = round(box['y'] + box['height']/2)
+            end = round(row.locator('.lead').bounding_box()['x'])
+            assert all(ink(axis, j) for j in range(start, mid-5)), 'interrupted folder guide'
+            assert all(ink(i, mid-1) for i in range(axis+4, end-4)), 'missing curved branch'
+            assert not any(ink(i, mid-1) for i in range(end-4, end)), 'branch touches icon'
+            start = mid
+        if block is not root:
+            assert not any(ink(axis, j) for j in range(mid, round(box['y'] + box['height']))), 'guide past last chat'
+    for row in (first, last):
+        box = row.locator('.dir').bounding_box()
         cy = round(box['y'] + box['height']/2)
-        assert not any(ink(x+6, j) for j in range(cy-2, cy+2)), 'unexpected heading branch'
-    for block, line in [(last, guide), (solo, solo.locator('.trunk').bounding_box())]:
-        final = block.locator('.item').last.bounding_box()
-        mid = round(final['y'] + final['height']/2)
-        assert round(line['x']) == x and abs(line['y'] + line['height'] - mid) < 0.5, line
-        assert all(ink(x, j) for j in range(round(line['y'])+1, mid-8)), 'interrupted final segment'
-        icon = round(block.locator('.item').last.locator('.lead').bounding_box()['x'])
-        assert line['x'] + line['width'] == icon-4, (line, icon)
-        assert not ink(x, mid-1) and all(ink(i, mid-1) for i in range(x+8, icon-4)), 'missing curved tail'
-        assert not any(ink(i, mid-1) for i in range(icon-4, icon)), 'tail touches icon'
-        assert not any(ink(x, j) for j in range(mid, round(final['y'] + final['height']))), 'guide past last chat'
-
+        assert ink(x, cy-10) and not ink(x, cy-6), 'guide overlaps chevron'
+        assert ink(x, cy+10) == (row is first), 'only continue towards a following heading'
+    assert ink(x, round(previous['y'] + previous['height']/2)), 'missing parent segment'
     last.locator('.dirfold').click()
     expect(last.locator('.item')).to_have_count(0)
-    assert last.locator('.guide').bounding_box()['height'] == heading['height']/2
+    expect(last.locator('.trunk')).to_have_count(0)
     image = Image.open(BytesIO(page.screenshot())).convert('RGB')
-    assert not ink(x, y) and ink(x+10, y) and not ink(x+13, y), 'folded tail must stop before the chevron'
+    assert ink(x, y-10) and not ink(x, y+10), 'folded guide must stop before the chevron'
     solo.locator('.dirfold').click()
     expect(solo.locator('.trunk')).to_have_count(0)
     last.locator('.dirfold').click()
@@ -193,7 +200,7 @@ def check_guide(page):
         heading = row.locator('.dir').bounding_box()
         x = round(guide['x'])
         y = round(heading['y'] + heading['height']/2)
-        assert ink(x, y-18) and ink(x, y-10), 'gap in folder guide'
+        assert ink(x, y-18) and not ink(x, y-10), 'missing chevron gap'
         assert not ink(x-1, y-10), 'guide protrudes to the left'
     check_selection(page)
 
@@ -278,8 +285,8 @@ with sync_playwright() as pw:
         assert elbow['x'] + elbow['width'] <= lead['x'] + 1, (viewport, lead, elbow)
         # A split rail occupies the space before the icon; don't draw through it.
         assert group.evaluate("""g => {
-            const line = g.closest('.dirblock, .projblock').querySelector(':scope > :is(.guide, .trunk)');
-            return !g.nextElementSibling && line.getBoundingClientRect().right < g.querySelector('.grprail').getBoundingClientRect().left;
+            const line = g.closest('.dirblock, .projblock').querySelector(':scope > .trunk');
+            return !g.nextElementSibling && !line.getClientRects().length;
         }"""), 'tail overlaps split rail'
         # Inline checkouts render their tabs directly under the project. A moved chat
         # must still be revealed, even when another chat is selected.
@@ -300,9 +307,8 @@ with sync_playwright() as pw:
             page.evaluate("id => demo.revealMovedRow('demo', id)", target.get_attribute('data-sidebar-tab'))
             expect(target).to_be_in_viewport(ratio=0.95)
             line = page.locator('.projblock > .trunk').bounding_box()
-            final = target.bounding_box()
-            assert line['x'] + line['width'] == target.locator('.lead').bounding_box()['x']-4, 'single checkout tail'
-            assert abs(line['y'] + line['height'] - final['y'] - final['height']/2) < 0.5, 'single checkout guide'
+            assert line['x'] + 8 == target.locator('.lead').bounding_box()['x']-4, 'single checkout tail'
+            assert target.locator('.selection').evaluate("el => getComputedStyle(el,'::after').content === 'none'"), 'last branch continues'
             # A chat just under the pinned heading is geometrically in the viewport but not readable.
             covered = inline.nth(10)
             covered.evaluate('''row => {
@@ -331,7 +337,7 @@ with sync_playwright() as pw:
             solo = page.locator('[data-block="dir:/notes"]')
             clock = solo.locator('.clock svg').bounding_box()
             line = solo.locator('.trunk').bounding_box()
-            assert line['x'] + line['width'] < clock['x'], (line, clock)
+            assert clock['x'] + clock['width'] < line['x'], (line, clock)
         page.close()
     browser.close()
 print('Session rows: PASS')
