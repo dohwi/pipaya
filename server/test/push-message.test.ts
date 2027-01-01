@@ -27,7 +27,10 @@ describe("push message", () => {
 
 import { fcmClearMessage } from "../src/push.ts";
 test("the clear message is data-only, so Android hands it to the app instead of showing it", () => {
-  const m = fcmClearMessage("tok", "s1");
+  const at = 1_900_000_000_123;
+  const m = fcmClearMessage("tok", "s1", at);
+  const alert = fcmMessage("tok", { ...payload, at }, "android");
+  expect(alert.android?.notification.eventTimestamp.getTime()).toBe(Number(m.data.through));
   expect(m).not.toHaveProperty("notification");
-  expect(m.data).toEqual({ type: "clear", sessionId: "s1" });
+  expect(m.data).toEqual({ type: "clear", sessionId: "s1", through: String(at) });
 });

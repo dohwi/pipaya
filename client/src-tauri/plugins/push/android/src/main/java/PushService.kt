@@ -15,13 +15,20 @@ class PushService : FirebaseMessagingService() {
         getSharedPreferences("pipaya-push", MODE_PRIVATE).edit().putString("token", token).apply()
     }
     /**
-     * Only data-only messages arrive here (the system shows the ones with a notification part itself). `clear` means the
-     * session was read on another device: its notification, tagged with the session id, leaves the shade.
+     * A data-only clear may arrive after a new notification has replaced the old one under the same tag.
+     * FCM sets Notification.when from the server's eventTimestamp. Legacy senders omit the cutoff.
      */
     override fun onMessageReceived(message: RemoteMessage) {
         if (message.data["type"] != "clear") return
         val sessionId = message.data["sessionId"]
         if (sessionId.isNullOrEmpty()) return
+        val cutoff = message.data["through"]
+        if (cutoff != null) {
+            val through = cutoff.toLongOrNull() ?: return
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val current = manager.activeNotifications.firstOrNull { it.id == 0 && it.tag == sessionId } ?: return
+            if (current.notification.`when` > through) return
+        }
         PushPlugin.clearSession(this, sessionId)
     }
 }

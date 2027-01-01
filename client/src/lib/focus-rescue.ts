@@ -10,6 +10,11 @@
  */
 const HISTORY = 8;
 
+/** Restoring DOM focus should not itself switch the selected conversation. */
+export function inactivePane(el: Element): boolean {
+	return !!el.closest?.("[data-pane].grouped:not(.focused)");
+}
+
 export function paneInput(focusId: string | null | undefined): HTMLElement | null {
 	const pane = (focusId && document.querySelector(`[data-pane="${CSS.escape(focusId)}"]`)) || document.querySelector("[data-part=pane]");
 	return pane?.querySelector<HTMLElement>("[data-composer], .xterm-helper-textarea") ?? null;
@@ -63,8 +68,8 @@ export function installFocusRescue(
 		frame = win.requestAnimationFrame(() => {
 			if (!enabled() || (doc.activeElement && doc.activeElement !== doc.body)) return;
 			if (!doc.hasFocus() || holds(from)) return;
-			const back = history.map((r) => r.deref()).find((el) => el !== from && holds(el)) ?? home();
-			if (holds(back)) back.focus({ preventScroll: true });
+			const back = history.map((r) => r.deref()).find((el) => el !== from && holds(el) && !inactivePane(el)) ?? home();
+			if (holds(back) && !inactivePane(back)) back.focus({ preventScroll: true });
 		});
 	};
 	doc.addEventListener("focusin", onIn, true);

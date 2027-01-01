@@ -36,6 +36,7 @@ export interface DrawerSwipeHooks {
 	isNarrow(): boolean;
 	isOpen(side: DrawerSide): boolean;
 	setOpen(side: DrawerSide, open: boolean): void;
+	setDragging?(active: boolean): void;
 	/** Whether a closed drawer on `side` can be swiped open right now (defaults to true). */
 	canOpen?(side: DrawerSide): boolean;
 	/** Whether a full-screen narrow overlay (e.g. extension dock) should block opening drawer swipes. */
@@ -193,6 +194,7 @@ export class DrawerSwipeController {
 
 			this.locked = true;
 			this.side = this.activeSide;
+			this.hooks.setDragging?.(true);
 		}
 
 		if (!this.activeSide) return;
@@ -228,6 +230,7 @@ export class DrawerSwipeController {
 	};
 
 	private reset() {
+		if (this.locked) this.hooks.setDragging?.(false);
 		this.tracking = false;
 		this.locked = false;
 		this.wasOpen = false;

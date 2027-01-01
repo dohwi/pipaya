@@ -16,7 +16,7 @@ export interface NativePushAdapter {
   onTokenChanged(handler: (registration: PushRegistration) => void): Promise<() => void>;
   /** Takes these sessions' notifications out of the phone's notification shade. */
   clear?(sessionIds: string[]): Promise<void>;
-  onTap(handler: (data: { sessionId?: string; notificationId?: string }) => void): Promise<() => void>;
+  pendingTap?(): Promise<{ sessionId?: string; notificationId?: string }>;
 }
 const isWindows = (): boolean => /Windows/i.test(navigator.userAgent);
 export function notificationPlatform(): Platform {
@@ -132,17 +132,44 @@ export class NotificationClient {
   private active: () => string | null = () => null;
   private timer?: ReturnType<typeof setTimeout>;
   private pageHidden = false;
-  get looking() { return !this.pageHidden && attended(); }
+  private polling = 0;
+  private generation = 0;
+  private jump?: symbol;
+  get looking() { return !this.pageHidden && !this.polling && !this.jump && !this.pendingSession && attended(); }
   private registration?: PushRegistration | null;
   private seen = new Set<string>();
+  private taps = new Set<string>();
+  private origins = new Map<string, Api>();
+  private displayed = new WeakMap<Api, Map<string, number>>();
+  private arrival = 0;
+
+  private tapped(sid: string, id?: string) {
+    if (id) {
+      if (this.taps.has(id)) return;
+      this.taps.add(id);
+      if (this.taps.size > 500) this.taps.delete(this.taps.values().next().value!);
+    }
+    this.openSession(sid, id ? this.origins.get(id) : undefined);
+  }
 
   private cleanup: (() => void)[] = [];
-  private navigate: (sessionId: string, api?: Api) => void = () => {};
+  private navigate: (sessionId: string, api?: Api) => unknown = () => {};
+  private settled: () => void = () => {};
+  private finishJump = () => {
+    if (this.looking) { this.settled(); void this.heartbeat(); }
+  };
   private pendingSession: string | null = null;
   /** Kept only until the saved servers are known; which of them has the session is then up to `navigate`. */
   private openSession(sid: string, origin = this.home.get(sid)) {
-    if (this.api || this.others.size) this.navigate(sid, origin);
-    else this.pendingSession = sid;
+    if (!this.api && !this.others.size) { this.pendingSession = sid; return; }
+    const jump = this.jump = Symbol();
+    const finish = () => {
+      if (this.jump !== jump) return;
+      this.jump = undefined;
+      this.finishJump();
+    };
+    try { void Promise.resolve(this.navigate(sid, origin)).then(finish, finish); }
+    catch { finish(); }
   }
   private flushPending() {
     const sid = this.pendingSession;
@@ -157,8 +184,39 @@ export class NotificationClient {
   }
   private native?: NativePushAdapter;
   private providers: ("fcm" | "apns")[] = [];
-  init(visible: () => string[], navigate: (sessionId: string, api?: Api) => void, native?: NativePushAdapter, active: () => string | null = () => null) {
-    this.active = active; this.visible = visible; this.navigate = navigate; this.native = native;
+  init(visible: () => string[], navigate: (sessionId: string, api?: Api) => unknown, native?: NativePushAdapter, active: () => string | null = () => null, settled: () => void = () => {}) {
+    this.active = active; this.visible = visible; this.navigate = navigate; this.native = native; this.settled = settled;
+    const generation = ++this.generation;
+    const current = () => generation === this.generation;
+    const keep = (dispose: () => void) => { if (current()) this.cleanup.push(dispose); else dispose(); };
+    if (native?.pendingTap) {
+      let sequence = 0, latestTap = 0;
+      // Capture before the app's focus listeners: the old chat is still mounted while Android
+      // tells us whether the user resumed normally or tapped a different conversation.
+      const poll = () => {
+        if (document.hidden || nativeBackground()) return;
+        const order = ++sequence;
+        this.polling++;
+        void native.pendingTap!().then(data => {
+          // A later empty poll must not lose an earlier tap. Only a newer *tap* supersedes it.
+          if (!current() || !data?.sessionId || order < latestTap) return;
+          latestTap = order;
+          this.tapped(data.sessionId, data.notificationId);
+        }).catch(() => {}).finally(() => {
+          if (!current()) return;
+          this.polling--; this.finishJump();
+        });
+      };
+      window.addEventListener(FOREGROUND_CHANGE, poll, true);
+      window.addEventListener("focus", poll, true);
+      document.addEventListener("visibilitychange", poll, true);
+      this.cleanup.push(() => {
+        window.removeEventListener(FOREGROUND_CHANGE, poll, true);
+        window.removeEventListener("focus", poll, true);
+        document.removeEventListener("visibilitychange", poll, true);
+      });
+      poll();
+    }
     // Looked at: every 10 s, shorter than the server's phone focus window (25 s), so a phone that stays in front keeps
     // counting as looked at. Not looked at: every 30 s, just inside the server's 45 s presence lease, so a hidden desktop
     // window still counts as the device that shows notifications without waking the radio three times as often.
@@ -207,19 +265,22 @@ export class NotificationClient {
     schedule();
     if (isTauri() && isWindows()) void import("@tauri-apps/api/event").then(async ev => {
       const off = await ev.listen<string>("pipaya://open-session", e => { if (e.payload) this.openSession(e.payload); });
-      this.cleanup.push(off);
+      keep(off);
     }).catch(() => {});
     if (isTauri()) void import("@tauri-apps/plugin-notification").then(async plugin => {
       const listener = await plugin.onAction(event => {
         const sid = event.notification?.extra?.sessionId;
-        if (typeof sid === "string" && sid) this.openSession(sid);
+        const id = event.notification?.extra?.notificationId;
+        if (typeof sid === "string" && sid) this.tapped(sid, typeof id === "string" ? id : undefined);
       });
-      this.cleanup.push(() => { void listener.unregister(); });
+      keep(() => { void listener.unregister(); });
     }).catch(() => {});
     if (native) void (async () => {
-      this.cleanup.push(await native.onTokenChanged(reg => { if (this.enabled) { this.registration = reg; void this.heartbeat(); } }));
-      this.cleanup.push(await native.onTap(data => { if (data.sessionId) this.openSession(data.sessionId); }));
-      if (this.enabled) { this.registration = await native.register(); await this.heartbeat(); }
+      keep(await native.onTokenChanged(reg => { if (current() && this.enabled) { this.registration = reg; void this.heartbeat(); } }));
+      if (current() && this.enabled) {
+        const reg = await native.register();
+        if (current() && this.enabled) { this.registration = reg; await this.heartbeat(); }
+      }
     })().catch(() => {});
   }
   private leaving = new Set<Api>();
@@ -372,36 +433,62 @@ export class NotificationClient {
     if (!this.enabled) return { step: "not_enabled" };
     if (await this.permission() !== "granted") return { step: "no_permission" };
     await this.heartbeat(); // the server only knows devices it has heard from recently
-    const arrived = new Promise<{ ok: boolean; detail?: string }>((resolve) => {
-      const wait = setTimeout(() => resolve({ ok: false }), 6000);
-      this.pendingTest = (r) => { clearTimeout(wait); resolve(r); };
-    });
-    let server: NotificationTestResult;
-    try { server = await api.testNotification(this.id); }
-    catch (e) { this.pendingTest = undefined; return { step: "server_refused", detail: e instanceof Error ? e.message : String(e) }; }
-    if (server.status === "unknown_device") { this.pendingTest = undefined; return { step: "server_unknown", server }; }
-    if (server.status === "disabled") { this.pendingTest = undefined; return { step: "not_enabled", server }; }
-    const result = await arrived;
-    this.pendingTest = undefined;
-    if (!result.ok && result.detail === undefined) return { step: "not_received", server };
-    return result.ok ? { step: "shown", server } : { step: "os_error", detail: result.detail, server };
+    // The SSE result can arrive before the HTTP response names its id. Never let an ordinary
+    // task or a concurrent test on a different server confirm this test.
+    const early = new Map<string, string | null>();
+    let resolve!: (error?: string | null) => void;
+    const arrived = new Promise<string | null | undefined>(done => { resolve = done; });
+    const wait = setTimeout(() => resolve(), 6000);
+    let server: NotificationTestResult | undefined;
+    const listener = (from: Api | null, id: string, error: string | null) => {
+      if (from !== api) return;
+      if (!server) early.set(id, error);
+      else if (!server.id || server.id === id) resolve(error);
+    };
+    this.testListeners.add(listener);
+    try {
+      server = await api.testNotification(this.id);
+      if (server.status === "unknown_device") return { step: "server_unknown", server };
+      if (server.status === "disabled") return { step: "not_enabled", server };
+      const id = server.id ?? early.keys().next().value;
+      const error = id && early.has(id) ? early.get(id) : await arrived;
+      if (error === undefined) return { step: "not_received", server };
+      return error === null ? { step: "shown", server } : { step: "os_error", detail: error, server };
+    } catch (e) { return { step: "server_refused", detail: e instanceof Error ? e.message : String(e) }; }
+    finally { clearTimeout(wait); this.testListeners.delete(listener); }
   }
-  private pendingTest?: (r: { ok: boolean; detail?: string }) => void;
+  private testListeners = new Set<(from: Api | null, id: string, error: string | null) => void>();
   async receive(device: string, payload: NotificationSpec & { id: string; at: number; source?: string }, from: Api | null = this.api) {
     if (device !== this.id || this.seen.has(payload.id) || Date.now() - payload.at > 60_000) return;
     const isTest = payload.id.startsWith("test-");
+    const generation = this.generation;
+    const testResult = (error: string | null) => {
+      if (isTest) for (const listener of this.testListeners) listener(from, payload.id, error);
+    };
     if (!this.enabled && !isTest) return;
-    this.seen.add(payload.id); if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value!);
+    this.seen.add(payload.id);
+    if (this.seen.size > 500) {
+      const oldest = this.seen.values().next().value!;
+      this.seen.delete(oldest); this.origins.delete(oldest);
+    }
+    // SSE is ordered; async permission and native imports are not. A newer successful display wins
+    // over an older pending display on the same server and session, even for tied timestamps.
+    const order = ++this.arrival;
+    const sid = payload.sessionId;
+    const latest = from && sid && !isTest ? this.displayed.get(from) ?? new Map<string, number>() : undefined;
+    if (latest && from) this.displayed.set(from, latest);
     // Never buzz for an old frame after a permission prompt, native import or foreground switch.
     const skip = () => {
+      if (generation !== this.generation) return true;
       if (isTest) return false;
       if (!this.enabled || Date.now() - payload.at > 60_000) return true;
-      if (from !== this.api || !this.looking) return false;
+      const superseded = sid && (latest?.get(sid) ?? 0) > order;
+      if (!superseded && (from !== this.api || !this.looking)) return false;
       void from?.notificationReceived(payload.id).catch(() => {});
       return true;
     };
     if (skip()) return;
-    if (await this.permission() !== "granted") { this.pendingTest?.({ ok: false, detail: "permission" }); return; }
+    if (await this.permission() !== "granted") { testResult("permission"); return; }
     // Also guard against older servers, other tabs changing the setting and messages already in flight.
     const text = () => this.previews ? { title: payload.title, body: payload.body } : { title: privateTitle(payload.kind, isTest), body: undefined };
     try {
@@ -424,12 +511,24 @@ export class NotificationClient {
         const notification = new Notification(title, { body, tag: payload.sessionId ?? payload.id, icon: `${BRAND_ASSETS}/notification.png` });
         notification.onclick = () => { window.focus(); if (payload.sessionId) this.openSession(payload.sessionId, from ?? undefined); notification.close(); };
       }
-    } catch (e) { this.pendingTest?.({ ok: false, detail: e instanceof Error ? e.message : String(e) }); return; }
-    if (from && payload.sessionId) this.home.set(payload.sessionId, from);
-    this.pendingTest?.({ ok: true });
+    } catch (e) { testResult(e instanceof Error ? e.message : String(e)); return; }
+    if (from && sid) {
+      this.origins.set(payload.id, from);
+      if (!latest || order > (latest.get(sid) ?? 0)) {
+        latest?.delete(sid); latest?.set(sid, order);
+        if (latest && latest.size > 500) latest.delete(latest.keys().next().value!);
+        this.home.set(sid, from);
+      }
+    }
+    testResult(null);
     await from?.notificationReceived(payload.id).catch(() => {});
   }
-  stop() { clearTimeout(this.timer); for (const fn of this.cleanup.splice(0)) fn(); this.connect(null); }
+  stop() {
+    this.generation++; this.polling = 0; this.pageHidden = true; this.jump = undefined; this.pendingSession = null;
+    clearTimeout(this.timer);
+    for (const fn of this.cleanup.splice(0)) fn();
+    this.connect(null);
+  }
 }
 
 export const notifications = new NotificationClient();

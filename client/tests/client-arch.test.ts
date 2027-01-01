@@ -445,7 +445,9 @@ describe("shell/drawer-swipe", () => {
       leftW: overrides.leftW ?? 300,
       rightW: overrides.rightW ?? 260,
     };
+    const dragging: boolean[] = [];
     const ctrl = new DrawerSwipeController({
+      setDragging: value => dragging.push(value),
       isNarrow: () => state.narrow,
       isOpen: (side) => (side === "left" ? state.left : state.right),
       setOpen: (side, v) => {
@@ -457,8 +459,19 @@ describe("shell/drawer-swipe", () => {
       isDraggingItem: () => state.draggingItem,
       getDrawerWidth: (side) => (side === "left" ? state.leftW : state.rightW),
     });
-    return { state, ctrl };
+    return { state, ctrl, dragging };
   };
+
+  test("a drawer covers the conversation before touchend, and cancellation releases it", () => {
+    for (const direction of [1, -1]) {
+      const { state, ctrl, dragging } = setup();
+      ctrl.start(mkTouch(200, 100, 200));
+      ctrl.move(mkTouch(200 + 190 * direction, 100, 250));
+      expect([state.left, state.right, dragging]).toEqual([false, false, [true]]);
+      ctrl.cancel(); ctrl.cancel();
+      expect(dragging).toEqual([true, false]);
+    }
+  });
 
   test("opens and closes both left and right drawers symmetrically", () => {
     const { state, ctrl } = setup();

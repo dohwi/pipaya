@@ -108,6 +108,16 @@ describe("Android launcher icons", () => {
 		expect(plugin).toContain("IMPORTANCE_HIGH");
 		expect(service).toContain("PushPlugin.createChannel(this)");
 	});
+	test("Android matches withdrawals to the displayed push and consumes a launch intent once", () => {
+		const root = join(import.meta.dir, "../src-tauri/plugins/push/android/src/main/java");
+		const service = readFileSync(join(root, "PushService.kt"), "utf8");
+		const plugin = readFileSync(join(root, "PushPlugin.kt"), "utf8");
+		expect(service).toContain('message.data["through"]');
+		expect(service).toContain("it.id == 0 && it.tag == sessionId");
+		expect(service).toMatch(/current.notification.`when` > through\) return[\s\S]+PushPlugin.clearSession/);
+		expect(plugin).toContain("!captured.add(id)");
+		expect(plugin).toContain("synchronized(tapLock) { tap.also { tap = null } }");
+	});
 	test("the Wry keyboard hook is visible from both the Bun script and the native build", () => {
 		// Cargo discovers config from its working directory, not from --manifest-path.
 		const config = Bun.TOML.parse(readFileSync(join(import.meta.dir, "../.cargo/config.toml"), "utf8"));

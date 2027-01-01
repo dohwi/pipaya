@@ -215,6 +215,71 @@ describe("notification policy", () => {
       expect([reason, sent.length, cleared]).toEqual([reason, 1, [`${sent[0]}:s`]]);
     }
   });
+  test("a synchronous live receipt cannot slip through before the fallback is registered", async () => {
+    const sent: string[] = [];
+    const { service, bus } = setup({ fcm: { send: async (_t, p) => { sent.push(p.title); return "sent"; } } });
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    service.heartbeat("pc", presence("desktop"));
+    bus.subscribe(e => { if (e.type === "notification") service.acknowledge((e.data as { notification: NotificationPayload }).notification.id); });
+    service.send("pipaya", { title: "live", sessionId: "s1" }); await pause();
+    expect(sent).toEqual([]);
+  });
+  test("a receipt after fallback fires still prevents a queued duplicate, preserving PC escalation", async () => {
+    for (const delay of [0, 60_000]) {
+      const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+      const sent: string[] = [];
+      const { service, db } = setup({ fcm: { send: async (_, p) => {
+        sent.push(p.title); started.resolve(); await release.promise; return "sent";
+      } } }, delay);
+      service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+      service.send("pipaya", { title: "first", sessionId: "s" }); await started.promise;
+      service.heartbeat("pc", presence("desktop"));
+      const next = service.send("pipaya", { title: "already shown", sessionId: "s" });
+      await pause(); service.acknowledge(next.id); release.resolve(); await pause();
+      expect(sent).toEqual(["first"]);
+      expect(!!db.query("SELECT 1 FROM notification_escalations WHERE id = ?").get(next.id)).toBe(!!delay);
+    }
+  });
+  test("a receipt during a fallback send stops subsequent phone sends", async () => {
+    const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    const { service } = setup({ fcm: { send: async t => {
+      sent.push(t); started.resolve(); await release.promise; return "sent";
+    } } });
+    for (const token of ["one", "two"]) service.heartbeat(token, presence("android"), { provider: "fcm", token });
+    service.heartbeat("pc", presence("desktop"));
+    const next = service.send("pipaya", { title: "already shown", sessionId: "s" });
+    await started.promise; service.acknowledge(next.id); release.resolve(); await pause();
+    expect(sent).toHaveLength(1);
+  });
+  test("an unrelated question resolution does not cancel the next completion behind a slow send", async () => {
+    const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    const { service, bus } = setup({ fcm: { send: async (_, p) => {
+      sent.push(p.title); started.resolve(); await release.promise; return "sent";
+    } } });
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    service.send("pipaya", { title: "question", kind: "user_request", sessionId: "s" }); await started.promise;
+    service.send("pipaya", { title: "done", kind: "task_completed", sessionId: "s" }); await pause();
+    bus.publish("s", "question_resolved", {}); release.resolve(); await pause();
+    expect(sent).toEqual(["question", "done"]);
+  });
+  test("a delayed withdrawal identifies its own push, not the next one on the same clock tick", async () => {
+    const sent: number[] = [], cleared: number[] = [];
+    const { service, bus } = setup({ fcm: {
+      send: async (_, p) => { sent.push(p.at); return "sent"; },
+      clear: async (_, _sid, _platform, through) => { cleared.push(through); return "sent"; },
+    } });
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    service.send("pipaya", { title: "old", kind: "task_completed", sessionId: "s" }); await pause();
+    bus.publish("s", "run_started", {});
+    service.send("pipaya", { title: "new", kind: "user_request", sessionId: "s" }); await pause();
+    bus.publish("s", "run_started", {}); await pause();
+    expect(cleared).toEqual([sent[0]!]);
+    expect(sent[1]!).toBeGreaterThan(cleared[0]!);
+    bus.publish("s", "question_resolved", {}); await pause();
+    expect(cleared).toEqual(sent);
+  });
   test("a slow withdrawal cannot erase the next push or stall other sessions", async () => {
     const log: string[] = [], release = Promise.withResolvers<void>();
     const { service, bus } = setup({ fcm: {
@@ -304,6 +369,33 @@ describe("notification policy", () => {
     const { service, tick } = setup();
     service.heartbeat("pc", presence("desktop", true)); tick(30_000);
     expect(service.send("a", { title: "test" }).suppressed).toBe(true);
+  });
+  test("switching to another pane while sending must not withdraw an unread phone alert", async () => {
+    const clear: string[] = [];
+    const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+    const { service } = setup({ fcm: {
+      send: async () => { started.resolve(); await release.promise; return "sent"; },
+      clear: async (_t, sid) => { clear.push(sid); return "sent"; },
+    } });
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    service.send("pipaya", { title: "done", sessionId: "s1" }); await started.promise;
+    service.heartbeat("pc", { ...presence("desktop", true), visibleSessionIds: ["s2"] });
+    release.resolve(); await pause();
+    expect(clear).toEqual([]);
+    service.heartbeat("pc", { ...presence("desktop", true), visibleSessionIds: ["s1"] }); await pause();
+    expect(clear).toEqual(["s1"]);
+  });
+  test("closing the server during delivery is not a read or a reason to withdraw the only alert", async () => {
+    const sent: string[] = [], clear: string[] = [];
+    const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+    const { service } = setup({ fcm: {
+      send: async (_t, p) => { sent.push(p.title); started.resolve(); await release.promise; return "sent"; },
+      clear: async (_t, sid) => { clear.push(sid); return "sent"; },
+    } });
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    service.send("pipaya", { title: "done", sessionId: "s1" }); await started.promise;
+    const closing = service.close(); release.resolve(); await closing;
+    expect([sent, clear]).toEqual([["done"], []]);
   });
   test("shutdown cancels delayed push", async () => {
     let calls = 0; const { service } = setup({ fcm: { send: async () => { calls++; return "sent"; } } });
