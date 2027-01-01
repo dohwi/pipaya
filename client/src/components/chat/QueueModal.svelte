@@ -70,7 +70,7 @@
 			last = null;
 		});
 	});
-	const same = (a: QueuedItem, b: QueuedItem) => a.mode === b.mode && a.text === b.text && !!a.deferred === !!b.deferred;
+	const same = (a: QueuedItem, b: QueuedItem) => a.clientRequestId === b.clientRequestId && a.mode === b.mode && a.text === b.text && !!a.deferred === !!b.deferred;
 	// The live row of the detail (its number moves as earlier ones go); null once it was delivered or taken out elsewhere.
 	const shown = $derived(detail ? (items.find((q) => same(q, detail!)) ?? null) : null);
 	const available = $derived(items.filter(q => !q.deferred && q.mode === shown?.mode));
@@ -261,7 +261,7 @@
 </Modal>
 
 {#snippet copyAction()}
-	<IconButton icon={copied.done ? "check" : "copy"} label={copied.done ? t("복사됨") : t("복사")} tip onclick={() => view && void copied.copy(editing ?? queuedShown(view.text), chat?.ownImages(view.text) ?? [])} />
+	<IconButton icon={copied.done ? "check" : "copy"} label={copied.done ? t("복사됨") : t("복사")} tip onclick={() => view && void copied.copy(editing ?? queuedShown(view.text), chat?.ownImages(view) ?? [])} />
 {/snippet}
 
 <style>

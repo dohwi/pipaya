@@ -1110,3 +1110,41 @@ test("an unsuccessful hover is not the final result of opening a conversation", 
 	expect(reads).toBe(2);
 	expect(ctx.chats[s.id]?.ready).toBe(true);
 });
+
+for (const mode of ["steer", "follow_up"] as const) test(`cancel the second same-text attachment after ${mode}, even before the ACK`, async () => {
+	const { ctx, api, snapshot, entries } = setup();
+	snapshot.resolve(); entries.resolve([]);
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	chat.apply(event("run_started", { runId: "r" }));
+	const first = { mode, text: "same", clientRequestId: "A" };
+	const second = { mode: "follow_up" as const, text: "same", clientRequestId: "B" };
+	for (const row of [first, second]) {
+		expect(await (ctx as any).during(row.mode, row.text, [], "failed", "s", [{ name: `${row.clientRequestId}.txt`, data: "YQ==" }], row.clientRequestId)).toBe(true);
+		chat.apply(event("message_queued", row));
+	}
+	Object.assign(api, { cancelQueued: async (...args: unknown[]) => {
+		expect(args[4]).toBe("B");
+		chat.apply(event("message_dequeued", second));
+		return { cancelled: true };
+	} });
+	expect(await ctx.cancelQueued(chat.queued[1]!, "s")).toBe(true);
+	expect(chat.queued).toEqual([first]);
+	expect(chat.restored[0]?.files[0]?.name).toBe("B.txt");
+	expect(chat.mine[0]?.files[0]?.name).toBe("A.txt");
+});
+
+test("a stale queue change or cancellation does not mutate a newer local draft", async () => {
+	const { ctx, api, snapshot, entries } = setup();
+	const row = { mode: "follow_up" as const, text: "new" };
+	const detail = api.getSession;
+	api.getSession = async () => ({ status: { ...(await detail()).status, running: true, queueCursor: 12, queuedMessages: [row] } });
+	snapshot.resolve(); entries.resolve([]);
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	chat.mine.push({ ...row, files: [], images: [] });
+	chat.apply({ ...event("queue_changed", { ...row, replacement: "old" }), id: 10 });
+	chat.apply({ ...event("message_dequeued", row), id: 11 });
+	expect(chat.queued).toEqual([row]);
+	expect(chat.mine.map(m => m.text)).toEqual(["new"]);
+});

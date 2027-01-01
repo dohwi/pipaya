@@ -105,18 +105,25 @@ export async function askQuestion(
 	return outcome.answer;
 }
 
-/**
- * Options without repeats (an agent sometimes offers the same answer twice). The client keys its answer buttons by their
- * text, so a repeated option used to crash the whole screen; it is also a choice the user cannot tell apart.
- */
-const cleanItem = <T extends { options?: string[]; descriptions?: string[] }>(item: T): T => {
-	if (!item.options) return item;
-	const keep = item.options.map((o, i) => item.options!.indexOf(o) === i);
-	const options = item.options.filter((_, i) => keep[i]);
-	// a description belongs to its option: kept only when there is one per option, and thinned out with the repeats
-	const descriptions = item.descriptions?.length === item.options.length ? item.descriptions.filter((_, i) => keep[i]) : undefined;
-	const { descriptions: _d, ...rest } = item;
-	return { ...rest, options, ...(descriptions?.some((d) => d.trim()) ? { descriptions } : {}) } as T;
+/** Chat choices are keyed by label. A multi-select response encodes one label per line. */
+const cleanItem = <T extends QuestionItem>(item: T): T => {
+	const label = (o: string) => (item.multiple ? o.replace(/\s*[\r\n]+\s*/g, " ") : o).trim();
+	const raw = item.options ?? [];
+	const labels = raw.map(label);
+	const keep = labels.map((l, i) => !!l && labels.indexOf(l) === i);
+	const options = labels.filter((_, i) => keep[i]);
+	// a description belongs to its option: kept only when there is one per option, and thinned out with the dropped ones
+	const descriptions = item.descriptions?.length === raw.length ? item.descriptions.filter((_, i) => keep[i]) : undefined;
+	const wanted = item.recommended === undefined ? undefined : label(item.recommended);
+	const recommended = wanted && options.includes(wanted) ? wanted : undefined;
+	const { options: _o, descriptions: _d, recommended: _r, ...rest } = item;
+	return {
+		...rest,
+		...(options.length ? { options } : {}),
+		...(descriptions?.some((d) => d.trim()) ? { descriptions } : {}),
+		...(recommended ? { recommended } : {}),
+		allowFreeText: options.length === 0 || item.allowFreeText !== false,
+	} as T;
 };
 
 /** The told-the-agent text of a question the user left to it. Exported so the tool can tell it from a typed answer. */
@@ -149,18 +156,30 @@ export class QuestionManager {
 	private key = (sessionId: string, toolCallId: string) => `${sessionId}:${toolCallId}`;
 
 	ask(req: Omit<QuestionRequest, "requestedAt">, signal?: AbortSignal): Promise<QuestionOutcome> {
-		const request: QuestionRequest = { ...cleanItem(req), ...(req.items ? { items: req.items.map(cleanItem) } : {}), requestedAt: Math.max(Date.now(), this.lastRequest + 1) };
-		this.lastRequest = request.requestedAt;
 		const key = this.key(req.sessionId, req.toolCallId);
+		// Never replace another wait: its caller would hang and its abort could dismiss the new question.
+		if (signal?.aborted || this.pending.has(key)) return Promise.resolve({ status: "abort" });
+
+		// only a question a person answers in chat is normalized; an approval keeps exactly the options it was built with
+		const approval = req.permission || req.adminHandoff || req.sessionChange || req.independentApproval;
+		const question = approval ? req : cleanItem(req);
+		const request: QuestionRequest = {
+			...question,
+			...(!approval && question.items ? { items: question.items.map(cleanItem) } : {}),
+			requestedAt: Math.max(Date.now(), this.lastRequest + 1),
+		};
+		this.lastRequest = request.requestedAt;
 
 		return new Promise<QuestionOutcome>((resolve) => {
 			const finish = (outcome: QuestionOutcome, source: "user" | "abort") => {
 				const entry = this.pending.get(key);
-				if (!entry) return;
+				// only the wait this ask registered may be resolved and cleaned up (never a later ask's)
+				if (!entry || entry.request !== request) return;
 				entry.cleanup();
 				this.pending.delete(key);
 				this.bus.publish(req.sessionId, "question_resolved", {
 					toolCallId: req.toolCallId,
+					requestedAt: request.requestedAt,
 					answered: outcome.status === "answered",
 					source,
 				});
@@ -175,7 +194,6 @@ export class QuestionManager {
 				cleanup: () => signal?.removeEventListener("abort", onAbort),
 			});
 			this.bus.publish(req.sessionId, "question_requested", request);
-			if (signal?.aborted) onAbort();
 		});
 	}
 
@@ -192,9 +210,10 @@ export class QuestionManager {
 		if (request.sessionChange && source !== "owner" && a.answer !== null && a.answer !== request.options?.[0]) return "invalid";
 
 		if (request.items?.length) {
-			if (!Array.isArray(a.answers) || a.answers.length !== request.items.length) return "invalid";
+			const values = a.answers ?? (request.items.length === 1 && a.answer !== undefined ? [a.answer] : undefined);
+			if (!Array.isArray(values) || values.length !== request.items.length) return "invalid";
 			const answers: (string | null)[] = [];
-			for (const x of a.answers) {
+			for (const x of values) {
 				if (x === null) answers.push(null);
 				else if (typeof x === "string") answers.push(x.trim());
 				else return "invalid";

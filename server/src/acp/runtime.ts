@@ -180,7 +180,7 @@ export function readsLinkedSkill(path: string, roots: readonly string[]): boolea
 /** The agent asks before a tool runs: shown to the person as a question with the agent's own options. */
 export async function askPermission(questions: QuestionManager, sessionId: string, req: AcpPermissionRequest, signal: AbortSignal): Promise<string | null> {
 	if (!req.options.length) return null;
-	const labels = uniqueLabels(req.options.map((o) => o.name || o.kind || o.optionId));
+	const labels = uniqueLabels(req.options.map((o) => o.name?.trim() || o.kind?.trim() || o.optionId));
 	const recommended = req.options.findIndex((o) => RECOMMENDED_KINDS.includes(o.kind) && !dropsApprovals(o));
 	const warn = req.options.map((o) => dropsApprovals(o) ? "Turns off every later approval for this session" : "");
 	const outcome = await questions.ask({
@@ -195,17 +195,18 @@ export async function askPermission(questions: QuestionManager, sessionId: strin
 		permission: true,
 	}, signal);
 	if (outcome.status !== "answered") return null;
-	const i = labels.indexOf(outcome.answer);
 	// "left to you" or anything unexpected: refuse rather than guess a permission
-	return i >= 0 ? req.options[i]!.optionId : null;
+	return req.options[labels.indexOf(outcome.answer)]?.optionId ?? null;
 }
 
-/** The client keys answer buttons by text, so two options with the same name get a suffix. */
+/** Reserve supplied labels first: a generated suffix must not steal another option's name. */
 export function uniqueLabels(names: string[]): string[] {
+	const taken = new Set(names.map(n => n.trim()).filter(Boolean));
 	const used = new Set<string>();
-	return names.map((n) => {
-		let label = n;
-		for (let i = 2; used.has(label); i++) label = `${n} (${i})`;
+	return names.map((name, index) => {
+		const base = name.trim() || `Option ${index + 1}`;
+		let label = base;
+		for (let i = 2; used.has(label) || (taken.has(label) && label !== name.trim()); i++) label = `${base} (${i})`;
 		used.add(label);
 		return label;
 	});

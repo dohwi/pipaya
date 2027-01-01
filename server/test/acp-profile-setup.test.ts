@@ -285,6 +285,27 @@ describe("skills and instructions in each profile's folder", () => {
 		} finally { await api("DELETE", path); }
 	});
 
+	test("mixed CLI queues give each owner follow-up its own guidance without changing peer guidance", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		const direct = () => api("POST", `${path}/messages`, { text: "bridge guidance", mode: "follow_up", interactive: true });
+		try {
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
+			await app.sessions.send(id, { text: "bridge guidance", origin: "peer" });
+			expect((await direct()).json.accepted).toBe("follow_up");
+			expect((await app.sessions.send(id, { text: "bridge guidance", mode: "follow_up", origin: "peer" })).accepted).toBe("follow_up");
+			expect((await direct()).json.accepted).toBe("follow_up");
+			await until(() => !app.sessions.isRunning(id), "mixed queue drained");
+			const replies = (await api("GET", `${path}/messages`)).json.messages.filter((m: any) => m.message.role === "assistant");
+			expect(replies).toHaveLength(4);
+			for (const [index, row] of replies.entries()) {
+				const text = row.message.content[0].text;
+				expect(text).toContain(index % 2 ? "Treat the direct request" : "This is a peer run");
+				expect(text).not.toContain("A continuation or automated message");
+			}
+		} finally { await api("DELETE", path); }
+	});
+
 	test("a cached CLI call without a session override refuses ask_user without naming the server switch", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
 		try {

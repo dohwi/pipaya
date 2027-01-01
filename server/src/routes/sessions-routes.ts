@@ -267,13 +267,14 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return reply.status(204).send();
 		},
 	});
-	const approval = Type.Object({ policy: Type.Union([Type.Literal("ask"), Type.Literal("deny"), Type.Literal("once")]) });
+	const policy = Type.Union([Type.Literal("ask"), Type.Literal("deny"), Type.Literal("once")]);
+	const approval = Type.Object({ policy, muted: Type.Optional(Type.Boolean()) });
 	app.get("/sessions/:id/acp/approval", {
 		schema: { params: S.IdParams, response: { 200: approval, ...S.errors(401, 403, 404, 409) } },
 		handler: async req => sessions.cliApproval(req.params.id),
 	});
 	app.put("/sessions/:id/acp/approval", {
-		schema: { params: S.IdParams, body: approval, response: { 200: approval, ...S.errors(400, 401, 403, 404, 409) } },
+		schema: { params: S.IdParams, body: Type.Object({ policy }), response: { 200: approval, ...S.errors(400, 401, 403, 404, 409) } },
 		handler: async req => sessions.cliApproval(req.params.id, req.body.policy),
 	});
 	app.post("/sessions/:id/acp/mode", {
@@ -336,7 +337,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },
-		handler: async (req) => ({ cancelled: sessions.cancelQueued(req.params.id, req.body.mode, req.body.text, req.body.deferred) }),
+		handler: async (req) => ({ cancelled: sessions.cancelQueued(req.params.id, req.body.mode, req.body.text, req.body.deferred, req.body.clientRequestId) }),
 	});
 	app.get("/continuations", {
 		schema: { response: { 200: Type.Array(Type.Object({ id: Type.String(), revision: Type.Integer(), reason: Type.Union([Type.Literal("limit"), Type.Literal("transient")]) })), ...S.errors(401) } },

@@ -89,13 +89,18 @@ export function agentQueue(live: Live, mode: "steer" | "follow_up"): AgentMessag
 	return Array.isArray(queue?.messages) ? queue.messages : undefined;
 }
 
-export type Waiting = { mode: "steer" | "follow_up"; text: string; deferred?: boolean };
+export type Waiting = { clientRequestId?: string; mode: "steer" | "follow_up"; text: string; deferred?: boolean };
+
+/** The client key, never the server's session-prefixed deduplication key. */
+export function queueIdentity(key?: string): { clientRequestId?: string } {
+	return key ? { clientRequestId: key.slice(key.indexOf("\0") + 1) } : {};
+}
 
 /** What waits for a live run, in delivery order: steers, follow-ups, then what the server holds (see Deferred). */
-export function queuedIn(live: Live): Waiting[] {
+export function queuedIn(live: Live, requestKeys: WeakMap<AgentMessage, string>): Waiting[] {
 	const out: Waiting[] = [];
-	for (const mode of ["steer", "follow_up"] as const) for (const m of agentQueue(live, mode) ?? []) out.push({ mode: live.acp?.isSteer(m) ? "steer" : mode, text: queuedText(m) });
-	for (const d of live.deferred ?? []) out.push({ mode: "follow_up", text: d.text, deferred: true });
+	for (const mode of ["steer", "follow_up"] as const) for (const m of agentQueue(live, mode) ?? []) out.push({ ...queueIdentity(requestKeys.get(m)), mode: live.acp?.isSteer(m) ? "steer" : mode, text: queuedText(m) });
+	for (const d of live.deferred ?? []) out.push({ ...queueIdentity(d.reqKey), mode: "follow_up", text: d.text, deferred: true });
 	return out;
 }
 

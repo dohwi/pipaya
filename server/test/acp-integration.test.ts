@@ -10,7 +10,7 @@ import { AcpBridge, acpBridgeBaseUrl, isAcpBridgePeer } from "../src/acp/bridge.
 import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 import { AcpRpc, redactSecrets } from "../src/acp/rpc.ts";
 import { allowOnce, askPermission, readsLinkedSkill, uniqueLabels } from "../src/acp/runtime.ts";
-import { LEFT_TO_AGENT } from "../src/questions.ts";
+import { LEFT_TO_AGENT, QuestionManager } from "../src/questions.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { CONTINUATION_PROMPT } from "../src/goals.ts";
@@ -1228,6 +1228,28 @@ describe("agent CLI sessions", () => {
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
 	});
 
+	test("an unrelated switch keeps a CLI grant, but changing the bridge retires it and reports muted Ask", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const path = `/sessions/${id}`;
+		const run = async (text: string) => {
+			expect((await api("POST", `${path}/messages`, { text, interactive: true })).status).toBe(202);
+			await untilIdle(id);
+			return (await transcript(id)).at(-1).content[0].text;
+		};
+		try {
+			await run("warm");
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).json.policy).toBe("once");
+			expect((await api("PUT", "/configuration/tools", { disabled: ["glob"] })).status).toBe(200);
+			expect(await run("ask permission")).toBe("yes");
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
+			expect(await run("ask permission")).toBe("cancelled");
+			expect((await api("GET", `${path}/acp/approval`)).json).toEqual({ policy: "ask", muted: true });
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+	});
+
 	test("CLI approval starts in ask mode and owner choices never grant persistent access", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
 		const path = `/sessions/${id}`;
@@ -2314,8 +2336,30 @@ describe("helpers", () => {
 	});
 
 	test("permission options with the same name stay distinct", () => {
-		expect(uniqueLabels(["A", "A", "A (2)", "B"])).toEqual(["A", "A (2)", "A (2) (2)", "B"]);
+		expect(uniqueLabels(["A", "A", "A (2)", "B"])).toEqual(["A", "A (3)", "A (2)", "B"]);
 		expect(new Set(uniqueLabels(["A", "A", "A (2)"])).size).toBe(3);
+		// padded and blank names: shown trimmed, and every label is still one of a kind
+		expect(uniqueLabels([" Allow ", "Allow", "   ", "\t"])).toEqual(["Allow", "Allow (2)", "Option 3", "Option 4"]);
+		// a blank option never borrows another option's wording, and a generated label is never one already given
+		expect(uniqueLabels(["", "Option 1"])).toEqual(["Option 1 (2)", "Option 1"]);
+	});
+
+	test("padded, blank and colliding permission labels round-trip to just the selected option", async () => {
+		const questions = new QuestionManager({ publish() {} } as any);
+		const options = [
+			{ optionId: "first", kind: "allow_once", name: " Allow " },
+			{ optionId: "second", kind: "allow_always", name: "Allow" },
+			{ optionId: "third", kind: "reject_once", name: "Allow (2)" },
+			{ optionId: "fourth", kind: "reject_always", name: "  " },
+		];
+		const labels = ["Allow", "Allow (3)", "Allow (2)", "reject_always"];
+		for (const [i, option] of options.entries()) {
+			const pending = askPermission(questions, "labels", { toolCallId: "p", title: "Run?", options }, new AbortController().signal);
+			expect(questions.list()[0]).toMatchObject({ options: labels, recommended: "Allow" });
+			expect(questions.answer("labels", "p", { answer: "unknown" })).toBe("invalid");
+			expect(questions.answer("labels", "p", { answer: ` ${labels[i]} ` })).toBe("ok");
+			expect(await pending).toBe(option.optionId);
+		}
 	});
 
 	test("an answer that turns off every later approval is never the recommended one and says so", async () => {

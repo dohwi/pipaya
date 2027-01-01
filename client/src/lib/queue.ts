@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 
-export type QueuedItem = { mode: "steer" | "follow_up"; text: string; deferred?: boolean };
+export type QueuedItem = { clientRequestId?: string; mode: "steer" | "follow_up"; text: string; deferred?: boolean };
 export type QueuedView = QueuedItem & { n: number };
 
 /** Delivery order: steers go into the running turn first, then queued follow-ups. `n` counts per mode, from 1. */
@@ -22,7 +22,7 @@ export function orderQueued<T extends QueuedItem>(items: readonly T[]): (T & { n
 export function keyedQueued(items: readonly QueuedItem[]): (QueuedView & { key: string })[] {
 	const seen = new Map<string, number>();
 	const rows = items.map((q) => {
-		const base = `${q.mode}\u0000${q.deferred ? "deferred" : ""}\u0000${q.text}`;
+		const base = q.clientRequestId ? `request:${q.clientRequestId}` : `${q.mode}\u0000${q.deferred ? "deferred" : ""}\u0000${q.text}`;
 		const occurrence = (seen.get(base) ?? 0) + 1;
 		seen.set(base, occurrence);
 		return { ...q, key: `${base}\u0000${occurrence}` };
@@ -49,7 +49,7 @@ export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<str
 		case "queue_recovery":
 			return d.reset ? [] : items;
 		case "queue_changed": {
-			const index = (text: unknown) => items.findIndex(q => !q.deferred && q.mode === d.mode && q.text === text);
+			const index = (text: unknown) => items.findIndex(q => !q.deferred && q.mode === d.mode && q.text === text && (text !== d.text || !d.clientRequestId || q.clientRequestId === d.clientRequestId));
 			const i = index(d.text);
 			if (i < 0) return items;
 			const next = items.slice();
@@ -68,13 +68,13 @@ export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<str
 			return next;
 		}
 		case "message_queued":
-			return [...items, { mode: d.mode === "steer" ? "steer" : "follow_up", text: String(d.text ?? ""), ...(d.deferred ? { deferred: true } : {}) }];
+			return [...items, { ...(typeof d.clientRequestId === "string" ? { clientRequestId: d.clientRequestId } : {}), mode: d.mode === "steer" ? "steer" : "follow_up", text: String(d.text ?? ""), ...(d.deferred ? { deferred: true } : {}) }];
 		case "message_dequeued": {
-			const i = items.findIndex((x) => x.mode === (d.mode === "steer" ? "steer" : "follow_up") && x.text === String(d.text ?? "") && !!x.deferred === !!d.deferred);
+			const i = items.findIndex((x) => (!d.clientRequestId || x.clientRequestId === d.clientRequestId) && x.mode === (d.mode === "steer" ? "steer" : "follow_up") && x.text === String(d.text ?? "") && !!x.deferred === !!d.deferred);
 			return i < 0 ? items : [...items.slice(0, i), ...items.slice(i + 1)];
 		}
 		case "delivered": {
-			const i = deliveredIndex(items, String(d.text ?? ""));
+			const i = deliveredIndex(items, String(d.text ?? ""), d.clientRequestId);
 			return i < 0 ? items : [...items.slice(0, i), ...items.slice(i + 1)];
 		}
 		case "run_finished":
@@ -90,14 +90,26 @@ export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<str
  * message may carry what the server added after the typed text (`<pipaya-hint>`, a file note), so when nothing matches
  * exactly, the one it starts with counts.
  */
-export function deliveredIndex<T extends { mode: string; text: string }>(items: readonly T[], delivered: string): number {
+export function deliveredIndex<T extends { mode?: string; text: string; clientRequestId?: string }>(items: readonly T[], delivered: string, clientRequestId?: unknown): number {
+	if (clientRequestId) {
+		const identified = items.findIndex(item => item.clientRequestId === clientRequestId);
+		if (identified >= 0) return identified;
+	}
+	// Older servers supplied an ID on delivery but not on admission. Only unkeyed rows may fall back to text.
 	const text = delivered.trim();
 	const pick = (same: (x: T) => boolean) => {
-		const sq = items.findIndex((x) => x.mode === "steer" && same(x));
-		return sq >= 0 ? sq : items.findIndex(same);
+		const sq = items.findIndex((x) => x.mode === "steer" && (!clientRequestId || !x.clientRequestId) && same(x));
+		return sq >= 0 ? sq : items.findIndex(x => (!clientRequestId || !x.clientRequestId) && same(x));
 	};
 	const exact = pick((x) => x.text.trim() === text);
-	return exact >= 0 ? exact : pick((x) => !!x.text.trim() && text.startsWith(x.text.trim()));
+	if (exact >= 0) return exact;
+	let longest = 0;
+	for (const item of items) {
+		if (clientRequestId && item.clientRequestId) continue;
+		const prefix = item.text.trim();
+		if (prefix.length > longest && text.startsWith(prefix)) longest = prefix.length;
+	}
+	return longest ? pick(x => x.text.trim().length === longest && text.startsWith(x.text.trim())) : -1;
 }
 
 /**

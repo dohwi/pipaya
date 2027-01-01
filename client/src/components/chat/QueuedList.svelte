@@ -7,12 +7,11 @@
 	import type { Goal } from "../../lib/types";
 	import type { Schedule } from "../../lib/types";
 	import Icon from "../ui/Icon.svelte";
-	import { keyedQueued, queuedShown } from "../../lib/queue";
+	import { keyedQueued, queuedShown, type QueuedItem as Queued } from "../../lib/queue";
 	import { rowIn, rowOut } from "../../lib/motion";
 	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { released } from "../../lib/pointer";
 
-	type Queued = { mode: "steer" | "follow_up"; text: string; deferred?: boolean };
 	/**
 	 * Messages sent while the agent works and not delivered yet (steer: into this run; queue: after it), then the
 	 * conversation's scheduled tasks (soonest first, paused ones last): one list, so the input has one queue above it.
@@ -220,7 +219,7 @@
 	{#each keyedQueued(queued) as q (q.key)}
 		<li in:rowIn out:rowOut>
 			<!-- The row shows one cut line; a click opens the whole message (and its copy / remove) in the queue dialog. -->
-			<button type="button" class="qo wide" onclick={() => { if (!dragged) onopen({ mode: q.mode, text: q.text, deferred: q.deferred }); }} data-tip={t("자세히 보기")}>
+			<button type="button" class="qo wide" onclick={() => { if (!dragged) onopen(q); }} data-tip={t("자세히 보기")}>
 				<QueueBadge {q} />
 				<QueueText text={q.text} />
 			</button>
