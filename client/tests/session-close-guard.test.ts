@@ -13,6 +13,7 @@ import type {
 
 let SessionCloseGuard: typeof SessionCloseGuardType;
 let decideCloseHold: typeof decideCloseHoldType;
+let newCloseRisk: typeof import("../src/lib/session-close-guard.svelte").newCloseRisk;
 let dir: string;
 
 beforeAll(async () => {
@@ -42,6 +43,7 @@ beforeAll(async () => {
 	const mod = await import(file);
 	SessionCloseGuard = mod.SessionCloseGuard;
 	decideCloseHold = mod.decideCloseHold;
+	newCloseRisk = mod.newCloseRisk;
 });
 
 afterAll(async () => {
@@ -61,6 +63,40 @@ describe("SessionCloseGuard (multi-server)", () => {
 		expect(await guard.request("s1", "srv-a")).toBe(true);
 		expect(seen).toEqual([["s1", "srv-a"]]);
 		expect(guard.ask).toBeNull();
+	});
+
+	test("an idle parent asks once and defaults to all listed children on each request", async () => {
+		const targets = [
+			{ id: "p", title: "Parent", info: null },
+			{ id: "c", title: "Child", info: { hold: "asking" as const, scheduledCount: 2 } },
+		];
+		const guard = new SessionCloseGuard(() => ({ targets }), () => "unused");
+		const only = guard.request("p", "s");
+		expect(guard.ask?.includeChildren).toBe(true);
+		expect(guard.ask?.title).toBe("Parent");
+		expect(guard.ask?.targets.map(({ title }) => title)).toEqual(["Parent", "Child"]);
+		expect(guard.ask?.targets[1]?.info?.scheduledCount).toBe(2);
+		guard.ask!.includeChildren = false;
+		guard.ask!.confirm();
+		expect(await only).toEqual([targets[0]!]);
+		const all = guard.request("p", "s");
+		guard.ask!.confirm();
+		expect(await all).toEqual(targets);
+		const cancelled = guard.request("p", "s");
+		guard.cancelTarget("other", "c");
+		expect(guard.ask).not.toBeNull();
+		guard.cancelTarget("s", "c");
+		expect(await cancelled).toBe(false);
+	});
+
+	test("new work, questions, pins or schedules invalidate a selection, but completed work does not", () => {
+		const before = { hold: "working" as const, scheduledCount: 1 };
+		expect(newCloseRisk(null, before)).toBe(true);
+		expect(newCloseRisk(before, { ...before, hold: "asking" })).toBe(true);
+		expect(newCloseRisk(before, { ...before, pinned: true })).toBe(true);
+		expect(newCloseRisk(before, { ...before, scheduledCount: 2 })).toBe(true);
+		expect(newCloseRisk(before, { ...before, hold: "scheduled" })).toBe(false);
+		expect(newCloseRisk(before, null)).toBe(false);
 	});
 
 	test("working session asks with its own serverId and title, rejects concurrent requests, and settles once", async () => {

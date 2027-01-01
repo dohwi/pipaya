@@ -595,7 +595,7 @@ test("a new chat starts during a profile refresh if the selected CLI account is 
 });
 
 test("a pending folder switch cannot send to or retire the source after navigation, failure or a concurrent edit", async () => {
-	for (const cause of ["navigation", "failure", "edit", "folder-history", "settings-history", "empty"] as const) {
+	for (const cause of ["navigation", "failure", "edit", "folder-history", "settings-history", "nested", "empty"] as const) {
 		const { ctx, api, calls } = setup();
 		const state = ctx as any;
 		const link = ctx.link!;
@@ -606,7 +606,10 @@ test("a pending folder switch cannot send to or retire the source after navigati
 		ctx.activeId = old.id;
 		const before = { ready: true, items: [] as string[], settingsChanges: [] as number[], workdirChanges: [] as number[] };
 		Object.assign(ctx.chats, { old: before });
+		const child = { ...old, id: "child", listedUnder: "old" };
+		const tabs = cause === "nested" ? [{ kind: "session", id: child.id, session: child, under: old.id }] : [];
 		for (const [key, value] of Object.entries({ links: { test: link }, schedules: { of: () => ({ count: 0 }) },
+			rawDirsByServer: { test: [{ path: old.cwd, tabs: [{ kind: "session", id: old.id, session: old }, ...tabs] }] },
 			effectiveOf: () => old, closeHoldFor: () => null, fail: () => {}, close: (id: string) => closed.push(id),
 			openSession: async (id: string) => { state.activeId = id; state.chats[id] = { ready: true }; },
 		})) Object.defineProperty(ctx, key, { value });
