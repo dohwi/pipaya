@@ -52,6 +52,24 @@ describe("notifications end to end", () => {
 		expect((await call("PUT", "/client-settings/notificationPolicy", { value: { escalateMinutes: 7 } })).status).toBe(400);
 	});
 
+	test("a frozen phone cannot pre-read a burst; returning acknowledges only the pane actually shown", async () => {
+		await reset(0);
+		const ids = [chat("first"), chat("second"), chat("third")];
+		const report = (focused: boolean, activeSessionId?: string) => call("PUT", "/notifications/devices/phone", {
+			platform: "android", focused, enabled: true, visibleSessionIds: ids, activeSessionId,
+		});
+		const unread = async () => ((await call("GET", "/activity")).json.unread as { sessionId: string }[])
+			.map(m => m.sessionId).filter(id => ids.includes(id)).sort();
+		expect((await report(true, ids[0])).status).toBe(200);
+		// The WebView freezes without delivering its blur report.
+		for (const id of ids) finishRun(id);
+		await report(false, ids[0]);
+		expect(await unread()).toEqual([...ids].sort());
+		await report(true, ids[1]);
+		expect(await unread()).toEqual([ids[0]!, ids[2]!].sort());
+		await report(false);
+	});
+
 	test("the PC is told first; the phone is not pushed while the PC may still be read", async () => {
 		await reset(1);
 		await device("pc", "desktop"); await device("phone", "android", false, { provider: "fcm", token: "phone-token" });

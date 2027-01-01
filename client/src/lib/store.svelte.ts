@@ -1,5 +1,6 @@
 import { tick } from "svelte";
-import { SvelteMap } from "svelte/reactivity";
+import { createSubscriber, SvelteMap } from "svelte/reactivity";
+import { onModalStackChange, topLayer } from "./dialog";
 import { forgetServerNotes, saveSessionNote } from "./session-note";
 import { modelDisplayName, providerDisplayName } from "./model-name";
 import { isAutoModelId, keepAccount, sameChoice } from "./acp-auto";
@@ -50,7 +51,7 @@ import { MAX_PANES, append, filterPanes, has as layoutHas, pair, panesOf, place,
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
 import { extensionUpdates } from "./extension-updates.svelte";
-import { attended, notificationPlatform, notifications } from "./notifications";
+import { notificationPlatform, notifications } from "./notifications";
 import { markSyncDirty, seedSyncKey, ServerSettingsSync } from "./server-settings";
 import { ServerExtensionStore } from "./extensions/server-store";
 import { IdleExtensionStores } from "./idle-extension-stores.svelte";
@@ -144,6 +145,7 @@ import { buildClearedSessionInput } from "./store/clear-session";
 import { revokeServerIconImages } from "./model-icon-image";
 import { workspaceViewer } from "./workspace-viewer.svelte";
 
+const watchLayers = createSubscriber(update => onModalStackChange(update));
 const NO_DIRS: DirBlock[] = [];
 const NO_BLOCKS: SidebarBlock[] = [];
 
@@ -526,12 +528,7 @@ class AppStore {
           this.ui.chatPeekHistory = this.pushPeekHistory(this.ui.chatPeekHistory, prev);
         }
         this.ui.chatPeek = { server: action.server, session: action.id };
-        if (action.server === this.serverId && this.session(action.id) && attended()) {
-          delete this.unread[action.id];
-          delete this.failed[action.id];
-          this.feedback.dismissSessionNotices(action.id, action.server);
-          notifications.read(action.id);
-        }
+        this.markSeen();
         return;
       }
     }
@@ -795,11 +792,7 @@ class AppStore {
       this.ui.chatPeekHistory = this.ui.chatPeekHistory.slice(0, -1);
       if (this.sessionAny(prev.session, prev.server)) {
         this.ui.chatPeek = prev;
-        if (prev.server === this.serverId && this.session(prev.session) && attended()) {
-          delete this.unread[prev.session];
-          delete this.failed[prev.session];
-          notifications.read(prev.session);
-        }
+        this.markSeen();
         return;
       }
     }
@@ -1126,10 +1119,21 @@ class AppStore {
     return true;
   }
 
-  /** The focused session when it is a chat (what the server counts as read while this window is in front). */
+  /** A mounted transcript is not necessarily visible: a drawer, file, graph or dialog can cover it. */
   get readableId(): string | null {
-    if (this.liveChatPeekId) return this.liveChatPeekId;
-    return this.activeId && !isTerminalId(this.activeId) ? this.activeId : null;
+    if (this.settingsOpen || this.tabOverview) return null;
+    watchLayers();
+    const modal = topLayer();
+    const peek = this.graphOpen ? this.graphPeek : this.chatPeek;
+    if (modal && !(peek && modal.querySelector("[data-chat-peek]"))) return null;
+    if (peek) {
+      if (peek.server !== this.serverId || !this.session(peek.session)) return null;
+      if (this.graphOpen && peek.session !== this.activeId) return null;
+    } else if (this.graphOpen || workspaceViewer.activeFile || (viewport.narrow && (this.sidebar.open || this.filesOpen))) return null;
+    const id = peek?.session ?? this.conversation?.session ?? this.activeId;
+    if (!id || isTerminalId(id)) return null;
+    const chat = this.chatOf(id);
+    return chat?.ready && !chat.loadError ? id : null;
   }
 
   /** Background chat panes currently shown on screen (excluding any chat peek modal on top). */
@@ -2064,7 +2068,7 @@ class AppStore {
     void link.findSession(sid).then((result) => {
       if (result === "gone" || this.links[link.id] !== link) return;
       // What it says may have stopped being news during the read.
-      if (link.id === this.serverId && sid === this.activeId) return;
+      if (link.id === this.serverId && sid === this.readableId) return;
       if (tone === "asking" ? !link.data.awaiting[sid] : link.data.running[sid]) return;
       this.feedback.announce(sid, tone, link.id);
     });
@@ -2336,6 +2340,7 @@ class AppStore {
     handleOpenServerEvent(
       {
         activeId: this.activeId,
+        readableId: () => this.readableId,
         quietPeers: this.serverPrefs.quietPeers,
         sessions: this.sessions,
         closedSessions: this.closedSessions,
@@ -3701,6 +3706,7 @@ class AppStore {
         if (workspaceViewer.activeFile) workspaceViewer.deactivateFile(); // a file covers the chat that was asked for
       }
       this.sidebar.open = false;
+      this.markSeen();
       return;
     }
     if (this.activeId !== id) this.rememberPrevious();
@@ -3714,15 +3720,10 @@ class AppStore {
     const p = this.tabProject;
     if (at && p && (p.serverId !== this.serverId || !this.projectDirs(p.serverId, p.root)?.some((d) => d.path === at.dir.path))) this.tabProject = null;
     if (reveal) this.revealRow(id);
-    if (attended()) {
-      delete this.unread[id];
-      delete this.failed[id];
-      this.feedback.dismissSessionNotices(id, this.serverId ?? undefined);
-      notifications.read(id);
-    }
     const cwd = this.memberDir(id);
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
+    this.markSeen();
     if (isTerminalId(id)) return;
     // POST /sessions already started this CLI. Do not compete for a socket with its transcript.
     if (options?.created && isAcpChat(this.session(id)) && this.serverId) this.acpWarmer.mark(`${this.serverId}\0${id}`);
@@ -3915,9 +3916,11 @@ class AppStore {
    * Other panes of the group are read by focusing them.
    */
   markSeen() {
-    const id = this.focusedSessionId;
-    if (!id || !attended()) return;
-    if (!this.unread[id] && !this.failed[id]) return;
+    if (!notifications.looking) return;
+    const id = this.readableId;
+    if (!id) return;
+    const notice = this.feedback.notices.some(n => n.sid === id && (!n.server || n.server === this.serverId));
+    if (!this.unread[id] && !this.failed[id] && !notice) return;
     delete this.unread[id];
     delete this.failed[id];
     this.feedback.dismissSessionNotices(id, this.serverId ?? undefined);

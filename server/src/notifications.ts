@@ -67,6 +67,8 @@ const CLEAR_WINDOW_MS = 24 * 60 * 60_000;
 /** A push waiting to go out. `first`: is a live device going to show it? `escalate`: it was shown on a PC; send to the phone if nobody looks. */
 interface Pending { payload: NotificationPayload; target: DevicePlatform | null; phase: "first" | "escalate"; looksAtStart: number }
 
+interface Delivery { cancelled: boolean; done: Promise<void> }
+interface PushRecipient { id: string; token: string; provider: PushProvider; owner_token: string | null }
 const ADMIN_OWNER = "__admin__";
 
 /** The server token is the account boundary: every connected device belongs to that user. */
@@ -80,15 +82,19 @@ export class NotificationService {
   private receipts = new Set<string>();
   /** Sessions a phone was pushed about, so reading one elsewhere can take it out of the phone's shade again. */
   private pushed = new Map<string, number>();
+  // Session-tagged clears must not overtake the next push for the same session.
+  private deliveries = new Map<string, Set<Delivery>>();
   private rates = new Map<string, number[]>();
   private unsubscribe: () => void;
   /** Optional check whether a paired-device token id is still valid (catches idle-expired tokens before sending pushes). */
   isTokenActive: (tokenId: string) => boolean = () => true;
   /** Called with the sessions a focused device is showing (they count as read). */
   onLook?: (sessionIds: string[]) => void;
-  /** Is a focused device showing this session right now? */
+  /** Only a desktop can pre-acknowledge a future finish. A phone can freeze before reporting blur:
+   * keep its mark until the next focused report, independently of the OS notification throttle. */
   watching(sessionId: string) {
-    return this.live().some(([, p]) => p.focused && (p.activeSessionId ? p.activeSessionId === sessionId : p.visibleSessionIds.includes(sessionId)) && (p.platform === "desktop" || p.platform === "web" || this.now() - p.at < MOBILE_FOCUS_MS));
+    return this.live().some(([, p]) => p.focused && (p.platform === "desktop" || p.platform === "web") &&
+      (p.activeSessionId ? p.activeSessionId === sessionId : p.visibleSessionIds.includes(sessionId)));
   }
   /**
    * `escalateMs()`: how long a notification shown on a PC may go unread before it is also pushed to the phone (Discord style).
@@ -131,6 +137,8 @@ export class NotificationService {
     if (!this.canManageDevice(id, ownerToken)) throw new Error("device belongs to another token");
     if (presence.focused) {
       this.looks++;
+      // An escalation cancelled by attention must not be revived by a restart before its due time.
+      this.cancelQueued(() => true);
       // Withdraw only notifications for sessions actually read. Older clients report visible ids alone.
       const read = presence.activeSessionId ? [presence.activeSessionId] : presence.visibleSessionIds;
       this.clearPushed(read, id);
@@ -239,7 +247,21 @@ export class NotificationService {
       return;
     }
     this.drop(id);
-    this.track(this.deliverPush(pending));
+    const sid = pending.payload.sessionId;
+    if (!sid) { this.track(this.deliverPush(pending)); return; }
+    this.enqueueDelivery(sid, delivery => this.deliverPush(pending, delivery));
+  }
+  private enqueueDelivery(sid: string, run: (delivery: Delivery) => Promise<void>) {
+    const queue = this.deliveries.get(sid) ?? new Set<Delivery>();
+    this.deliveries.set(sid, queue);
+    const delivery = { cancelled: false, done: Promise.resolve() };
+    const previous = [...queue].at(-1);
+    queue.add(delivery);
+    delivery.done = (previous?.done.catch(() => {}) ?? Promise.resolve()).then(() => run(delivery)).finally(() => {
+      queue.delete(delivery);
+      if (!queue.size) this.deliveries.delete(sid);
+    });
+    this.track(delivery.done);
   }
   removeRule(owner: string, id: string) { this.db.query("DELETE FROM notification_rules WHERE owner = ? AND id = ?").run(owner, id); }
   private live() { return [...this.presence.entries()].filter(([, p]) => this.now() - p.at < LEASE_MS); }
@@ -304,12 +326,13 @@ export class NotificationService {
   }
   acknowledge(notificationId: string) { if (this.timers.has(notificationId)) this.receipts.add(notificationId); }
   private track(job: Promise<unknown>) { this.pending.add(job); void job.catch(() => {}).finally(() => this.pending.delete(job)); }
-  private async deliverPush({ payload, looksAtStart }: Pending) {
+  private async deliverPush({ payload, looksAtStart }: Pending, delivery?: Delivery) {
     // Someone has looked at a window since this notification came up: it has been seen, wherever it was shown.
-    if (!this.pushConfigured || this.attended() || this.looks > looksAtStart) return;
+    if (delivery?.cancelled || !this.pushConfigured || this.attended() || this.looks > looksAtStart) return;
     // Sending to another phone may take time. Read each registration and its privacy setting after that await.
     const ids = this.db.query("SELECT id FROM notification_devices WHERE enabled = 1 AND token IS NOT NULL").all() as { id: string }[];
     for (const { id } of ids) {
+      if (delivery?.cancelled || this.looks > looksAtStart) return;
       const device = this.db.query("SELECT id, token, platform, provider, lang, previews, owner_token FROM notification_devices WHERE id = ? AND platform IN ('android', 'ios') AND enabled = 1 AND token IS NOT NULL").get(id) as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; lang: string | null; previews: number; owner_token: string | null } | null;
       if (!device) continue;
       if (!device.owner_token) { this.forget(device.id); continue; }
@@ -321,7 +344,11 @@ export class NotificationService {
         const notice = this.forDevice(payload, { lang: device.lang ?? undefined, previews: device.previews === 1 });
         const result = await transport.send(device.token, notice, device.platform);
         if (result === "invalid") this.db.query("UPDATE notification_devices SET token = NULL WHERE id = ? AND token = ?").run(device.id, device.token);
-        else if (payload.sessionId) this.pushed.set(payload.sessionId, this.now());
+        else if (delivery?.cancelled && payload.sessionId) {
+          // The phone may have cleared its shade before this send landed, even if it was the reader.
+          if (device.platform === "android") await this.withdraw(payload.sessionId, device);
+          return;
+        } else if (payload.sessionId) this.pushed.set(payload.sessionId, this.now());
       } catch { /* Never leak tokens into logs or interrupt agent runs. Retry on the next notification. */ }
     }
   }
@@ -330,25 +357,35 @@ export class NotificationService {
    * The reader itself is left out, since it clears its own shade. Each push is withdrawn once.
    */
   private clearPushed(sessionIds: string[], reader: string | null) {
+    for (const sid of sessionIds) for (const delivery of this.deliveries.get(sid) ?? []) delivery.cancelled = true;
     for (const [sid, at] of this.pushed) if (this.now() - at > CLEAR_WINDOW_MS) this.pushed.delete(sid);
     const ids = sessionIds.filter(sid => this.pushed.delete(sid));
     if (!ids.length || !this.pushConfigured) return;
-    const devices = this.db.query("SELECT id, token, platform, provider, owner_token FROM notification_devices WHERE platform = 'android' AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; owner_token: string | null }[];
-    for (const device of devices) {
-      if (!device.owner_token) { this.forget(device.id); continue; }
-      if (!this.ownerActive(device.owner_token)) continue;
-      if (device.id === reader) continue;
-      const clear = this.push[device.provider]?.clear;
-      if (!clear) continue;
-      for (const sid of ids) this.track((async () => {
-        try { if (await clear.call(this.push[device.provider], device.token, sid, device.platform) === "invalid") this.db.query("UPDATE notification_devices SET token = NULL WHERE id = ? AND token = ?").run(device.id, device.token); } catch { /* best effort: a notification left in the shade is harmless */ }
-      })());
-    }
+    const devices = this.db.query("SELECT id, token, provider, owner_token FROM notification_devices WHERE platform = 'android' AND token IS NOT NULL").all() as PushRecipient[];
+    for (const sid of ids) this.enqueueDelivery(sid, async () => {
+      await Promise.all(devices.filter(d => d.id !== reader).map(d => this.withdraw(sid, d)));
+    });
+  }
+  private async withdraw(sid: string, device: PushRecipient) {
+    const transport = this.push[device.provider];
+    if (!transport?.clear || !device.owner_token || !this.ownerActive(device.owner_token)) return;
+    if (!this.db.query("SELECT 1 FROM notification_devices WHERE id = ? AND token = ? AND owner_token = ?").get(device.id, device.token, device.owner_token)) return;
+    try {
+      if (await transport.clear(device.token, sid, "android") === "invalid") this.db.query("UPDATE notification_devices SET token = NULL WHERE id = ? AND token = ?").run(device.id, device.token);
+    } catch { /* Best effort: never block the next delivery on a failed withdrawal. */ }
   }
   private onEvent(e: PipayaEvent) {
+    const removed = e.type === "session_deleted" ? (e.data as { id: string }).id
+      : e.type === "session_updated" && (e.data as { closed?: boolean }).closed ? e.sessionId : null;
+    if (removed) {
+      this.cancelQueued(p => p.sessionId === removed);
+      this.clearPushed([removed], null);
+      return;
+    }
     if (e.type === "question_resolved") { this.cancelQueued(p => p.sessionId === e.sessionId && p.kind === "user_request"); if (e.sessionId) this.clearPushed([e.sessionId], null); }
     if (e.type === "run_started") { this.cancelQueued(p => p.sessionId === e.sessionId && ["task_completed", "task_failed"].includes(p.kind ?? "")); if (e.sessionId) this.clearPushed([e.sessionId], null); }
     if (!e.sessionId || !isNotifying(e.type)) return;
+    if (this.db.query("SELECT 1 FROM sessions WHERE id = ? AND closed = 1").get(e.sessionId)) return;
     // Agent-to-agent traffic: a run that a peer message started (origin "peer") ends silently when the setting is on.
     // Questions still reach the user: they are addressed to the person, whoever started the run.
     if (e.type === "run_finished" && (e.data as { origin?: string }).origin === "peer" && this.sessions?.quietPeers?.()) return;

@@ -308,6 +308,19 @@ describe("handleOpenServerEvent lifecycle cleanup callbacks", () => {
 		expect(fullDropped).toEqual(["g1"]);
 	});
 
+	test("quick look suppresses notices only for the chat on top, not the one behind it", () => {
+		const { ctx } = makeCtx();
+		const alerts: string[] = [];
+		ctx.activeId = "a";
+		ctx.readableId = () => "b";
+		ctx.announce = (id, k) => alerts.push(`${id}:${k}`);
+		for (const sessionId of ["a", "b"]) {
+			handleOpenServerEvent(ctx, { type: "run_finished", sessionId, id: 1, ts: 1, data: { status: "ok" } } as PipayaEvent);
+			handleOpenServerEvent(ctx, { type: "question_requested", sessionId, id: 2, ts: 2, data: {} } as PipayaEvent);
+		}
+		expect(alerts).toEqual(["a:done", "a:asking"]);
+	});
+
 	test("silent recovery applies completion and questions without ringing or showing old notices", () => {
 		const { ctx } = makeCtx();
 		const alerts: string[] = [];

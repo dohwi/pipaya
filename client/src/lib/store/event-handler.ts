@@ -40,6 +40,7 @@ export function cueBackgroundEvent(link: ServerLink, e: PipayaEvent, cb: Backgro
 
 export interface OpenEventContext {
   activeId: string | null;
+  readableId?(): string | null;
   quietPeers: boolean;
   sessions: Session[];
   closedSessions?: Session[];
@@ -251,7 +252,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent, sil
         const bad = e.data.status === "error";
         const quiet = (e.data.origin === "peer" && ctx.quietPeers) || (e.data.status === "ok" && !!ctx.isGoalActive?.(sid));
         if (e.data.status !== "aborted" && !quiet) ctx.cue(bad ? "failed" : "done");
-        if (announces(sid, ctx.activeId, e.data.status, quiet)) ctx.announce(sid, bad ? "failed" : "done");
+        if (announces(sid, ctx.readableId ? ctx.readableId() : ctx.activeId, e.data.status, quiet)) ctx.announce(sid, bad ? "failed" : "done");
       }
       break;
     case "question_requested":
@@ -260,7 +261,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent, sil
         ctx.awaiting[sid] = (ctx.awaiting[sid] ?? 0) + 1;
         if (first && !silent) {
           ctx.cue("ask");
-          if (announcesQuestion(sid, ctx.activeId)) ctx.announce(sid, "asking");
+          if (announcesQuestion(sid, ctx.readableId ? ctx.readableId() : ctx.activeId)) ctx.announce(sid, "asking");
         }
       }
       break;

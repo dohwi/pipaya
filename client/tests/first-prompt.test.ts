@@ -903,6 +903,32 @@ function navigatingLaunch() {
 	return { ctx, link, api, made };
 }
 
+test("a covered conversation is not readable; only a live peek can replace it", () => {
+	const { ctx, made } = navigatingLaunch();
+	ctx.sessions.push(made);
+	Object.assign(ctx.chats, { source: { ready: true }, made: { ready: true } });
+	expect(ctx.readableId).toBe("source");
+	ctx.settingsOpen = true;
+	expect(ctx.readableId).toBeNull();
+	ctx.settingsOpen = false;
+	ctx.graphOpen = true;
+	expect(ctx.readableId).toBeNull();
+	ctx.graphPeek = { server: "test", session: "source" };
+	expect(ctx.readableId).toBe("source");
+	ctx.graphPeek = { server: "other", session: "source" };
+	expect(ctx.readableId).toBeNull();
+	ctx.graphOpen = false;
+	ctx.chatPeek = { server: "other", session: made.id };
+	expect(ctx.readableId).toBeNull();
+	ctx.chatPeek = { server: "test", session: made.id };
+	expect(ctx.readableId).toBe(made.id);
+	ctx.settingsOpen = true;
+	expect(ctx.readableId).toBeNull();
+	ctx.settingsOpen = false;
+	Object.assign(ctx.chats[made.id]!, { ready: false, loadError: "offline" });
+	expect(ctx.readableId).toBeNull();
+});
+
 test("only the first render of a new tab gets the entrance, not a revisit or folder replacement", async () => {
 	for (const replaceEmpty of [undefined, "source"]) {
 		const { ctx, api, made } = navigatingLaunch();
