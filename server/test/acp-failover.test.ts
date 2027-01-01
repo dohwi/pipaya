@@ -410,16 +410,19 @@ describe("automatic account switching in a chat", () => {
 		expect((await api("POST", "/acp/profiles/c1/available")).json.profiles.find((p: any) => p.id === "c1").spent).toBeUndefined();
 	});
 
-	test("a CLI denial stays with the chat across account failover even when global questions are Off", async () => {
+	test("a pre-upgrade denial is preserved across account failover when global questions are Off", async () => {
 		const id = await chat();
 		try {
-			await say(id, "warm");
+			const db = new Database(join(dir, "db.sqlite"));
+			try { db.query("INSERT INTO settings (key,data) VALUES (?,?)").run(`cli_restriction:${id}`, JSON.stringify("deny")); }
+			finally { db.close(); }
 			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
-			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "deny" })).status).toBe(200);
 			spend("c1");
 			await say(id, "switch account");
 			expect(app.sessions.get(id).model).toBe("c2");
-			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("deny");
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "ask permission", interactive: true })).status).toBe(202);
+			await untilIdle(id);
+			expect(texts(await transcript(id)).at(-1)).toBe("cancelled");
 		} finally {
 			unspend("c1");
 			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });

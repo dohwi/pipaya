@@ -47,7 +47,7 @@ const toolCopy = new Map<string, readonly [label: string, tooltip: string]>([
 	["workdir", [msg("작업 폴더 이동"), msg("작업 폴더 확인·이동 (workdir)")]],
 	["peer", [msg("다른 세션 관리"), msg("다른 대화와 소통·관리: 메시지·읽기·목록·생성·중지·답변·그룹 (peer)")]],
 	["delegate", [msg("서브에이전트 위임"), msg("일회성 서브에이전트에게 작업 위임 (delegate)")]],
-	["ask_user", [msg("사용자에게 질문"), msg("끄면 명확히 요청한 작업은 다시 묻지 않고 진행합니다. 세션 홈 변경 등 서버 승인과 CLI 실행 승인은 별도입니다 (ask_user)")]],
+	["ask_user", [msg("사용자에게 질문"), msg("CLI 실행 확인도 이 설정을 따릅니다. 끄면 자동 승인이 허용되지 않은 요청은 묻지 않고 거절합니다. 서버의 필수 승인은 유지됩니다 (ask_user)")]],
 	["schedule", [msg("예약 작업"), msg("예약 작업 만들기·변경·삭제 (schedule)")]],
 	["goal", [msg("세션 목표"), msg("세션 목표 조회·설정·완료 판정 (goal)")]],
 	["mcp", [msg("MCP 서버 관리"), msg("MCP 서버 조회·추가·변경·삭제 (mcp)")]],

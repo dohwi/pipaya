@@ -1060,7 +1060,6 @@ export class Api {
 	/** Plan limits of the subscriptions signed in through the pi SDK (`agent` is the provider id). A server from before it answers 404. */
 	providerUsage = (refresh = false) => this.req<{ quotas: AccountLimits[] }>("GET", refresh ? "/providers/usage?refresh=1" : "/providers/usage", undefined, undefined, 30_000).then(result => result.quotas);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
-	cliApproval = (id: string, policy?: "ask" | "deny" | "once") => this.req<{ policy: "ask" | "deny" | "once"; muted?: boolean }>(policy ? "PUT" : "GET", `/sessions/${encodeURIComponent(id)}/acp/approval`, policy ? { policy } : undefined);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
 	prepareAcp = (provider: string, model: string, cwd: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare", { provider, model, cwd });

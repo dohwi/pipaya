@@ -658,16 +658,20 @@ export class SessionStore {
 		this.stmtTouch.run({ id, t: Date.now() });
 	}
 
-	/** Local to this chat, not the CLI process or account. Never persist an execution grant. */
+	/** Older builds saved only restrictive choices. Never turn those into grants on upgrade. */
 	cliRestriction(id: string): "ask" | "deny" | undefined {
 		const row = this.db.query("SELECT data FROM settings WHERE key = ?").get(`cli_restriction:${id}`) as { data: string } | null;
 		if (!row) return undefined;
 		return row.data === '"ask"' ? "ask" : "deny";
 	}
 
-	setCliRestriction(id: string, value: "ask" | "deny") {
-		this.db.query("INSERT INTO settings (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data")
-			.run(`cli_restriction:${id}`, JSON.stringify(value));
+	/** Enabling questions supersedes a legacy veto without granting execution. Commit both changes together. */
+	enableQuestions(id: string, patch: SessionPatch): SessionRecord | undefined {
+		return this.db.transaction(() => {
+			const updated = this.update(id, patch);
+			if (updated?.toolOverrides?.ask_user === true) this.db.query("DELETE FROM settings WHERE key = ?").run(`cli_restriction:${id}`);
+			return updated;
+		})();
 	}
 
 	/** Cascade-deletes messages, contexts, compactions, events, and all other per-session rows via foreign keys. */
