@@ -83,17 +83,22 @@ export interface OpenEventContext {
   flushHeld(chat: ChatState): void;
 }
 
+/** Detached conversations receive link events without running the main window's UI dispatch. */
+export function handleMediaEvent(e: PipayaEvent): void {
+  const sid = e.sessionId;
+  if (!sid) return;
+  if (e.type === "workspace_changed" || e.type === "run_finished" || e.type === "session_rewound") {
+    sharedMedia.invalidateSession(sid);
+  } else if (e.type === "session_deleted") {
+    sharedMedia.evictSession(sid);
+  }
+}
+
 /** Dispatch an event belonging to the currently viewed server, updating reactive state and triggering side effects. */
 export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent, silent = false): void {
   const sid = e.sessionId;
   workspaceViewer.onEvent(e);
-  if (sid) {
-    if (e.type === "workspace_changed" || e.type === "run_finished" || e.type === "session_rewound") {
-      sharedMedia.invalidateSession(sid);
-    } else if (e.type === "session_deleted") {
-      sharedMedia.evictSession(sid);
-    }
-  }
+  handleMediaEvent(e);
   for (const ev of appEventsOf(e)) extensions.emit(ev);
   const fromServer = serverEventOf(e);
   if (fromServer) {
@@ -142,9 +147,11 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent, sil
       const next = hide ? ctx.neighbourOf(s.id) : undefined;
       if (hide) ctx.forgetInGroups(s.id);
       const i = ctx.sessions.findIndex((x) => x.id === s.id);
-      if (i >= 0 && ctx.sessions[i]!.cwd !== s.cwd) {
-        sharedMedia.evictSession(s.id);
-        ctx.refreshWorkspace();
+      const prev = ctx.sessions[i];
+      if (prev && (prev.cwd !== s.cwd || prev.activeDir !== s.activeDir)) {
+        // A directory switch changes relative links but must not remove mounted views' subscriptions.
+        sharedMedia.invalidateSession(s.id);
+        if (prev.cwd !== s.cwd) ctx.refreshWorkspace();
       }
       if (i >= 0) ctx.sessions.splice(i, 1);
       if (ctx.closedSessions && ctx.setClosedSessions) {

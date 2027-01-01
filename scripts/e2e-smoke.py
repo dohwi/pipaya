@@ -763,6 +763,39 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             finally:
                 detached.close()
 
+        def live_attachments():
+            # The same path is a live result, not a snapshot of the first reply that linked it.
+            root = work / "data/workspace"
+            sid = page.locator('.pane[data-pane]').first.get_attribute('data-pane')
+
+            def publish(version):
+                (root / "live.txt").write_text(f"revision {version}")
+                (root / "live.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="10{version}" height="80">'
+                                               '<rect width="100%" height="100%" fill="teal"/></svg>')
+                api.call("POST", f"/sessions/{sid}/messages", {"text": "[문서](live.txt) ![그림](live.svg)"})
+
+            publish(1)
+            pictures = page.locator('[data-part="message.assistant"] img[data-wd-src="live.svg"]')
+            expect(pictures.first).to_have_js_property("naturalWidth", 101)
+            page.locator('[data-part="message.assistant"] a[data-file="live.txt"]').first.click()
+            preview = page.locator('.file-preview')
+            expect(preview).to_contain_text("revision 1")
+            publish(2)
+            expect(preview).to_contain_text("revision 2")
+            page.keyboard.press("Escape")
+            expect(preview).to_have_count(0)
+            expect(pictures).to_have_count(2)
+            expect(pictures.first).to_have_js_property("naturalWidth", 102)
+            pictures.last.click()
+            picture = page.locator('.lb img')
+            expect(picture).to_have_js_property("naturalWidth", 102)
+            publish(3)
+            expect(picture).to_have_js_property("naturalWidth", 103)
+            page.keyboard.press("Escape")
+            expect(picture).to_have_count(0)
+            expect(pictures).to_have_count(3)
+            expect(pictures.last).to_have_js_property("naturalWidth", 103)
+
         def updated_models(route, *, available=True):
             response = route.fetch()
             body = response.json()
@@ -3779,6 +3812,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b0p. chat paths open the explorer, preserve line links and offer only usable actions", b_chat_paths)
+            step("b0r. overwritten attachments refresh in open previews and repeated replies", live_attachments)
             step("b0k. file shortcuts never abort or send to the underlying chat", file_shortcuts)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)

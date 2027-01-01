@@ -203,9 +203,7 @@
 
 	$effect(() => {
 		const f = open;
-		if (!f || f.draft) return;
-		const reqKind = previewKind(f.file.name, f.file.mimeType);
-		if (reqKind !== "image") return;
+		if (!f || f.draft || f.file.path.endsWith("/") || folder) return;
 		return sharedMedia.onSessionInvalidate(f.sessionId, () => {
 			previewRefreshTick += 1;
 		});
@@ -273,6 +271,9 @@
 			}
 			const listing = await api.workspaceTree(sessionId, { dir: path, includeChanges: false }, ctl.signal);
 			if (ctl.signal.aborted) return;
+			revoke();
+			previewEtag = null;
+			text = null;
 			if (listing.dirExists ?? listing.entries.length > 0) folder = listing;
 			else failed = explicitFolder ? t('"{path}" 폴더를 찾을 수 없습니다', { path }) : t("파일이나 폴더를 찾을 수 없습니다");
 		};
@@ -284,20 +285,11 @@
 					return;
 				}
 				const blob = res.blob;
-				localPath = local ? res.localPath : undefined;
-				previewEtag = res.etag;
-				// Keep the known original file size when loading a downscaled image preview.
-				if (reqKind !== "image") size = blob.size;
 				// the server names the type; trust the file name for the preview kind, and always hand the browser the right type
 				const k = previewKind(f.file.name, blob.type || f.file.mimeType);
-				if (k === "text" || k === "markdown" || k === "table" || k === "html" || k === "other") {
-					const raw = await previewText(blob, MAX_TEXT, k === "other");
-					if (ctl.signal.aborted) return;
-					if (raw !== null) {
-						truncated = raw.length > MAX_TEXT;
-						text = truncated ? raw.slice(0, MAX_TEXT) : raw;
-					}
-				}
+				const raw = k === "text" || k === "markdown" || k === "table" || k === "html" || k === "other"
+					? await previewText(blob, MAX_TEXT, k === "other") : null;
+				if (ctl.signal.aborted) return;
 				// the server sends html as text/plain; the frame needs the real type
 				const nextHtmlUrl = k === "html" ? URL.createObjectURL(new Blob(f.draft ? [
 					`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`,
@@ -308,21 +300,28 @@
 					if (nextHtmlUrl) URL.revokeObjectURL(nextHtmlUrl);
 					return;
 				}
-				const prevUrl = untrack(() => url);
-				const prevHtmlUrl = untrack(() => htmlUrl);
+				// Commit the validator with its bytes, never before asynchronous decoding finishes.
+				revoke();
+				previewEtag = res.etag;
+				localPath = local ? res.localPath : undefined;
+				if (reqKind !== "image") size = blob.size;
+				truncated = raw !== null && raw.length > MAX_TEXT;
+				text = raw?.slice(0, MAX_TEXT) ?? null;
 				failed = null;
 				mediaFailed = false;
 				loadedMime = blob.type;
 				url = URL.createObjectURL(blob);
-				if (nextHtmlUrl) htmlUrl = nextHtmlUrl;
-				if (prevUrl) URL.revokeObjectURL(prevUrl);
-				if (prevHtmlUrl && nextHtmlUrl) URL.revokeObjectURL(prevHtmlUrl);
+				htmlUrl = nextHtmlUrl;
 			})
 			.catch((e) => {
-				if (!ctl.signal.aborted && (e as Error).name !== "AbortError" && !hasExistingPreview) {
-					tooLarge = e instanceof ApiError && e.status === 413;
-					failed = errorText(e);
-				}
+				if (ctl.signal.aborted || (e as Error).name === "AbortError") return;
+				const oversized = e instanceof ApiError && e.status === 413;
+				if (hasExistingPreview && !oversized) return;
+				revoke();
+				previewEtag = null;
+				text = null;
+				tooLarge = oversized;
+				failed = errorText(e);
 			})
 			.finally(() => {
 				if (!ctl.signal.aborted) loading = false;
@@ -361,20 +360,20 @@
 		};
 	});
 
-	/** the viewer opens on the preview (or cached full-res) and swaps in the revalidated full-resolution file; its save writes the original under the file's name */
+	/** the viewer opens on the current preview and swaps in the revalidated full-resolution file; its save writes the original under the file's name */
 	function openViewer() {
 		const target = open;
 		const api = target?.draft ? null : app.api;
 		if (!target || !url) return;
 		const fullKey = api ? `${api.baseUrl}\0${target.sessionId}\0image-full\0${target.file.path}` : "";
-		const cachedFull = fullKey ? sharedMedia.peek(fullKey) : null;
 		app.openImage([
 			{
-				src: cachedFull ?? url,
+				src: url,
 				mimeType: target.file.mimeType ?? "image/png",
 				name: target.file.name,
 				...(api
 					? {
+							fileSessionId: target.sessionId,
 							loadFull: (signal?: AbortSignal) =>
 								sharedMedia.revalidate(
 									fullKey,

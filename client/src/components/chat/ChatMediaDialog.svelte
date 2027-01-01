@@ -5,7 +5,7 @@
 	import { dayLabel, dayStart } from "../../lib/format";
 	import { gridStep } from "../../lib/grid-nav";
 	import { localeTag, t } from "../../lib/i18n";
-	import { MediaUrls } from "../../lib/media-urls";
+	import { MediaUrls, SharedMediaCache, sharedMedia } from "../../lib/media-urls";
 	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
 	import type { MediaFilter, MessageTarget } from "../../lib/store/ui-overlay.svelte";
@@ -32,9 +32,14 @@
 	const thumbs = new SvelteMap<string, string | null>();
 	// The dialog's own URLs: a long gallery must not push the open chats' pictures out of the shared cache.
 	const urls = new MediaUrls();
+	// Like message uploads, keep loaded tiles until the dialog closes. Only working files can change.
+	const files = new SharedMediaCache(Infinity);
+	const off = sharedMedia.onSessionInvalidate(id, () => files.invalidateSession(id));
 	const ctl = new AbortController();
 	onDestroy(() => {
 		ctl.abort();
+		off();
+		files.dispose();
 		urls.dispose();
 	});
 
@@ -106,24 +111,38 @@
 		tiles[next]!.focus();
 	}
 
-	function urlOf(m: ChatMedia, max?: number): Promise<string> {
+	function urlOf(m: ChatMedia, max?: number, signal?: AbortSignal): Promise<string> {
 		const api = link?.api;
 		if (!api) return Promise.reject(new Error("offline"));
-		// the same file sent twice is fetched once
-		return urls.get(`${max ?? "full"}:${m.path ?? keyOf(m)}`, async (signal) => {
-			const blob = m.path !== undefined ? await api.fetchFile(id, m.path, signal, { max }) : await api.messageImage(id, m.seq, m.image ?? 0, signal, max);
-			if (blob.type.startsWith(`${m.kind}/`)) return blob;
+		const { path } = m;
+		if (path === undefined) {
+			return urls.get(`${max ?? "full"}:${keyOf(m)}`, async (s) => {
+				const blob = await api.messageImage(id, m.seq, m.image ?? 0, s, max);
+				if (!blob.type.startsWith("image/")) throw new Error("Not an image");
+				return blob;
+			});
+		}
+		const key = `${api.baseUrl}\0${id}\0${max ?? "full"}\0${path}`;
+		return files.get(key, async (s, etag) => {
+			const res = await api.fetchFileChecked(id, path, s, { max, ifNoneMatch: etag });
+			if (res.status === "not_modified" || res.blob.type.startsWith(`${m.kind}/`)) return res;
 			if (m.kind === "image") throw new Error("Not an image");
-			return new Blob([blob], { type: m.mimeType });
-		});
+			return { ...res, blob: new Blob([res.blob], { type: m.mimeType }) };
+		}, signal);
 	}
 
-	/** Load a tile's picture once it is near the view. A video keeps its icon: its first frame would cost the whole file. */
+	/** Re-arm lazy loading after a write so a long gallery only rechecks nearby tiles. */
 	function lazyThumb(node: HTMLElement, m: ChatMedia) {
 		if (m.kind === "video") return;
-		return whenNear(node, () => {
+		const observe = () => whenNear(node, () => {
 			urlOf(m, THUMB_MAX).then((url) => thumbs.set(keyOf(m), url), () => { if (!ctl.signal.aborted) thumbs.set(keyOf(m), null); });
 		});
+		let observer = observe();
+		const stop = m.path && files.onSessionInvalidate(id, () => {
+			observer.destroy();
+			observer = observe();
+		});
+		return { destroy() { observer.destroy(); if (stop) stop(); } };
 	}
 
 	function locate(m: ChatMedia) {
@@ -137,8 +156,8 @@
 			kind: x.kind,
 			src: thumbs.get(keyOf(x)) ?? "",
 			mimeType: x.mimeType,
-			...(x.path !== undefined ? { name: x.name } : {}),
-			loadFull: () => urlOf(x),
+			...(x.path !== undefined ? { name: x.name, fileSessionId: id } : {}),
+			loadFull: (signal?: AbortSignal) => urlOf(x, undefined, signal),
 			onLocate: () => locate(x),
 		})), shown.indexOf(m));
 	}

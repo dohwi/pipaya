@@ -636,11 +636,11 @@
 				}
 				const name = baseName(path);
 				const fullKey = mediaKey(owner, "image-full", path);
-				const cachedFull = sharedMedia.peek(fullKey);
 				return {
-					src: cachedFull ?? el.src,
+					src: el.src,
 					mimeType: "image/*",
 					name,
+					fileSessionId: owner.id,
 					loadFull: (signal?: AbortSignal) =>
 						sharedMedia.revalidate(fullKey, loadFullImageChecked(owner, path), signal, { minIntervalMs: 0 }),
 				};

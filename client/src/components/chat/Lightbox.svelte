@@ -14,6 +14,7 @@
 	import { copyFile, copyImage, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { controlVideoPlayer, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
 	import { errorText } from "../../lib/api";
+	import { sharedMedia } from "../../lib/media-urls";
 	import { onDestroy, tick, untrack } from "svelte";
 	import type { AnnotationDraft, ImageEncoding } from "../../lib/images";
 	import ImageAnnotator from "./ImageAnnotator.svelte";
@@ -263,22 +264,29 @@
 		fullSrc = null;
 		fullFailed = false;
 		fullPending = null;
-		if (!cur?.loadFull) return;
-		const ctl = new AbortController();
-		const req = cur
-			.loadFull(ctl.signal)
-			.then((url) => {
-				if (!ctl.signal.aborted && url) fullSrc = url;
-				return !ctl.signal.aborted && url ? url : null;
-			})
-			.catch(() => {
-				if (!ctl.signal.aborted) fullFailed = true;
+		const load = cur?.loadFull;
+		if (!load) return;
+		let ctl: AbortController;
+		const refresh = () => {
+			ctl?.abort();
+			ctl = new AbortController();
+			const { signal } = ctl;
+			fullPending = load(signal).then((url) => {
+				if (signal.aborted || !url) return null;
+				fullFailed = false;
+				fullSrc = url;
+				return url;
+			}).catch(() => {
+				if (!signal.aborted) fullFailed = true;
 				return null;
 			});
-		fullPending = req;
+		};
+		refresh();
+		const off = cur?.fileSessionId ? sharedMedia.onSessionInvalidate(cur.fileSessionId, refresh) : undefined;
 		return () => {
+			off?.();
 			ctl.abort();
-			if (fullPending === req) fullPending = null;
+			fullPending = null;
 		};
 	});
 
@@ -717,7 +725,7 @@
 		try {
 			// the full-resolution picture is still loading: wait for the in-flight request so the saved file is the original
 			let src = initialSrc;
-			if (!fullSrc && pending) {
+			if (pending) {
 				const loaded = await pending;
 				if (loaded) src = loaded;
 			}

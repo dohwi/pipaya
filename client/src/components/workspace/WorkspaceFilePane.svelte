@@ -1021,21 +1021,21 @@
 		}
 	}
 
-	/** the viewer opens on the preview (or cached full-res) and swaps in the revalidated full-resolution file; its save writes the original under the file's name */
+	/** the viewer opens on the current preview and swaps in the revalidated full-resolution file; its save writes the original under the file's name */
 	function openViewer() {
 		const path = selectedPath;
 		const sid = sessionId;
 		const api = app.api;
 		if (!mediaUrl) return;
 		const fullKey = path && sid && api ? `${api.baseUrl}\0${sid}\0image-full\0${path}` : "";
-		const cachedFull = fullKey ? sharedMedia.peek(fullKey) : null;
 		app.openImage([
 			{
-				src: cachedFull ?? mediaUrl,
+				src: mediaUrl,
 				mimeType: mediaMime || "image/png",
 				name: fileName || undefined,
 				...(path && sid && api
 					? {
+							fileSessionId: sid,
 							loadFull: (signal?: AbortSignal) =>
 								sharedMedia.revalidate(
 									fullKey,

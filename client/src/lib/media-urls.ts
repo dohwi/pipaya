@@ -48,8 +48,6 @@ export type MediaLoader = (signal: AbortSignal, etag: string | null) => Promise<
 interface CachedMedia {
 	url: string;
 	etag: string | null;
-	/** Invalidation revision of the request that installed this entry, preventing older in-flight responses from clobbering newer ones. */
-	rev: number;
 	/** Epoch ms when this entry was last confirmed fresh (0 = explicitly invalidated, must revalidate). */
 	checkedAt: number;
 }
@@ -112,10 +110,10 @@ export class SharedMediaCache {
 		return this.globalRev + (sid ? (this.sessionRev.get(sid) ?? 0) : 0);
 	}
 
-	/** Synchronously return an already-resolved `blob:` URL (even if marked stale for background refresh) and bump LRU. */
+	/** A new view must not paint a known-stale URL. Already mounted views keep theirs until replacement. */
 	peek(key: string): string | null {
 		const entry = this.resolved.get(key);
-		if (!entry) return null;
+		if (!entry?.checkedAt) return null;
 		this.touch(key, entry);
 		return entry.url;
 	}
@@ -171,7 +169,7 @@ export class SharedMediaCache {
 
 		let entry = this.inflight.get(key);
 		const curRev = this.revOf(key);
-		if (entry && minIntervalMs === 0 && entry.startRev !== curRev) {
+		if (entry && (entry.ctl.signal.aborted || entry.startRev !== curRev)) {
 			// An invalidation occurred after the in-flight request started; don't return potentially stale bytes.
 			if (!entry.pinned && entry.waiters === 0) entry.ctl.abort();
 			this.inflight.delete(key);
@@ -184,16 +182,27 @@ export class SharedMediaCache {
 			const baseUrl = existing?.url ?? null;
 			const sentEtag = existing?.etag ?? null;
 
+			// A write can finish while a slot is still loading, before it has a DOM subscriber.
+			// Follow the newer request (or restart this one) instead of publishing obsolete bytes.
+			const latest = () => this.get(key, load, ctl.signal);
 			const runLoad = async (): Promise<string> => {
 				ctl.signal.throwIfAborted();
-				let result = await load(ctl.signal, sentEtag);
+				if (this.revOf(key) !== startRev) return latest();
+				let result: MediaLoadResult;
+				try {
+					result = await load(ctl.signal, sentEtag);
+				} catch (error) {
+					if (ctl.signal.aborted || this.disposeRev !== startDisposeRev || this.revOf(key) === startRev) throw error;
+					return latest();
+				}
 				ctl.signal.throwIfAborted();
 				if (this.disposeRev !== startDisposeRev) throw new DOMException("Aborted", "AbortError");
+				if (this.revOf(key) !== startRev) return latest();
 
 				if (!(result instanceof Blob) && result.status === "not_modified") {
 					const cur = this.resolved.get(key);
 					if (cur && baseUrl && cur.url === baseUrl) {
-						cur.checkedAt = this.revOf(key) === startRev ? this.now() : 0;
+						cur.checkedAt = this.now();
 						if (result.etag !== undefined && result.etag !== null) cur.etag = result.etag;
 						this.touch(key, cur);
 						return cur.url;
@@ -202,6 +211,7 @@ export class SharedMediaCache {
 					result = await load(ctl.signal, null);
 					ctl.signal.throwIfAborted();
 					if (this.disposeRev !== startDisposeRev) throw new DOMException("Aborted", "AbortError");
+					if (this.revOf(key) !== startRev) return latest();
 					if (!(result instanceof Blob) && result.status === "not_modified") {
 						throw new Error("Media revalidation returned 304 with no cached entry");
 					}
@@ -210,21 +220,16 @@ export class SharedMediaCache {
 				const blob = result instanceof Blob ? result : result.blob;
 				const nextEtag = result instanceof Blob ? null : (result.etag ?? null);
 				const prev = this.resolved.get(key);
-				// Never let a stale pre-invalidation response overwrite an entry installed by a newer revision.
-				if (prev && prev.rev > startRev) {
-					return prev.url;
-				}
-				const checkedAt = this.revOf(key) === startRev ? this.now() : 0;
+				const checkedAt = this.now();
 				// If a 200 came back with the exact same non-null ETag as the cached entry, keep the existing blob URL to avoid flicker.
 				if (prev && nextEtag && prev.etag === nextEtag) {
-					prev.rev = Math.max(prev.rev, startRev);
 					prev.checkedAt = checkedAt;
 					this.touch(key, prev);
 					return prev.url;
 				}
 				const url = URL.createObjectURL(blob);
 				this.resolved.delete(key);
-				this.resolved.set(key, { url, etag: nextEtag, rev: startRev, checkedAt });
+				this.resolved.set(key, { url, etag: nextEtag, checkedAt });
 				if (prev && prev.url !== url) this.retire(prev.url);
 				this.trim();
 				if (!prev || prev.url !== url) this.notify(key, url);
@@ -286,7 +291,8 @@ export class SharedMediaCache {
 	 * `evictSession` and `dispose` forget it, and `get`/`revalidate` never consult it.
 	 */
 	prefetch(key: string, load: MediaLoader, opts?: { minIntervalMs?: number }): void {
-		if (this.inflight.has(key)) return;
+		const pending = this.inflight.get(key);
+		if (pending && !pending.ctl.signal.aborted && pending.startRev === this.revOf(key)) return;
 		const failed = this.failures.get(key);
 		if (failed && this.now() - failed.failedAt < failed.waitMs) return;
 		const existing = this.resolved.get(key);
