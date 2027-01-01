@@ -419,7 +419,10 @@
 		updater.connection = () => ({ api: app.api, serverId: app.serverId });
 		// A few seconds after launch, so the check never competes with connecting to the server.
 		const updateTimer = setTimeout(() => updater.autoCheck(), 5000);
-		notifications.init(() => app.visibleIds, (sid, api) => { app.dismissOverlaysForNavigation(); void app.openFromNotification(sid, api ? app.serverIdOfApi(api) : null); }, nativePushAdapter(), () => app.readableId);
+		notifications.init(() => app.visibleIds, (sid, api) => {
+			app.dismissOverlaysForNavigation();
+			return app.openFromNotification(sid, api ? app.serverIdOfApi(api) : null);
+		}, nativePushAdapter(), () => app.readableId, () => app.markSeen());
 		// Voice input: the microphone's own availability (secure context, MediaRecorder) is fixed for this window.
 		voice.probe();
 		extensions.init(createExtensionHostAdapter());
@@ -486,6 +489,7 @@
 	let filesEl: HTMLElement | undefined = $state();
 	const drawerSwipe = new DrawerSwipeController({
 		isNarrow: () => viewport.narrow,
+		setDragging: active => { app.drawerDragging = active; },
 		isOpen: (side) => (side === "left" ? app.sidebar.open : app.filesOpen),
 		setOpen: (side, open) => {
 			if (side === "left") {

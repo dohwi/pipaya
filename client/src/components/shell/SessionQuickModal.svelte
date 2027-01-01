@@ -60,6 +60,12 @@
 		s ? workDir(s).split(/[\\/]/).slice(-2).join("/") : "",
 	].filter(Boolean).join(" · "));
 	let pane: HTMLDivElement;
+	$effect(() => {
+		if (!ready || isReadonly) return;
+		const mounted = { server, session };
+		app.mountedPeek = mounted;
+		return () => { if (app.mountedPeek === mounted) app.mountedPeek = null; };
+	});
 	let expanded = $state(false);
 	$effect(() => {
 		server;

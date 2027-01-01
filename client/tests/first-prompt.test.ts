@@ -62,7 +62,7 @@ function setup() {
 	const draftLoads = new Map();
 	// Exercise the real send transaction, chat cache and snapshot/SSE reducer; no device storage or network.
 	const ctx = Object.create(Object.getPrototypeOf(app));
-	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ conversation: null, restoreTarget: null, draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
+	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ conversation: null, restoreTarget: null, drawerDragging: false, zoomId: null, mountedPeek: null, draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
 		launches: new Map(), ui: { chatPeek: null, prefill: null }, feedback: { pending: () => () => {} },
 		groups: [], terminals: [], closedSessions: [], serverPrefs: {}, draft: s, workdir: ".", sendingMap: {}, session: (id: string) => ctx.sessions.find((row: Session) => row.id === id),
 		scheduledUnsupported: {}, staleGroups: new Set(), nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
@@ -903,6 +903,24 @@ function navigatingLaunch() {
 	return { ctx, link, api, made };
 }
 
+test("opening a neighbouring group pane cannot acknowledge it behind a temporary zoom", async () => {
+	const { ctx, made } = navigatingLaunch();
+	ctx.sessions.push(made);
+	ctx.groups.push({ id: "g", layout: pair("source", made.id) } as typeof ctx.groups[number]);
+	Object.defineProperties(ctx, { fullGroups: { value: [] }, lastPane: { value: {} } });
+	ctx.zoomId = "source";
+	Object.assign(ctx, { rememberPrevious: () => {} });
+	Object.assign(ctx.chats, { source: { ready: true }, made: { ready: true } });
+	await ctx.openSession("source", false, false);
+	expect(ctx.zoomId).toBe("source");
+	await ctx.openSession(made.id, false, false);
+	expect([ctx.activeId, ctx.zoomId, ctx.readableId]).toEqual([made.id, null, made.id]);
+	ctx.zoomId = "source"; // a change not initiated by openSession
+	expect(ctx.readableId).toBeNull();
+	ctx.zoomId = null;
+	expect(ctx.readableId).toBe(made.id);
+});
+
 test("a covered conversation is not readable; only a live peek can replace it", () => {
 	const { ctx, made } = navigatingLaunch();
 	ctx.sessions.push(made);
@@ -914,6 +932,8 @@ test("a covered conversation is not readable; only a live peek can replace it", 
 	ctx.graphOpen = true;
 	expect(ctx.readableId).toBeNull();
 	ctx.graphPeek = { server: "test", session: "source" };
+	expect(ctx.readableId).toBeNull(); // loading, even though the transcript is cached
+	ctx.mountedPeek = ctx.graphPeek;
 	expect(ctx.readableId).toBe("source");
 	ctx.graphPeek = { server: "other", session: "source" };
 	expect(ctx.readableId).toBeNull();
@@ -921,6 +941,8 @@ test("a covered conversation is not readable; only a live peek can replace it", 
 	ctx.chatPeek = { server: "other", session: made.id };
 	expect(ctx.readableId).toBeNull();
 	ctx.chatPeek = { server: "test", session: made.id };
+	expect(ctx.readableId).toBeNull(); // the old pane has not been replaced yet
+	ctx.mountedPeek = ctx.chatPeek;
 	expect(ctx.readableId).toBe(made.id);
 	ctx.settingsOpen = true;
 	expect(ctx.readableId).toBeNull();

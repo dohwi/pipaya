@@ -11,6 +11,7 @@
  * `on()` from svelte/events so the delegated `onkeydown` handlers of the children still run first.
  */
 import { on } from "svelte/events";
+import { inactivePane } from "./focus-rescue";
 import { emptyRecording, isBareCombo, isModifierCode, recordKey, recordingCombo, tabComboYieldsFocus, yieldsToNativeTextEdit, type Recording } from "./keys";
 import { uiEnv } from "./ui-env.svelte";
 
@@ -304,7 +305,7 @@ export function modalLayer(node: HTMLElement, opts: LayerOpts) {
 				window.removeEventListener("pointerdown", resetModalChord, true);
 			}
 			const top = topLayer();
-			const back = opener?.isConnected && (!top || top.contains(opener)) ? opener : top;
+			const back = opener?.isConnected && !inactivePane(opener) && (!top || top.contains(opener)) ? opener : top;
 			if (back && (document.activeElement === document.body || node.contains(document.activeElement))) back.focus({ preventScroll: true });
 		},
 	};

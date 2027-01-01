@@ -59,7 +59,6 @@ class AudioDuckArgs {
 
 @TauriPlugin
 class PushPlugin(private val activity: Activity) : Plugin(activity) {
-    private var tap: JSObject? = null
     private val audioLock = Any()
     private var audioFocusRequest: Any? = null
     private var legacyAudioFocusHeld = false
@@ -91,8 +90,14 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
     private fun capture(intent: Intent?) {
-        val sid = intent?.getStringExtra("sessionId") ?: return
-        tap = JSObject().put("sessionId", sid).put("notificationId", intent.getStringExtra("notificationId") ?: "")
+        if (intent == null) return
+        val sid = intent.getStringExtra("sessionId")?.takeIf { it.isNotBlank() } ?: return
+        val id = intent.getStringExtra("notificationId").orEmpty()
+        synchronized(tapLock) {
+            if (id.isNotEmpty() && !captured.add(id)) return
+            if (captured.size > 64) captured.remove(captured.first())
+            tap = JSObject().put("sessionId", sid).put("notificationId", id)
+        }
     }
     init {
         capture(activity.intent)
@@ -180,8 +185,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); capture(intent) }
     @Command
     fun pendingTap(invoke: Invoke) {
-        val current = tap
-        tap = null
+        val current = synchronized(tapLock) { tap.also { tap = null } }
         invoke.resolve(current ?: JSObject())
     }
     /** The session was read in the app: its notification in the shade has served its purpose. */
@@ -379,6 +383,12 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     companion object {
+        // Android may recreate the activity with the original launch intent. Keep an unconsumed tap
+        // across recreation, but never navigate twice for the same notification in this process.
+        private val tapLock = Any()
+        private val captured = linkedSetOf<String>()
+        private var tap: JSObject? = null
+
         /**
          * Android 8+ shows a notification only through a channel, and the channel's importance decides whether it makes a
          * sound and pops up. Without naming one, a push that arrives while the app is closed lands in a default channel

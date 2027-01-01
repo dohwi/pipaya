@@ -70,6 +70,10 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 
 Linux has no tray: closing the window follows the normal exit path. Only one instance runs there too, as long as there is a D-Bus session bus. Without one, the second server still refuses the data folder ([database.md](database.md#one-server-per-database)).
 
+## Android notifications
+
+On resume, the WebView first polls the native push plugin for a notification tap. Until that poll and any resulting navigation finish, the previous chat cannot be acknowledged. The plugin remembers recently captured notification IDs across activity recreation in the same process. FCM can deliver a silent withdrawal out of order: when the server supplies a cutoff, compare it with the event time of the current notification under that session tag before clearing it. Older servers send no cutoff.
+
 ## Microphone access
 
 Voice input and audio attachments open the microphone only on a recording action. Settings → Input reads

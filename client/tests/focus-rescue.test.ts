@@ -35,6 +35,18 @@ describe("focus rescue", () => {
 		await frame();
 		expect(doc.activeElement?.id).toBe("more");
 	});
+	test("closing a menu cannot refocus a previous group pane after a notification changed panes", async () => {
+		const { doc, $, remove, frame } = setup();
+		const previous = doc.querySelector("nav")!;
+		previous.setAttribute("data-pane", "a");
+		previous.className = "pane grouped focused";
+		$("more").focus();
+		$("item").focus();
+		previous.classList.remove("focused");
+		remove("menu");
+		await frame();
+		expect(doc.activeElement?.id).toBe("composer");
+	});
 	test("with nothing before it that can hold focus, the pane's input takes it", async () => {
 		const { doc, $, remove, frame } = setup();
 		$("item").focus();

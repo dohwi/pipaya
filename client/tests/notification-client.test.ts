@@ -80,7 +80,7 @@ describe("notification client", () => {
     };
     const push = { provider: "fcm" as const, token: "test" };
     let rotate!: (reg: typeof push) => void;
-    c.init(() => [], () => {}, { register: async () => push, onTokenChanged: async fn => { rotate = fn; return () => {}; }, onTap: async () => () => {} });
+    c.init(() => [], () => {}, { register: async () => push, onTokenChanged: async fn => { rotate = fn; return () => {}; } });
     try {
       c.connect(api); await c.setPreviews(false);
       expect(c.previews).toBe(false); expect(get(c.previewSync)).toBe("pending");
@@ -140,7 +140,7 @@ describe("notification client", () => {
     shell.__pipayaForeground = false;
     let active: string | null = "a";
     c.init(() => ["a", "b"], sid => opened.push(sid), {
-      register: async () => null, onTap: async () => () => {}, onTokenChanged: async () => () => {},
+      register: async () => null, onTokenChanged: async () => () => {},
       clear: async ids => { cleared.push(...ids); },
     }, () => active);
     try {
@@ -222,6 +222,66 @@ describe("notification client", () => {
     expect(shown).toHaveLength(1);
     expect(view.calls.received).toEqual(["recent"]);
     expect(other.calls.received).toEqual(["elsewhere"]);
+  });
+
+  test("a slow permission result never replaces a newer session notice or delays another chat", async () => {
+    const c = new NotificationClient(), first = fakeApi(), other = fakeApi();
+    const wait = Promise.withResolvers<"granted">();
+    c.permission = () => wait.promise;
+    const at = Date.now();
+    const old = c.receive(c.id, payload("old", { title: "old", at }), first.api);
+    c.permission = async () => "granted";
+    await c.receive(c.id, payload("different chat", { sessionId: "s2", title: "different chat", at }), first.api);
+    await c.receive(c.id, payload("other server", { title: "other server", at }), other.api);
+    await c.receive(c.id, payload("new", { title: "new", at }), first.api);
+    wait.resolve("granted"); await old;
+    expect(shown.map(s => s.title)).toEqual(["different chat", "other server", "new"]);
+    expect(first.calls.received.sort()).toEqual(["different chat", "new", "old"]);
+    expect(other.calls.received).toEqual(["other server"]);
+  });
+
+  test("resuming by notification never acknowledges the old conversation while resolving the destination", async () => {
+    const c = new NotificationClient(), { api, calls } = fakeApi();
+    const cleared: string[] = [], wait = Promise.withResolvers<void>();
+    let active = "old";
+    const tap = Promise.withResolvers<{ sessionId?: string; notificationId?: string }>();
+    c.init(() => [active], async sid => { await wait.promise; active = sid; }, {
+      register: async () => null, onTokenChanged: async () => () => {},
+      pendingTap: () => tap.promise,
+      clear: async ids => { cleared.push(...ids); },
+    }, () => active);
+    try {
+      c.connect(api); await c.heartbeat();
+      state.visible = "visible"; state.focus = true;
+      for (const f of listeners.get("w:focus") ?? []) f();
+      await c.heartbeat();
+      expect(c.looking).toBe(false);
+      expect(cleared).toEqual([]);
+      tap.resolve({ sessionId: "next", notificationId: "tap" });
+      await Bun.sleep(0); await c.heartbeat();
+      expect(cleared).toEqual([]);
+      expect(calls.presence.at(-1)).not.toHaveProperty("activeSessionId");
+      wait.resolve(); await Bun.sleep(0); await c.heartbeat();
+      expect(cleared.length).toBeGreaterThan(0);
+      expect(cleared.every(id => id === "next")).toBe(true);
+    } finally { wait.resolve(); c.stop(); }
+  });
+
+  test("a repeated native tap signal only opens once, without swallowing later taps", async () => {
+    const c = new NotificationClient(), { api } = fakeApi(), opened: string[] = [];
+    let id = "a";
+    c.init(() => [], sid => opened.push(sid), {
+      register: async () => null, onTokenChanged: async () => () => {},
+      pendingTap: async () => ({ sessionId: id, notificationId: id }),
+    });
+    try {
+      c.connect(api); await c.heartbeat();
+      for (id of ["a", "a", "b", "a"]) {
+        for (const f of listeners.get("w:pipaya:foreground") ?? []) f();
+        await Bun.sleep(0);
+      }
+      expect(opened).toEqual(["a", "b"]);
+    } finally { c.stop(); }
   });
 
   test("reports never overtake each other: a slow older one cannot land after a newer one", async () => {
@@ -385,6 +445,41 @@ describe("notification client", () => {
     (api as any).testNotification = async () => { setTimeout(() => void c.receive(c.id, payload("test-2")), 5); return { status: "sent", pushConfigured: false, providers: [], hasToken: false }; };
     const r = await c.test();
     expect(r.step).toBe("shown"); expect(shown).toHaveLength(1);
+  });
+
+  test("only the matching test frame confirms OS delivery, even before the HTTP response", async () => {
+    const c = new NotificationClient(), { api } = fakeApi(); c.connect(api);
+    api.testNotification = async () => {
+      await c.receive(c.id, payload("normal"));
+      await c.receive(c.id, payload("test-previous"));
+      state.permission = "denied";
+      await c.receive(c.id, payload("test-current"));
+      state.permission = "granted";
+      return { status: "sent", id: "test-current", pushConfigured: false, providers: [], hasToken: false };
+    };
+    try { expect((await c.test()).step).toBe("os_error"); } finally { c.stop(); }
+  });
+  test("a stale polling result cannot navigate after the application stops", async () => {
+    const c = new NotificationClient(), { api } = fakeApi(), opened: string[] = [];
+    const wait = Promise.withResolvers<{ sessionId: string }>();
+    c.init(() => [], sid => opened.push(sid), { register: async () => null, onTokenChanged: async () => () => {}, pendingTap: () => wait.promise });
+    c.connect(api); c.track([api]); await c.heartbeat(); c.stop();
+    wait.resolve({ sessionId: "old" }); await Bun.sleep(0);
+    expect(opened).toEqual([]);
+  });
+  test("an earlier foreground poll cannot override a later notification tap", async () => {
+    const c = new NotificationClient(), { api } = fakeApi(), opened: string[] = [];
+    const wait = Promise.withResolvers<{ sessionId: string }>(); let count = 0;
+    state.visible = "visible"; state.focus = true;
+    c.init(() => [], sid => opened.push(sid), { register: async () => null, onTokenChanged: async () => () => {},
+      pendingTap: async () => ++count === 1 ? wait.promise : { sessionId: "new" } });
+    try {
+      c.connect(api); await c.heartbeat();
+      for (const f of listeners.get("w:focus") ?? []) f();
+      await Bun.sleep(0); wait.resolve({ sessionId: "old" }); await Bun.sleep(0);
+      expect(opened).toEqual(["new"]);
+      expect(c.looking).toBe(true);
+    } finally { c.stop(); }
   });
 
   test("a test names the step that stopped it", async () => {

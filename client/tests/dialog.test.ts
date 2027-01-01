@@ -283,6 +283,17 @@ describe("modalCount and onModalStackChange", () => {
 		g.history = { state: null, pushState: () => {}, go: () => {} };
 	}
 
+	test("closing a modal does not reselect the old group pane via its opener", () => {
+		setupEnv();
+		Object.assign(document, { activeElement: document.body });
+		for (const inactive of [true, false]) {
+			let focused = false;
+			const opener = Object.assign(fakeNode(), { closest: () => inactive ? {} : null, focus: () => { focused = true; } });
+			modalLayer(fakeNode(), { opener }).destroy();
+			expect(focused).toBe(!inactive);
+		}
+	});
+
 	test("tracks nested modal stack depth and supports unsubscribing during notifications", async () => {
 		setupEnv();
 		expect(modalCount()).toBe(0);

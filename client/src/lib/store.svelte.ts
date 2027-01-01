@@ -528,7 +528,6 @@ class AppStore {
           this.ui.chatPeekHistory = this.pushPeekHistory(this.ui.chatPeekHistory, prev);
         }
         this.ui.chatPeek = { server: action.server, session: action.id };
-        this.markSeen();
         return;
       }
     }
@@ -606,6 +605,8 @@ class AppStore {
   }
   /** The grouped session shown full-size in its group for a moment (Esc returns to the grid) */
   zoomId = $state<string | null>(null);
+  /** A drawer can already cover the chat before touchend commits its open state. */
+  drawerDragging = $state(false);
   /** Groups in "full" mode (kept on this device): one pane fills the group and a strip under the header picks the pane. */
   fullGroups = $state<string[]>(read<string[]>(K.fullGroups, []));
   get awaiting(): Record<string, number> {
@@ -792,7 +793,6 @@ class AppStore {
       this.ui.chatPeekHistory = this.ui.chatPeekHistory.slice(0, -1);
       if (this.sessionAny(prev.session, prev.server)) {
         this.ui.chatPeek = prev;
-        this.markSeen();
         return;
       }
     }
@@ -1119,6 +1119,9 @@ class AppStore {
     return true;
   }
 
+  /** Set by the live quick-look pane only, not by a request to lazy-load its dialog. */
+  mountedPeek = $state.raw<PeekTarget | null>(null);
+
   /** A mounted transcript is not necessarily visible: a drawer, file, graph or dialog can cover it. */
   get readableId(): string | null {
     if (this.settingsOpen || this.tabOverview) return null;
@@ -1127,11 +1130,17 @@ class AppStore {
     const peek = this.graphOpen ? this.graphPeek : this.chatPeek;
     if (modal && !(peek && modal.querySelector("[data-chat-peek]"))) return null;
     if (peek) {
+      if (peek.server !== this.mountedPeek?.server || peek.session !== this.mountedPeek.session) return null;
       if (peek.server !== this.serverId || !this.session(peek.session)) return null;
       if (this.graphOpen && peek.session !== this.activeId) return null;
-    } else if (this.graphOpen || workspaceViewer.activeFile || (viewport.narrow && (this.sidebar.open || this.filesOpen))) return null;
+    } else if (this.graphOpen || workspaceViewer.activeFile || (viewport.narrow && (this.drawerDragging || this.sidebar.open || this.filesOpen))) return null;
     const id = peek?.session ?? this.conversation?.session ?? this.activeId;
-    if (!id || isTerminalId(id)) return null;
+    if (!id || isTerminalId(id) || needsCliChatUpdate(this.session(id))) return null;
+    if (!peek && !this.conversation && !viewport.narrow && this.activeGroup) {
+      const layout = this.splitLayout(this.activeGroup);
+      if (!layoutHas(layout, id)) return null;
+      if (this.zoomId && this.zoomId !== id && !this.isFull(this.activeGroup.id) && layoutHas(layout, this.zoomId)) return null;
+    }
     const chat = this.chatOf(id);
     return chat?.ready && !chat.loadError ? id : null;
   }
@@ -3699,6 +3708,8 @@ class AppStore {
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
     if (reveal) this.recordChatVisit(id);
+    // Navigation from a notification or a group tab must reveal its target before acknowledging it.
+    if (!this.graphOpen && this.zoomId && this.zoomId !== id) this.zoomId = null;
     if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id))) {
       // already open: only make sure its row can be seen (it may sit under a fold the user made since)
       if (reveal) {

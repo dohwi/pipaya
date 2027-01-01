@@ -17,14 +17,14 @@ export function fcmMessage(token: string, payload: Payload, platform: Platform) 
     token,
     notification: { title: payload.title, ...(payload.body ? { body: payload.body } : {}) },
     data: { notificationId: payload.id, sessionId: payload.sessionId ?? "", kind: payload.kind ?? "info", source: payload.source },
-    ...(platform === "android" ? { android: { priority: "high" as const, ttl: 300_000, collapseKey: payload.sessionId ?? payload.id, notification: { tag: payload.sessionId ?? payload.id, icon: ANDROID_STATUS_ICON, color: "#25262B", channelId: ANDROID_CHANNEL, defaultSound: true } } } : {}),
+    ...(platform === "android" ? { android: { priority: "high" as const, ttl: 300_000, collapseKey: payload.sessionId ?? payload.id, notification: { tag: payload.sessionId ?? payload.id, eventTimestamp: new Date(payload.at), icon: ANDROID_STATUS_ICON, color: "#25262B", channelId: ANDROID_CHANNEL, defaultSound: true } } } : {}),
     ...(platform === "ios" ? { apns: { headers: { "apns-expiration": String(Math.floor(Date.now() / 1000) + 300), "apns-push-type": "alert", "apns-priority": "10" }, payload: { aps: { sound: "default", threadId: payload.sessionId ?? "pipaya" } } } } : {}),
   };
 }
 
 /** A silent, data-only message: the Android app's push service takes the session's notification out of the shade. */
-export function fcmClearMessage(token: string, sessionId: string) {
-  return { token, data: { type: "clear", sessionId }, android: { priority: "high" as const, ttl: 3_600_000 } };
+export function fcmClearMessage(token: string, sessionId: string, through: number) {
+  return { token, data: { type: "clear", sessionId, through: String(through) }, android: { priority: "high" as const, ttl: 3_600_000 } };
 }
 
 /** FCM supports Android and iOS (when Firebase has an APNs key). Direct APNs can be injected separately. */
@@ -54,7 +54,7 @@ export async function createPushTransports(enabled: boolean): Promise<{ transpor
   };
   const fcm: PushTransport = {
     send: (token, payload, platform) => deliver(fcmMessage(token, payload, platform)),
-    clear: (token, sessionId) => deliver(fcmClearMessage(token, sessionId)),
+    clear: (token, sessionId, _platform, through) => deliver(fcmClearMessage(token, sessionId, through)),
   };
   return { transports: { fcm }, close: async () => { await deleteApp(app); } };
 }
