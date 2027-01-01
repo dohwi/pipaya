@@ -12,7 +12,7 @@ import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
-import { clientPromptKey, interactivePromptKey, ownerPromptKey, type SessionManager } from "../sessions.ts";
+import { clientPromptKey, ownerPromptKey, type SessionManager } from "../sessions.ts";
 import { SessionRequests } from "../session-requests.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
@@ -219,7 +219,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 				return reply.status(204).send();
 			}
 			if (workDir !== undefined) sessions.moveWorkdir(req.params.id, workDir === null || workDir === "" ? null : workDir, req.headers["x-pipaya-automated"] === undefined ? "user" : "system");
-			return Object.keys(rest).length || workDir === undefined ? sessions.configureSession(req.params.id, rest) : sessions.get(req.params.id);
+			return Object.keys(rest).length || workDir === undefined ? sessions.configureSession(req.params.id, rest, deps.owner(req.raw) && req.headers["x-pipaya-automated"] === undefined) : sessions.get(req.params.id);
 		},
 	});
 	app.post("/sessions/:id/home", {
@@ -266,16 +266,6 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.delete(req.params.id);
 			return reply.status(204).send();
 		},
-	});
-	const policy = Type.Union([Type.Literal("ask"), Type.Literal("deny"), Type.Literal("once")]);
-	const approval = Type.Object({ policy, muted: Type.Optional(Type.Boolean()) });
-	app.get("/sessions/:id/acp/approval", {
-		schema: { params: S.IdParams, response: { 200: approval, ...S.errors(401, 403, 404, 409) } },
-		handler: async req => sessions.cliApproval(req.params.id),
-	});
-	app.put("/sessions/:id/acp/approval", {
-		schema: { params: S.IdParams, body: Type.Object({ policy }), response: { 200: approval, ...S.errors(400, 401, 403, 404, 409) } },
-		handler: async req => sessions.cliApproval(req.params.id, req.body.policy),
 	});
 	app.post("/sessions/:id/acp/mode", {
 		schema: { params: S.IdParams, body: Type.Object({ modeId: Type.String({ minLength: 1 }) }), response: { 200: Type.Object({ ok: Type.Literal(true) }), ...S.errors(400, 401, 403, 404, 409) } },
@@ -394,7 +384,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return reply.status(202).send(await sessions.send(req.params.id, {
 				text, mode, command, images, files, clientRequestId,
 				[ownerPromptKey]: client && req.body.interactive === true && deps.owner(req.raw),
-				[clientPromptKey]: client, [interactivePromptKey]: client && req.body.interactive === true,
+				[clientPromptKey]: client,
 				expectedRunId: req.body.expectedRunId,
 			}));
 		},

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { sessionNote, saveSessionNote } from "../../lib/session-note";
-	import CliApproval from "../settings/CliApproval.svelte";
 	import AcpPermissionSetting from "../settings/AcpPermissionSetting.svelte";
 	import { untrack } from "svelte";
 	import { ApiError, errorText, type PatchSessionInput } from "../../lib/api";
@@ -117,7 +116,6 @@
 				<FormField label={t("개인 메모 · 이 기기에만 저장")}>
 					<textarea class="field" rows="3" maxlength="4000" bind:value={note} disabled={busy}></textarea>
 				</FormField>
-				{#if cli && acp}<CliApproval {id} {serverId} />{/if}
 				{#if cli && acp?.modes.length}
 					<AcpPermissionSetting {serverId} {id} title={sessionTitle(session.title)} {acp} />
 				{/if}
@@ -135,7 +133,6 @@
 					</div>
 					{#if supported && info}
 						<p class="hint">{t("기본값은 서버 설정을 따릅니다. 켜기와 끄기는 이 세션에만 적용됩니다.")}</p>
-						{#if cli}<p class="hint">{t("질문을 끄면 확인이 필요한 CLI 요청은 거절됩니다. 항상 묻기 설정은 유지됩니다.")}</p>{/if}
 					{:else}
 						<p class="hint">{t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요")}</p>
 					{/if}
