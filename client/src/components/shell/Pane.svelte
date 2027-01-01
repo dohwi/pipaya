@@ -107,15 +107,14 @@
 	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
 	const centered = $derived(!restoring && !isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.workdirChanges.length && !chat.settingsChanges.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
 	const activity = $derived(id && !isTerm ? activityOf(app, id) : "idle");
-	// Opening a pane acknowledges done/failed. Keep the result in this header for the visit,
-	// without keeping the session unread or masking the next run.
-	let result = $state<"done" | "failed" | null>(null);
+	// Done follows the unread mark. Only a failure stays visible during the visit after it is read.
+	let keepFailure = $state(false);
 	$effect.pre(() => {
 		if (!grouped) return;
-		if (activity === "done" || activity === "failed") result = activity;
-		else if (activity !== "idle" || id !== app.activeId) result = null;
+		if (activity === "failed") keepFailure = true;
+		else if (activity !== "idle" || id !== app.activeId) keepFailure = false;
 	});
-	const headerActivity = $derived(grouped && id === app.activeId && activity === "idle" && result ? result : activity);
+	const headerActivity = $derived(grouped && id === app.activeId && activity === "idle" && keepFailure ? "failed" : activity);
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session, extensions.labelOf(id))) : undefined);
 

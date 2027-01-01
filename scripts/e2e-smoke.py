@@ -3143,6 +3143,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             first, second = [page.locator(f'[data-pane="{sid}"]') for sid in (left, right)]
             for pane in (first, second):
                 expect(pane.locator(".followup-btn")).to_have_text(choices)
+            # The background reply stays unread until selected. Its header must clear on that very click.
+            expect(second).to_have_attribute("data-activity", "done")
+            second.locator("header.bar").click()
+            expect(second).to_have_class(re.compile(r"\bfocused\b"))
+            expect(second).to_have_attribute("data-activity", "idle")
+            expect(second.locator("header.bar .agent")).to_have_attribute("aria-label", "대기")
+            first.locator("header.bar").click()
             # A hold beside the other conversation's messages must target that pane on release.
             gutter = second.locator('[data-part="messages"]')
             touch = {"pointerId": 7, "pointerType": "touch", "isPrimary": True, "clientX": 400, "clientY": 200}

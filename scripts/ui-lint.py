@@ -28,7 +28,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   hangul    UI, input and code must share the Korean fallback stack after their primary face
   grip      window splitter grips must use the shared responsive length
-  paneframe split panes reserve a hairline and use a neutral focus border, never an activity tone
+  paneframe split panes reserve a neutral focus border; the header shows live activity and unread completion
   noticefit  stacked chat recovery actions use the shared Notice layout and their available width
   workdir   distinguish working folder changes from tool rows even when paths wrap
   rowfit    session branch / parent label shrink together; preserve sidebar depth; work-status logos span both lines
@@ -224,6 +224,8 @@ def main():
                     r"\.pane\.focused\s*\{[^{}]*\bborder-color:\s*var\(--accent-hover\)", nc
                 ):
                     hits.append((str(f.relative_to(ROOT)), "paneframe", "Keep split frames at 1px with neutral focus above activity"))
+                if re.search(r'\.pane\.focused\s+\.bar\s*\{[^{}]*var\(--ok(?:-soft)?\)', nc):
+                    hits.append((str(f.relative_to(ROOT)), "paneframe", "Only unread completion, never focus, gives the header its success tint"))
                 for state, tone in (("working", "working"), ("asking", "warn"), ("done", "ok"), ("failed", "danger")):
                     header = rf'\[data-activity="{state}"\]\s+\.bar\s*\{{[^{{}}]*background:\s*var\(--{tone}-soft\)'
                     if not re.search(header, nc):
