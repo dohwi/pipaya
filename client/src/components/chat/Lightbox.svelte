@@ -219,6 +219,7 @@
 		}
 	});
 
+	let videoSurface = $state.raw<HTMLElement>();
 	/** Full-resolution blob URL loaded on demand while the inline preview is already on screen; a gallery video has only this. */
 	let fullSrc = $state<string | null>(null);
 	let fullFailed = $state(false);
@@ -232,6 +233,8 @@
 		const player = videoPlayer(src, {
 			mode: "lightbox",
 			filename: cur.name,
+			mimeType: cur.mimeType,
+			onReady: (surface) => (videoSurface = surface),
 			initialState,
 			onExpand: () => toggleFullscreen(),
 			onIdleChange: (v) => {
@@ -245,7 +248,10 @@
 			if (st) cur.syncVideoState?.(st);
 			disposeVideoPlayer(player);
 			player.remove();
-			if (activeVideoWrap === player) activeVideoWrap = null;
+			if (activeVideoWrap === player) {
+				activeVideoWrap = null;
+				videoSurface = undefined;
+			}
 			chromeIdle = false;
 		};
 	});
@@ -301,7 +307,7 @@
 	// the video moves inside its player (the bar stays at 1x and usable); the picture is styled in the markup
 	$effect(() => {
 		const w = activeVideoWrap;
-		const v = w?.querySelector<HTMLElement>("video");
+		const v = videoSurface;
 		if (!v) return;
 		v.style.transform = scale > 1 ? `translate(${x}px, ${y}px) scale(${scale})` : "";
 		v.classList.toggle("zoomed", scale > 1);
@@ -316,14 +322,13 @@
 		if (typeof ResizeObserver !== "function") return;
 		const ro = new ResizeObserver(() => reclamp());
 		for (const el of els) ro.observe(el);
-		const video = activeVideoWrap?.querySelector("video");
-		if (video) ro.observe(video);
+		if (videoSurface) ro.observe(videoSurface);
 		if (pic) ro.observe(pic);
 		return () => ro.disconnect();
 	});
 
 	function reset() {
-		lastTap = null;
+		cancelVideoTap();
 		scale = 1;
 		x = 0;
 		y = 0;
@@ -332,9 +337,11 @@
 	/** Sizes the pan is kept within: the picture against the stage, the <video> against its player. */
 	function zoomBounds(): ZoomBounds | undefined {
 		if (isVideo) {
-			const v = activeVideoWrap?.querySelector("video");
-			if (!activeVideoWrap || !v) return undefined;
-			return { contentW: v.offsetWidth, contentH: v.offsetHeight, viewW: activeVideoWrap.clientWidth, viewH: activeVideoWrap.clientHeight };
+			const v = videoSurface;
+			if (!activeVideoWrap || !v || !stageEl) return undefined;
+			// On touch screens the stage, not the original player rectangle, clips the zoomed video.
+			const view = touchScreen.matches ? stageEl : activeVideoWrap;
+			return { contentW: v.offsetWidth, contentH: v.offsetHeight, viewW: view.clientWidth, viewH: view.clientHeight };
 		}
 		if (!pic || !stageEl) return undefined;
 		return { contentW: pic.offsetWidth, contentH: pic.offsetHeight, viewW: stageEl.clientWidth, viewH: stageEl.clientHeight };
@@ -393,6 +400,7 @@
 
 	/** Pointer events on the video player's controls belong to them; swipes on the backdrop or video surface still step slides. */
 	const onVideoBar = (e: Event) => !!(e.target as Element | null)?.closest?.(".wd-video-bar, button, input");
+	const touchScreen = matchMedia("(pointer: coarse)");
 	const onVideoWrap = (e: Event) => !!(e.target as Element | null)?.closest?.(".wd-video-wrap, button, input");
 	let videoSwipe: { id: number; x: number; y: number } | null = null;
 
@@ -409,6 +417,32 @@
 	/** last touch tap on the picture, for double-tap zoom (`touch-action: none` hides the native dblclick on phones) */
 	let lastTap: { t: number; x: number; y: number } | null = null;
 	let touchDblAt = -1e9;
+	let tapTimer: ReturnType<typeof setTimeout> | undefined;
+	function cancelVideoTap() {
+		clearTimeout(tapTimer);
+		lastTap = null;
+	}
+	// Delay a touch-only play/close until the second tap has had a chance to claim zoom.
+	function tapVideo(e: PointerEvent) {
+		const now = performance.now();
+		const twice = lastTap && now - lastTap.t < DBL_MS && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) <= DBL_PX;
+		cancelVideoTap();
+		if (twice) {
+			touchDblAt = now;
+			toggleZoomAt(e);
+			return;
+		}
+		lastTap = { t: now, x: e.clientX, y: e.clientY };
+		const backdrop = downOnBackdrop && !onVideoWrap(e);
+		const player = activeVideoWrap;
+		if (wokeOnDown || !player) return;
+		tapTimer = setTimeout(() => {
+			lastTap = null;
+			if (player !== activeVideoWrap || !player.isConnected || topLayer() !== lb) return;
+			if (backdrop) closeViewer();
+			else controlVideoPlayer(player, "toggle");
+		}, DBL_MS);
+	}
 	const DBL_MS = 300;
 	const DBL_PX = 24;
 
@@ -424,9 +458,14 @@
 				suppressClick = false;
 			}
 			videoSwipe = null;
-			if (onVideoBar(e)) return;
+			if (onVideoBar(e)) {
+				cancelVideoTap();
+				return;
+			}
+			clearTimeout(tapTimer);
 			pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
 			if (pts.size === 2) {
+				cancelVideoTap();
 				pinch = dist();
 				pinchMid = relPoint(mid());
 				pinched = true;
@@ -435,7 +474,7 @@
 				for (const id of pts.keys()) capture(id);
 			} else if (pts.size === 1) {
 				from = { x: e.clientX, y: e.clientY, px: x, py: y };
-				if (many && scale === 1) videoSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+				if (scale === 1) videoSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
 			}
 			return;
 		}
@@ -552,10 +591,13 @@
 			} else pinch = 0;
 			if (pts.size === 0) {
 				dragging = false;
-				if (moved || pinched) {
+				const touchTap = e.type === "pointerup" && e.pointerType === "touch" && !moved && !pinched;
+				if (touchTap) tapVideo(e);
+				else cancelVideoTap();
+				if (moved || pinched || touchTap) {
 					suppressClick = true;
 					clearTimeout(suppressTimer);
-					suppressTimer = setTimeout(() => (suppressClick = false), 0);
+					suppressTimer = setTimeout(() => (suppressClick = false), DBL_MS);
 				}
 				pinched = false;
 			}
@@ -592,17 +634,20 @@
 	function toggleZoomAt(e: { clientX: number; clientY: number }) {
 		if (scale > 1) reset();
 		else {
-			const p = stageEl ? rel(e, stageEl) : { x: 0, y: 0 };
+			const host = zoomHost();
+			const p = host ? rel(e, host) : { x: 0, y: 0 };
 			zoomTo(2.5, p.x, p.y);
 		}
 	}
 
 	/** Capture phase on the stage: a zoomed video resets on dblclick instead of toggling fullscreen */
 	function ondblcapture(e: MouseEvent) {
-		if (!isVideo || scale <= 1 || onVideoBar(e)) return;
+		if (!isVideo || onVideoBar(e)) return;
+		const handledTouch = performance.now() - touchDblAt < 600;
+		if (!handledTouch && scale <= 1) return;
 		e.preventDefault();
 		e.stopPropagation();
-		reset();
+		if (!handledTouch) reset();
 	}
 
 	/** Capture phase on the stage: the click after a pan / pinch / swipe on the video is not a tap */
@@ -705,6 +750,7 @@
 	onDestroy(() => {
 		destroyed = true;
 		clearTimeout(noteTimer);
+		cancelVideoTap();
 		clearTimeout(suppressTimer);
 		clearTimeout(imageIdleTimer);
 		cancelHold();
@@ -748,8 +794,9 @@
 		else if (fullscreen && !isVideo) scheduleImageIdle();
 	}
 
-	function onViewerPointerDown() {
-		if (fullscreen && hideChrome) {
+	function onViewerPointerDown(e: PointerEvent) {
+		if (isVideo && (e.target as Element)?.closest?.("button, input")) cancelVideoTap();
+		if ((fullscreen || isVideo) && hideChrome) {
 			wokeOnDown = true;
 			wakeChrome();
 		} else {
@@ -981,6 +1028,17 @@
 	}
 	.stage.video {
 		cursor: default;
+	}
+	@media (pointer: coarse) {
+		.stage.video.pan :global(.wd-video-wrap) {
+			overflow: visible;
+			background: transparent;
+		}
+		/* The video may extend beyond the old player; controls stay unscaled and reachable. */
+		.stage.video.pan :global(.wd-video-bar) {
+			position: fixed;
+			bottom: var(--sab);
+		}
 	}
 	.video-stage {
 		display: grid;

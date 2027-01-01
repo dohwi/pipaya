@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { chipIn, chipOut, reflow } from "../../lib/motion";
+	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
 	import type { MediaAttachment } from "../../lib/composer/media-attachments";
 	import type { FileDraft } from "../../lib/files";
@@ -22,7 +23,7 @@
 		{@const plan = media[i]}
 		<div class="fchip-slot" class:dense={files.length > 2} animate:reflow in:chipIn out:chipOut>
 			<FileChip
-				name={f.name} size={f.size} preview={f.preview}
+				name={f.name} size={f.size} preview={f.preview} onopen={() => app.openDraftFile(f)}
 				status={plan ? "kind" in plan ? plan.kind === "video" ? t("구간 전달") : t("원본 전달") : t("일반 파일") : undefined}
 				statusDetail={detail(plan)} onremove={() => onremove(f.id)}
 			/>

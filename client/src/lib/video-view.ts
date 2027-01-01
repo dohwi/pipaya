@@ -16,12 +16,18 @@ import { backLayer, modalCount } from "./dialog";
 import { t } from "./i18n";
 import { ICON_PATHS } from "./icons";
 import { attachInlineMediaZoom, type InlineMediaZoom } from "./media-zoom";
+import { createOgvPlayer, type PlayerMedia } from "./ogv-player";
 import { saveFile } from "./save-file";
 import type { VideoPlaybackState } from "./store/ui-overlay.svelte";
 
 export interface VideoPlayerOptions {
 	/** Original file name (e.g. "demo.mp4") used when copying the file to the desktop clipboard. */
 	filename?: string;
+	mimeType?: string;
+	/** Accept gestures on the surrounding preview as well as on the picture. */
+	gestureHost?: HTMLElement;
+	onError?: () => void;
+	onReady?: (media: PlayerMedia) => void;
 	/** Custom copy handler override (mainly for tests or callers with custom blob loading). */
 	onCopy?: () => Promise<FileCopyResult>;
 	/**
@@ -192,7 +198,7 @@ export function clock(seconds: number): string {
 	return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-const videoOf = (wrap: HTMLElement): HTMLVideoElement | null => wrap.querySelector("video");
+export const videoOf = (wrap: HTMLElement): PlayerMedia | null => wrap.querySelector(".wd-video");
 
 /** Unapplied seek targets (waiting for `loadedmetadata`) so closing before load never clobbers the inline position with 0. */
 const pendingTimes = new WeakMap<HTMLElement, number>();
@@ -205,7 +211,7 @@ const clearPendingMeta = (wrap: HTMLElement) => {
 	pendingTimes.delete(wrap);
 };
 
-const safePlay = (video: HTMLVideoElement) => {
+const safePlay = (video: PlayerMedia) => {
 	try {
 		void Promise.resolve(video.play()).catch(() => {});
 	} catch {
@@ -213,7 +219,7 @@ const safePlay = (video: HTMLVideoElement) => {
 	}
 };
 
-const seekClamped = (video: HTMLVideoElement, time: number) => {
+const seekClamped = (video: PlayerMedia, time: number) => {
 	if (!Number.isFinite(time)) return;
 	const d = video.duration;
 	video.currentTime = Math.max(0, Number.isFinite(d) && d > 0 ? Math.min(time, d) : time);
@@ -282,12 +288,31 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 	wrap.className = "wd-video-wrap";
 	wrap.tabIndex = -1;
 	const video = document.createElement("video");
-	video.src = src;
-	video.controls = false;
-	video.preload = "metadata";
-	video.playsInline = true;
-	video.className = "wd-video";
+	// A playable Vorbis track can hide a missing Theora decoder: no native error, but zero frames.
+	const ogg = opts?.mimeType === "video/ogg" || /\.ogv$/i.test(opts?.filename ?? "");
+	if (ogg && src.startsWith("blob:") && !video.canPlayType('video/ogg; codecs="theora"')) {
+		wrap.setAttribute("aria-busy", "true");
+		void createOgvPlayer().then((player) => {
+			if (disposedWraps.has(wrap)) return;
+			wrap.removeAttribute("aria-busy");
+			mountPlayer(wrap, player, src, opts);
+		}).catch(() => {
+			if (disposedWraps.has(wrap)) return;
+			wrap.removeAttribute("aria-busy");
+			wrap.textContent = t("미리보기를 표시할 수 없습니다. 저장해서 열어 보세요.");
+			opts?.onError?.();
+		});
+	} else {
+		video.controls = false;
+		video.preload = "metadata";
+		video.playsInline = true;
+		mountPlayer(wrap, video, src, opts);
+	}
+	return wrap;
+}
 
+function mountPlayer(wrap: HTMLDivElement, video: PlayerMedia, src: string, opts?: VideoPlayerOptions) {
+	video.classList.add("wd-video");
 	const lightbox = opts?.mode === "lightbox";
 	if (lightbox) wrap.classList.add("lightbox-mode");
 	let zoom: InlineMediaZoom | null = null;
@@ -482,6 +507,7 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 		const badge = zoomBtn;
 		zoom = attachInlineMediaZoom({
 			host: wrap,
+			gestureHost: opts?.gestureHost,
 			target: video,
 			plainWheel: () => Boolean(opts?.plainWheel) || wrap.classList.contains("open"),
 			onChange: (s) => {
@@ -496,7 +522,7 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 	let dragging = false;
 	let idle: ReturnType<typeof setTimeout> | undefined;
 	const toggle = () => {
-		if (video.paused || video.ended) void video.play().catch(() => {});
+		if (video.paused || video.ended) safePlay(video);
 		else video.pause();
 	};
 	let wasIdle = false;
@@ -579,11 +605,12 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 	// the bar follows the full screen state: expand/close call this after they change it
 	wrap.addEventListener("wd-video-state", sync);
 	wrap.addEventListener("wd-video-wake", wake);
+	let metadataTimer: ReturnType<typeof setTimeout> | undefined;
 	wrap.addEventListener("wd-video-dispose", () => {
 		disposed = true;
+		clearTimeout(metadataTimer);
 		zoom?.dispose();
 		zooms.delete(wrap);
-		disposedWraps.add(wrap);
 		clearPendingMeta(wrap);
 		clearTimeout(idle);
 		clearTimeout(copyIconTimer);
@@ -591,6 +618,7 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 		clearTimeout(noteTimer);
 		try {
 			video.pause();
+			video.stop?.();
 		} catch {
 			/* ignore */
 		}
@@ -604,7 +632,7 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 		const finishStart = () => {
 			clearPendingMeta(wrap);
 			if (disposed) return;
-			seekClamped(video, target);
+			if (target > 0) seekClamped(video, target);
 			if (start.playing) safePlay(video);
 		};
 		if (video.readyState >= 1) {
@@ -615,9 +643,27 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 			pendingMetaCleanups.set(wrap, () => video.removeEventListener("loadedmetadata", finishStart));
 		}
 	}
+	const failed = () => {
+		clearTimeout(metadataTimer);
+		if (disposed) return;
+		if (opts?.onError) opts.onError();
+		else showNote(t("미리보기를 표시할 수 없습니다. 저장해서 열어 보세요."), false);
+	};
+	// A damaged Ogg stream can stall the WASM demuxer without an error or metadata event.
+	if (video.stop) metadataTimer = setTimeout(failed, 8000);
+	video.addEventListener("error", failed);
+	video.addEventListener("loadedmetadata", () => {
+		clearTimeout(metadataTimer);
+		if (!video.videoWidth || !video.videoHeight) return failed();
+		if (video.stop) {
+			video.style.setProperty("--ogv-width", `${video.videoWidth}px`);
+			video.style.setProperty("--ogv-ratio", `${video.videoWidth} / ${video.videoHeight}`);
+		}
+	});
+	video.src = src;
+	opts?.onReady?.(video);
 	paint();
 	sync();
-	return wrap;
 }
 
 function expand(wrap: HTMLDivElement) {
@@ -716,6 +762,7 @@ export function closeVideoView(wrap?: HTMLDivElement) {
 
 /** Detaches a player when its host unmounts: exits fullscreen if active, clears timers, and drops key listeners. */
 export function disposeVideoPlayer(wrap: HTMLDivElement) {
+	disposedWraps.add(wrap);
 	closeVideoView(wrap);
 	wrap.dispatchEvent(new Event("wd-video-dispose"));
 	copyHandlers.delete(wrap);

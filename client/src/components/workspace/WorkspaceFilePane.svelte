@@ -18,7 +18,7 @@
 	import { sharedMedia } from "../../lib/media-urls";
 	import { app } from "../../lib/store.svelte";
 	import { audioPlayer, disposeAudioPlayer } from "../../lib/audio-view";
-	import { applyVideoState, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
+	import { applyVideoState, disposeVideoPlayer, readVideoState, videoOf, videoPlayer } from "../../lib/video-view";
 	import { buildFullFileDiff, canUseWorkingTreeHighlight, formatLineSpec, restoreEol, splitHighlightedHtml, type FullDiffRow } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import Markdown from "../chat/Markdown.svelte";
@@ -136,7 +136,7 @@
 			!currentFileData.binary,
 	);
 	const canEditText = $derived(
-		!isMediaKind && !!currentFileData && !currentFileData.binary && !currentFileData.truncated,
+		!isMediaKind && !!currentFileData && !currentFileData.binary && !currentFileData.truncated && !currentFileData.readOnly,
 	);
 
 
@@ -326,6 +326,9 @@
 			filename: name,
 			download: false,
 			plainWheel: true,
+			gestureHost: videoHost.parentElement ?? videoHost,
+			mimeType: mediaMime,
+			onError: () => (mediaFailed = true),
 			onExpand: () =>
 				app.openImage([
 					{
@@ -335,14 +338,13 @@
 						name,
 						getVideoState: () => {
 							const st = readVideoState(player);
-							player.querySelector("video")?.pause();
+							videoOf(player)?.pause();
 							return st;
 						},
 						syncVideoState: (st) => applyVideoState(player, st),
 					},
 				]),
 		});
-		player.querySelector("video")?.addEventListener("error", () => (mediaFailed = true));
 		videoHost.replaceChildren(player);
 		return () => disposeVideoPlayer(player);
 	});
@@ -1374,7 +1376,7 @@
 							<div class="audiohost" bind:this={audioHost}></div>
 						</div>
 					{:else if kind === "video" && mediaUrl}
-						<div class="stage">
+						<div class="stage video">
 							<div class="videohost" bind:this={videoHost}></div>
 						</div>
 					{/if}
@@ -2000,12 +2002,13 @@
 	.audiohost :global(.wd-audio-wrap) {
 		margin: 0;
 	}
+	.stage.video { touch-action: none; overflow: hidden; }
 	.videohost {
 		display: grid;
 		justify-items: center;
 		width: min(960px, 100%);
 	}
-	.videohost :global(video) {
+	.videohost :global(.wd-video) {
 		max-width: 100%;
 		max-height: calc(var(--dvh) - 180px);
 	}

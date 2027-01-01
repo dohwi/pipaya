@@ -18,7 +18,7 @@
 	import { topLayer } from "../../lib/dialog";
 	import { mergeEntries } from "../../lib/tree-actions";
 	import { backTrail } from "../../lib/back-steps.svelte";
-	import { PREVIEW_TEXT_LIMIT as MAX_TEXT, formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
+	import { PREVIEW_TEXT_LIMIT as MAX_TEXT, draftBlob, formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
 	import { isDesktopTauri } from "../../lib/tauri";
 	import Markdown from "./Markdown.svelte";
 	import Modal from "../ui/Modal.svelte";
@@ -27,7 +27,7 @@
 	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
 	import { sharedMedia } from "../../lib/media-urls";
 	import { audioPlayer, disposeAudioPlayer } from "../../lib/audio-view";
-	import { applyVideoState, disposeVideoPlayer, isVideoFullscreen, readVideoState, videoPlayer } from "../../lib/video-view";
+	import { applyVideoState, disposeVideoPlayer, isVideoFullscreen, readVideoState, videoOf, videoPlayer } from "../../lib/video-view";
 
 	/** Preview of a file in the session's working directory: an image, PDF, audio, video, Markdown, CSV table, text, or just a download for anything else. */
 	const open = $derived(app.filePreview);
@@ -52,7 +52,7 @@
 	const trail = backTrail({
 		place: () => open,
 		key: (p) => JSON.stringify([p.sessionId, p.file.path, p.file.line, p.file.endLine]),
-		restore: (p) => app.openFile(p.sessionId, p.file),
+		restore: (p) => (app.filePreview = p),
 	});
 	function enter(entry: Listing["entries"][number]) {
 		if (!open) return;
@@ -104,23 +104,25 @@
 			filename: name,
 			download: false,
 			plainWheel: true,
+			gestureHost: videoHost.parentElement ?? videoHost,
+			mimeType: loadedMime || target.file.mimeType,
+			onError: () => (mediaFailed = true),
 			onExpand: () =>
 				app.openImage([
 					{
 						kind: "video",
 						src,
-						mimeType: target.file.mimeType || "video/*",
+						mimeType: loadedMime || target.file.mimeType || "video/*",
 						name,
 						getVideoState: () => {
 							const st = readVideoState(player);
-							player.querySelector("video")?.pause();
+							videoOf(player)?.pause();
 							return st;
 						},
 						syncVideoState: (st) => applyVideoState(player, st),
 					},
 				]),
 		});
-		player.querySelector("video")?.addEventListener("error", () => (mediaFailed = true));
 		videoHost.replaceChildren(player);
 		return () => disposeVideoPlayer(player);
 	});
@@ -201,7 +203,7 @@
 
 	$effect(() => {
 		const f = open;
-		if (!f) return;
+		if (!f || f.draft) return;
 		const reqKind = previewKind(f.file.name, f.file.mimeType);
 		if (reqKind !== "image") return;
 		return sharedMedia.onSessionInvalidate(f.sessionId, () => {
@@ -212,14 +214,15 @@
 	// Clear the previous blob before the next file's renderer can mount with its URL.
 	$effect.pre(() => {
 		const f = open;
+		const api = f?.draft ? null : app.api;
 		void previewRefreshTick;
-		if (!f || !app.api) {
+		if (!f || (!f.draft && !api)) {
 			loadedPreviewTarget = "";
 			previewEtag = null;
 			return;
 		}
-		const targetKey = `${app.api.baseUrl}\0${f.sessionId}\0${f.file.path}`;
-		const isSameTarget = targetKey === loadedPreviewTarget;
+		const targetKey = api ? `${api.baseUrl}\0${f.sessionId}\0${f.file.path}` : "";
+		const isSameTarget = !f.draft && targetKey === loadedPreviewTarget;
 		const reqKind = previewKind(f.file.name, f.file.mimeType);
 		const ctl = new AbortController();
 
@@ -250,10 +253,12 @@
 			tooLarge = false;
 			failed = null;
 		}
-		const api = app.api;
 		const { sessionId, file: { path } } = f;
 		const explicitFolder = path.endsWith("/");
 		const load = async () => {
+			// Drafts have no session path. Use a fresh blob owned by the viewer, never the strip's thumbnail URL.
+			if (f.draft) return { status: "ok" as const, blob: draftBlob(f.draft), etag: null, localPath: undefined };
+			if (!api) return;
 			if (!explicitFolder) {
 				try {
 					return await api.fetchFileChecked(sessionId, path, ctl.signal, {
@@ -294,7 +299,11 @@
 					}
 				}
 				// the server sends html as text/plain; the frame needs the real type
-				const nextHtmlUrl = k === "html" ? URL.createObjectURL(new Blob([await blob.arrayBuffer()], { type: "text/html;charset=utf-8" })) : null;
+				const nextHtmlUrl = k === "html" ? URL.createObjectURL(new Blob(f.draft ? [
+					`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`,
+					// Decode before prepending the policy: a UTF-16 BOM only works at byte zero.
+					await previewText(blob, blob.size, false) ?? "",
+				] : [blob], { type: "text/html;charset=utf-8" })) : null;
 				if (ctl.signal.aborted) {
 					if (nextHtmlUrl) URL.revokeObjectURL(nextHtmlUrl);
 					return;
@@ -355,7 +364,7 @@
 	/** the viewer opens on the preview (or cached full-res) and swaps in the revalidated full-resolution file; its save writes the original under the file's name */
 	function openViewer() {
 		const target = open;
-		const api = app.api;
+		const api = target?.draft ? null : app.api;
 		if (!target || !url) return;
 		const fullKey = api ? `${api.baseUrl}\0${target.sessionId}\0image-full\0${target.file.path}` : "";
 		const cachedFull = fullKey ? sharedMedia.peek(fullKey) : null;
@@ -384,7 +393,7 @@
 		if (!target || saving) return;
 		saving = true;
 		try {
-			if (app.api && (tooLarge || kind === "image")) {
+			if (!target.draft && app.api && (tooLarge || kind === "image")) {
 				await downloadSessionFile(app.api, target.sessionId, target.file.path, target.file.name);
 			} else if (url) await saveFile(url, target.file.name);
 		} catch (e) {
@@ -416,7 +425,7 @@
 		try {
 			if (kind === "image") {
 				let src: Blob | string = url;
-				if (app.api) {
+				if (!target.draft && app.api) {
 					try {
 						src = await app.api.fetchFile(target.sessionId, target.file.path);
 					} catch {
@@ -456,7 +465,7 @@
 <svelte:window onkeydowncapture={onkey} />
 
 {#if open}
-	<Modal class="file-preview" onclose={close} onback={trail.depth ? trail.back : undefined} title={open.file.name} sub={details} subMono divider width="xl" maxHeight="calc(var(--dvh) * 0.85)" layer={2} portal safeArea>
+	<Modal class="file-preview" onclose={close} onback={trail.depth ? trail.back : undefined} title={open.file.name} sub={details} subMono divider width="xl" maxHeight="calc(var(--dvh) * 0.85)" layer={app.queueDialog ? 5 : 2} portal safeArea>
 		{#snippet headerActions()}
 			{#if url}
 				{#if kind === "html"}
@@ -477,7 +486,7 @@
 				{/if}
 			{/if}
 		{/snippet}
-		<div class="body" class:document={kind === "pdf" && !!url} bind:this={bodyEl}>
+		<div class="body" class:video={kind === "video" && !!url && !mediaFailed} class:document={kind === "pdf" && !!url} bind:this={bodyEl}>
 			{#if loading}
 				<div class="note"><Spinner /></div>
 			{:else if tooLarge}
@@ -550,7 +559,7 @@
 				</div>
 				{#if truncated}<div class="note">{t("파일이 커서 앞부분만 보여 줍니다")}</div>{/if}
 			{:else if kind === "markdown" && text !== null}
-				<Markdown {text} sessionId={open.sessionId} />
+				<Markdown {text} sessionId={open.draft ? null : open.sessionId} />
 				{#if truncated}<div class="note">{t("파일이 커서 앞부분만 보여 줍니다")}</div>{/if}
 			{:else if table}
 				<div class="tablewrap">
@@ -582,6 +591,10 @@
 		overflow-y: auto;
 		padding: var(--dlg-body-t) var(--dlg-px) var(--dlg-body-b);
 		min-height: 120px;
+	}
+	.body.video {
+		touch-action: none;
+		overflow: hidden;
 	}
 	.body.document {
 		height: calc(var(--dvh) * 0.75);

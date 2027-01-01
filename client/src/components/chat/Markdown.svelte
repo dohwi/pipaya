@@ -120,7 +120,7 @@
 	import { decorateMarkdownTokens, mentionSignature } from "../../lib/markdown-tokens";
 	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
 	import { audioPlayer, disposeAudioPlayer } from "../../lib/audio-view";
-	import { applyVideoState, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
+	import { applyVideoState, disposeVideoPlayer, readVideoState, videoOf, videoPlayer } from "../../lib/video-view";
 	import { getPane } from "../../lib/pane";
 	import type { MentionTarget } from "../../lib/peers";
 	import { hideMentionHover, scheduleMentionHoverHide, showMentionHover } from "../../lib/mention-hover.svelte";
@@ -646,7 +646,7 @@
 				};
 			}
 			const wrap = el as HTMLDivElement;
-			const video = wrap.querySelector("video");
+			const video = videoOf(wrap);
 			const path = wrap.dataset.wdSrc;
 			return {
 				kind: "video",

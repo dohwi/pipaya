@@ -1502,7 +1502,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.get_by_role("button", name="중지", exact=True)).to_be_enabled()
             page.keyboard.press("Control+Shift+l")
             expect(running_input).to_be_focused()
-            for text in ["queue first", "queue second", "queue third"]:
+            (work / "data/workspace/queued.txt").write_text("above queue")
+            for text in ["queue first", "queue second", "queue third #queued.txt"]:
                 running_input.fill(text)
                 running_input.press("Alt+Enter")
                 expect(running_input).to_be_empty()
@@ -1578,6 +1579,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(waiting.get_by_text("queue second")).to_have_count(0)
 
             waiting.get_by_text("queue third").click()
+            dialog.locator(".full .tok.file").click()
+            preview = page.locator(".modal.file-preview")
+            expect(preview.locator("pre")).to_have_text("above queue")
+            preview.locator("pre").click(trial=True)  # it must be above the queue, not just mounted
+            page.keyboard.press("Escape")
+            expect(preview).to_have_count(0)
             expect(dialog.get_by_role("button", name="아래로", exact=True)).to_be_disabled()
             dialog.get_by_role("button", name="위로", exact=True).click()
             expect(dialog).to_have_count(0)
@@ -1858,6 +1865,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(thumb).to_be_visible()
             expect(page.get_by_role("img", name="dot.png")).to_have_js_property("naturalWidth", 1)
             expect(chip).to_be_visible()
+            chip.click()
+            expect(page.locator(".modal.file-preview pre")).to_have_text("a note")
+            page.keyboard.press("Escape")
+            expect(page.locator(".modal.file-preview")).to_have_count(0)
+            expect(composer()).to_have_attribute("data-value", re.compile(r"#image1\s+#file1\s+look!"))
             page.get_by_role("button", name="dot.png 제거").click()
             page.get_by_role("button", name="note.txt 제거").click()
             # Removing an attachment drops its #imageN / #fileN token too.
