@@ -195,6 +195,65 @@ describe("notification policy", () => {
     bus.publish("s", "run_finished", { status: "ok" }); service.removeRules("ext");
     await pause(); expect(calls).toBe(0);
   });
+  test("reading or restarting during delivery withdraws the late alert without pushing a second phone", async () => {
+    for (const reason of ["read", "restart", "answer", "close", "delete"]) {
+      const sent: string[] = [], cleared: string[] = [];
+      const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      const { service, bus } = setup({ fcm: {
+        send: async token => { sent.push(token); started.resolve(); await finish.promise; return "sent"; },
+        clear: async (token, sid) => { cleared.push(`${token}:${sid}`); return "sent"; },
+      } });
+      for (const token of ["one", "two"]) service.heartbeat(token, presence("android"), { provider: "fcm", token });
+      service.send("pipaya", { title: reason, sessionId: "s", kind: reason === "answer" ? "user_request" : "task_completed" });
+      await started.promise;
+      if (reason === "read") service.heartbeat(sent[0]!, { ...presence("android", true), visibleSessionIds: ["s"] });
+      if (reason === "answer") bus.publish("s", "question_resolved", {});
+      if (reason === "restart") bus.publish("s", "run_started", {});
+      if (reason === "close") bus.publish("s", "session_updated", { id: "s", closed: true });
+      if (reason === "delete") bus.publish(null, "session_deleted", { id: "s" });
+      finish.resolve(); await pause();
+      expect([reason, sent.length, cleared]).toEqual([reason, 1, [`${sent[0]}:s`]]);
+    }
+  });
+  test("a slow withdrawal cannot erase the next push or stall other sessions", async () => {
+    const log: string[] = [], release = Promise.withResolvers<void>();
+    const { service, bus } = setup({ fcm: {
+      send: async (_, p) => { log.push(p.title); return "sent"; },
+      clear: async () => { log.push("clearing"); await release.promise; log.push("cleared"); return "sent"; },
+    } });
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    service.send("a", { title: "old", sessionId: "s" }); await pause();
+    bus.publish("s", "run_started", {});
+    service.send("a", { title: "new", sessionId: "s" });
+    service.send("a", { title: "independent", sessionId: "s2" }); await pause();
+    release.resolve(); await pause();
+    expect(log).toEqual(["old", "clearing", "independent", "cleared", "new"]);
+  });
+  test("a read removes a saved escalation before restart, not just when the timer fires", async () => {
+    const { service, db } = setup({ fcm: { send: async () => "sent" } }, 60_000);
+    service.heartbeat("pc", presence("desktop"));
+    service.acknowledge(service.send("a", { title: "finished", sessionId: "s1" }).id);
+    await pause();
+    const count = () => (db.query("SELECT COUNT(*) AS n FROM notification_escalations").get() as { n: number }).n;
+    expect(count()).toBe(1);
+    service.heartbeat("pc", { ...presence("desktop", true), visibleSessionIds: ["s1"] });
+    expect(count()).toBe(0);
+  });
+  test("closing or deleting a chat cancels queued pushes, including a saved escalation", async () => {
+    const sent: string[] = [];
+    const { service, bus, db } = setup({ fcm: { send: async (_, p) => { sent.push(p.title); return "sent"; } } }, 500);
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    service.heartbeat("pc", presence("desktop"));
+    service.acknowledge(service.send("a", { title: "closed", sessionId: "s1" }).id);
+    await pause();
+    const count = () => (db.query("SELECT COUNT(*) AS n FROM notification_escalations").get() as { n: number }).n;
+    expect(count()).toBe(1);
+    bus.publish("s1", "session_updated", { id: "s1", closed: true });
+    service.send("a", { title: "deleted", sessionId: "s2" });
+    bus.publish(null, "session_deleted", { id: "s2" });
+    await pause();
+    expect([count(), sent]).toEqual([0, []]);
+  });
   test("reading a pushed session on another device withdraws the phone's notification, once", async () => {
     const cleared: string[] = [];
     const { service } = setup({ fcm: { send: async () => "sent", clear: async (token, sid) => { cleared.push(`${token}:${sid}`); return "sent"; } } });

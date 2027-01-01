@@ -152,8 +152,11 @@
 	// The server decides "is somebody looking at this session" from the last report, so switching panes/sessions is reported at once
 	// instead of at the next 10 s beat (a run finishing in between would otherwise be judged against the old session).
 	$effect(() => {
-		void app.readableId; void app.visibleIds.join(",");
-		untrack(() => { void notifications.heartbeat(); });
+		const id = app.readableId;
+		// A mobile foreground report cannot acknowledge a future finish. Confirm new marks only
+		// after the selected transcript is ready and uncovered, including on resume or reconnect.
+		if (id) { void app.unread[id]; void app.failed[id]; }
+		untrack(() => { app.markSeen(); void notifications.heartbeat(); });
 	});
 
 	$effect(() => { observeDraftServers(app.servers); });

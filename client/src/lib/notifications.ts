@@ -132,6 +132,7 @@ export class NotificationClient {
   private active: () => string | null = () => null;
   private timer?: ReturnType<typeof setTimeout>;
   private pageHidden = false;
+  get looking() { return !this.pageHidden && attended(); }
   private registration?: PushRegistration | null;
   private seen = new Set<string>();
 
@@ -139,8 +140,8 @@ export class NotificationClient {
   private navigate: (sessionId: string, api?: Api) => void = () => {};
   private pendingSession: string | null = null;
   /** Kept only until the saved servers are known; which of them has the session is then up to `navigate`. */
-  private openSession(sid: string) {
-    if (this.api || this.others.size) this.navigate(sid, this.home.get(sid));
+  private openSession(sid: string, origin = this.home.get(sid)) {
+    if (this.api || this.others.size) this.navigate(sid, origin);
     else this.pendingSession = sid;
   }
   private flushPending() {
@@ -221,16 +222,18 @@ export class NotificationClient {
       if (this.enabled) { this.registration = await native.register(); await this.heartbeat(); }
     })().catch(() => {});
   }
+  private leaving = new Set<Api>();
   connect(api: Api | null) {
     const old = this.api;
-    if (old && old !== api) void old.notificationPresence(this.id, { platform: notificationPlatform(), focused: false, enabled: this.enabled, visibleSessionIds: [] }).catch(() => {});
+    // Disconnect reports must follow any focused report already on the wire, including on A → B → A.
+    if (old && old !== api && !this.revokedOn.has(old)) this.leaving.add(old);
     this.api = api; this.providers = []; if (api) this.revokedOn.delete(api);
     if (api) {
       notificationRules.retry(api);
       this.flushPending();
       void api.notificationStatus().then(status => { if (this.api === api) this.providers = status.providers; }).catch(() => {});
-      void this.heartbeat();
     }
+    if (api || this.leaving.size) void this.heartbeat();
   }
   /** Every saved server, so notices of the ones not in view arrive too. */
   track(apis: Api[]) {
@@ -273,7 +276,7 @@ export class NotificationClient {
   }
   /** A session was opened or marked read here: clear its notification from this phone now, and tell the server so other phones follow. */
   read(sessionId: string) {
-    if (this.pageHidden || !attended() || sessionId !== this.readableSession()) return;
+    if (!this.looking || sessionId !== this.readableSession()) return;
     void this.native?.clear?.([sessionId]).catch(() => {});
     void this.heartbeat();
   }
@@ -299,7 +302,7 @@ export class NotificationClient {
     // request and preview negotiation; only these small final reports need to outlive the page.
     const send = (body: typeof presence) => {
       // A preview negotiation can resume after a pause or a server/pane switch. Never replay an old read.
-      if (body.focused && (this.pageHidden || !attended() || api !== this.api || body.activeSessionId !== this.readableSession())) {
+      if (body.focused && (!this.looking || api !== this.api || body.activeSessionId !== this.readableSession())) {
         const { activeSessionId: _, ...rest } = body;
         body = { ...rest, focused: false, visibleSessionIds: [] };
       }
@@ -326,13 +329,20 @@ export class NotificationClient {
   }
   private async report() {
     const open = this.api;
+    const leaving = [...this.leaving];
+    this.leaving.clear();
+    await Promise.allSettled(leaving.map(async api => {
+      if (api !== this.api && !this.others.has(api) && !this.revokedOn.has(api)) {
+        await api.notificationPresence(this.id, { platform: notificationPlatform(), focused: false, enabled: this.enabled, visibleSessionIds: [] }, this.pageHidden);
+      }
+    }));
     const targets = [...new Set([...(open ? [open] : []), ...this.others])].filter(a => !this.revokedOn.has(a));
     if (!targets.length) { this.previewSync.set("ok"); return; }
     try {
       // Everything that has to wait comes first: what is reported is what is true at the moment of sending.
       const enabled = this.enabled && await this.permission() === "granted";
       const identity = await this.identity();
-      const focused = open === this.api && !this.pageHidden && attended();
+      const focused = open === this.api && this.looking;
       const active = focused ? this.readableSession() : undefined;
       if (active && open) void this.native?.clear?.([active]).catch(() => {});
       const base = { platform: notificationPlatform(), enabled, lang: getLang(), ...identity, ...(this.registration === undefined ? {} : { push: this.registration }) };
@@ -382,9 +392,15 @@ export class NotificationClient {
     const isTest = payload.id.startsWith("test-");
     if (!this.enabled && !isTest) return;
     this.seen.add(payload.id); if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value!);
-    const inView = from === this.api;
-    if (!isTest && inView && !this.pageHidden && attended()) { await from?.notificationReceived(payload.id).catch(() => {}); return; }
-    if (from && payload.sessionId) this.home.set(payload.sessionId, from);
+    // Never buzz for an old frame after a permission prompt, native import or foreground switch.
+    const skip = () => {
+      if (isTest) return false;
+      if (!this.enabled || Date.now() - payload.at > 60_000) return true;
+      if (from !== this.api || !this.looking) return false;
+      void from?.notificationReceived(payload.id).catch(() => {});
+      return true;
+    };
+    if (skip()) return;
     if (await this.permission() !== "granted") { this.pendingTest?.({ ok: false, detail: "permission" }); return; }
     // Also guard against older servers, other tabs changing the setting and messages already in flight.
     const text = () => this.previews ? { title: payload.title, body: payload.body } : { title: privateTitle(payload.kind, isTest), body: undefined };
@@ -392,6 +408,7 @@ export class NotificationClient {
       if (isTauri() && isWindows()) {
         // Our own toast: clicking it raises the window and opens the session (the plugin's toast has no click handler).
         const { invoke } = await import("@tauri-apps/api/core");
+        if (skip()) return;
         const { title, body } = text();
         await invoke("show_toast", { title, body: body ?? null, sessionId: payload.sessionId ?? null });
       } else if (isTauri()) {
@@ -399,13 +416,16 @@ export class NotificationClient {
         // "ic_stat_pipaya" is the status-bar glyph made by scripts/make-icons.py; Android's own default is a generic "i" bubble
         // macOS/Linux report no click, so tapping the notification only raises the app. Guessing the click from a later
         // window focus also hijacked plain app switches (Cmd+Tab, Dock) and moved away from the session being worked on.
+        if (skip()) return;
         plugin.sendNotification({ ...text(), icon: "ic_stat_pipaya", extra: { sessionId: payload.sessionId ?? "", notificationId: payload.id }, autoCancel: true });
       } else {
+        if (skip()) return;
         const { title, body } = text();
         const notification = new Notification(title, { body, tag: payload.sessionId ?? payload.id, icon: `${BRAND_ASSETS}/notification.png` });
-        notification.onclick = () => { window.focus(); if (payload.sessionId) this.openSession(payload.sessionId); notification.close(); };
+        notification.onclick = () => { window.focus(); if (payload.sessionId) this.openSession(payload.sessionId, from ?? undefined); notification.close(); };
       }
     } catch (e) { this.pendingTest?.({ ok: false, detail: e instanceof Error ? e.message : String(e) }); return; }
+    if (from && payload.sessionId) this.home.set(payload.sessionId, from);
     this.pendingTest?.({ ok: true });
     await from?.notificationReceived(payload.id).catch(() => {});
   }

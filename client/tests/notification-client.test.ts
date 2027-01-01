@@ -193,6 +193,37 @@ describe("notification client", () => {
     } finally { c.stop(); delete shell.__pipayaForeground; }
   });
 
+  test("switching or disconnecting cannot let a late focused report win on the old server", async () => {
+    for (const next of [null, fakeApi().api]) {
+      const c = new NotificationClient(), { api } = fakeApi();
+      const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const landed: boolean[] = [];
+      api.notificationPresence = async (_: string, p: { focused: boolean }) => {
+        if (p.focused) { started.resolve(); await release.promise; }
+        landed.push(p.focused);
+      };
+      state.visible = "visible"; state.focus = true;
+      c.connect(api); await started.promise;
+      c.connect(next); release.resolve(); await c.heartbeat(); c.stop();
+      expect(landed).toEqual([true, false]);
+    }
+  });
+
+  test("a notice waiting for OS permission rechecks focus, its server and age before buzzing", async () => {
+    const c = new NotificationClient(), view = fakeApi(), other = fakeApi();
+    c.connect(view.api); await c.heartbeat();
+    const wait = Promise.withResolvers<"granted">();
+    c.permission = () => wait.promise;
+    const recent = payload("recent"), old = payload("old");
+    const pending = [c.receive(c.id, recent), c.receive(c.id, old, other.api), c.receive(c.id, payload("elsewhere"), other.api)];
+    old.at -= 61_000;
+    state.visible = "visible"; state.focus = true;
+    wait.resolve("granted"); await Promise.all(pending); c.stop();
+    expect(shown).toHaveLength(1);
+    expect(view.calls.received).toEqual(["recent"]);
+    expect(other.calls.received).toEqual(["elsewhere"]);
+  });
+
   test("reports never overtake each other: a slow older one cannot land after a newer one", async () => {
     const c = new NotificationClient(); const sent: boolean[] = []; let release!: () => void;
     const api = { notificationPresence: async (_id: string, p: { focused: boolean }) => { sent.push(p.focused); if (sent.length === 1) await new Promise<void>((r) => { release = r; }); }, notificationStatus: async () => ({ pushConfigured: false, providers: [] }) } as any;
@@ -232,11 +263,13 @@ describe("notification client", () => {
       await c.heartbeat();
       reports.length = 0;
       await fire("w:pagehide"); // WebKit still reports a visible and focused document here
+      expect(c.looking).toBe(false);
       state.visible = "hidden";
       await fire("visibilitychange"); await fire("w:blur");
       expect(reports).toEqual([[false, true]]);
       state.visible = "visible";
       await fire("w:pageshow");
+      expect(c.looking).toBe(true);
       state.focus = false;
       await fire("w:blur");
       expect(reports).toEqual([[false, true], [true, false], [false, false]]);
@@ -310,6 +343,18 @@ describe("notification client", () => {
     c.connect(other.api); shown[0]!.click!();
     expect(opened).toEqual([{ sid: "theirs", api: other.api }, { sid: "mine", api: open.api }]);
     c.stop();
+  });
+
+  test("a browser notice click keeps its server when a second server reports the same session id", async () => {
+    const c = new NotificationClient(), left = fakeApi(), right = fakeApi();
+    const opened: unknown[] = [];
+    c.init(() => [], (_, api) => opened.push(api)); c.connect(left.api); c.track([left.api, right.api]);
+    try {
+      await c.receive(c.id, payload("left"), left.api);
+      await c.receive(c.id, payload("right"), right.api);
+      shown[0]!.click!(); shown[1]!.click!();
+      expect(opened[0]).toBe(left.api); expect(opened[1]).toBe(right.api);
+    } finally { c.stop(); }
   });
 
   test("presence goes to every tracked server, and only the one in view is looked at", async () => {

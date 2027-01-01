@@ -18,7 +18,7 @@ function setup() {
 	bus.subscribe((e) => { if (e.type === "session_unread") marks.push(e); });
 	disposals.push(async () => { unread.dispose(); await service.close(); db.close(); });
 	const finish = (id: string, status = "ok") => bus.publish(id, "run_finished", { status, error: null, durationMs: 1, usage: {} });
-	return { bus, service, unread, marks, finish };
+	return { db, bus, service, unread, marks, finish };
 }
 const pc = (visible: string[], focused = true, active?: string): DevicePresence => ({ platform: "desktop", focused, enabled: true, visibleSessionIds: visible, activeSessionId: active });
 
@@ -69,6 +69,15 @@ describe("server-side unread marks", () => {
 		expect(unread.list()).toEqual([]);
 		finish("s1");
 		bus.publish("s1", "run_started", { mode: "prompt" });
+		expect(unread.list()).toEqual([]);
+	});
+
+	test("a late finish cannot resurrect an unread mark after a session closes", () => {
+		const { db, bus, unread, finish } = setup();
+		finish("s1");
+		db.query("UPDATE sessions SET closed=1 WHERE id='s1'").run();
+		bus.publish("s1", "session_updated", { id: "s1", closed: true });
+		finish("s1", "error");
 		expect(unread.list()).toEqual([]);
 	});
 

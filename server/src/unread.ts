@@ -33,7 +33,7 @@ export class UnreadTracker {
 
 	private set(sessionId: string, kind: UnreadKind): void {
 		// The session may be gone already (the foreign key would refuse the row).
-		const exists = this.db.query("SELECT 1 FROM sessions WHERE id = ?").get(sessionId);
+		const exists = this.db.query("SELECT 1 FROM sessions WHERE id = ? AND closed = 0").get(sessionId);
 		if (!exists) return;
 		this.db.query("INSERT INTO session_unread (session_id, kind, at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET kind = excluded.kind, at = excluded.at").run(sessionId, kind, Date.now());
 		this.bus.publish(null, "session_unread", { sessionId, kind }, { ephemeral: true });

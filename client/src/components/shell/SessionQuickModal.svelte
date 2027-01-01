@@ -170,7 +170,7 @@
 			<span class="mono">{workDir(s)}</span>
 		</div>
 	{/if}
-	<div class="quick" bind:this={pane}>
+	<div class="quick" data-chat-peek bind:this={pane}>
 		{#if ready}
 			{#key `${server}/${session}`}
 				{#if isReadonly}
