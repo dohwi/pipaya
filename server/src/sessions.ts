@@ -147,9 +147,6 @@ const questionNoticeKey = Symbol("questionNotice");
  * approvals in that run are answered without asking. A symbol, so no request body (HTTP, socket, extension) can carry it.
  */
 export const ownerScheduledKey = Symbol("ownerScheduled");
-/** Set only by the interactive transports. Origin also drives notification routing, not authorization. */
-export const interactivePromptKey = Symbol("interactivePrompt");
-
 /** Only the authenticated interactive transports set this, not extensions, schedules, or peer deliveries. */
 export const clientPromptKey = Symbol("clientPrompt");
 /** Authenticated owner composer send only. Never copied from a JSON body. */
@@ -171,7 +168,6 @@ type SendInput = {
 	[questionNoticeKey]?: QuestionRequest;
 	[peerDeliveryKey]?: { hops?: number; remote?: boolean };
 	[ownerScheduledKey]?: true;
-	[interactivePromptKey]?: boolean;
 };
 
 const CLI_UNMETERED = "CLI did not report turn usage. Use /budget off to continue without a token limit.";
@@ -200,10 +196,10 @@ export class SessionManager {
 	private editableQueue = new WeakSet<AgentMessage>();
 	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
 	private readonly directPrompts = new WeakSet<AgentMessage>();
-	private readonly cliPrompts = new WeakMap<AgentMessage, "interactive" | "ownerOff">();
+	private readonly ownerOffPrompts = new WeakSet<AgentMessage>();
 	private readonly automaticTurns = new WeakSet<Live>();
 	private readonly promptOrigins = new WeakMap<AgentMessage, RunOrigin>();
-	private readonly cliTurns = new WeakMap<Live, "interactive" | "ownerOff">();
+	private readonly ownerOffTurns = new WeakSet<Live>();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
@@ -834,7 +830,7 @@ export class SessionManager {
 	}
 
 	private refreshToolChoices(id: string, live: Live): void {
-		// A native-only switch must not rotate an unchanged CLI lease (or discard a connection-local grant).
+		// A native-only switch must not rotate an unchanged CLI lease.
 		if (live.acp && this.bridgeCatalogs.get(live) === JSON.stringify(this.bridgeToolNames(id))) return;
 		this.refreshTools(live);
 	}
@@ -1460,23 +1456,6 @@ export class SessionManager {
 		};
 	}
 
-	cliApproval(id: string, change?: "ask" | "deny" | "once") {
-		const record = this.get(id);
-		const live = this.live.get(id);
-		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
-		const mode = this.approvalMode(id);
-		// A grant refused under Always must not silently become active when the mode changes.
-		if (change && !(change === "once" && mode === "always")) {
-			live.acp.setCliApproval(change, value => this.store.setCliRestriction(id, value));
-		}
-		const policy = live.acp.cliApproval;
-		if (policy === "deny") return { policy };
-		if (mode === "always") return { policy: "ask" as const };
-		if (mode === "off" && !live.acp.explicitAsk) return { policy: "once" as const };
-		if (this.disabledTools(id).includes(ASK_USER_TOOL)) return { policy, muted: true };
-		return { policy };
-	}
-
 	async setAcpMode(id: string, modeId: string): Promise<void> {
 		const record = this.get(id);
 		if (record.runtime !== "acp") throw badRequest("this is not an ACP chat session");
@@ -1925,7 +1904,7 @@ export class SessionManager {
 		return live ? { context: { messages: live.agent.state.messages.slice(), tools } } : undefined;
 	}
 
-	async configureSession(id: string, input: Omit<SessionPatch, "toolOverrides"> & { toolOverrides?: Record<string, boolean | null> }): Promise<SessionRecord> {
+	async configureSession(id: string, input: Omit<SessionPatch, "toolOverrides"> & { toolOverrides?: Record<string, boolean | null> }, ownerEdit = false): Promise<SessionRecord> {
 		const { toolOverrides, ...rest } = input;
 		let patch: SessionPatch = rest;
 		if (patch.serviceTier) {
@@ -1944,7 +1923,9 @@ export class SessionManager {
 			}
 			patch.toolOverrides = next;
 		}
-		return this.update(id, patch);
+		// Only the owner explicitly turning questions ON can replace an older restrictive choice.
+		// Neither muting, reset-to-default nor an automatic edit may turn a refusal into permission.
+		return this.update(id, patch, { enableQuestions: ownerEdit && toolOverrides?.[ASK_USER_TOOL] === true });
 	}
 
 	private resolveModelPatch(current: SessionRecord, patch: SessionPatch): SessionPatch {
@@ -1975,7 +1956,7 @@ export class SessionManager {
 		return { targetProvider, targetModel, targetLive, modelChanging };
 	}
 
-	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
+	update(id: string, patch: SessionPatch, options?: { automatic?: boolean; enableQuestions?: boolean }): SessionRecord {
 		const current = this.get(id);
 		const automaticModel = isAutoModel(patch.model) || patch.accountPinned === false;
 		patch = this.resolveModelPatch(current, patch);
@@ -2030,7 +2011,8 @@ export class SessionManager {
 			// A closed session keeps its name (nobody else may take it), so on resume it has it again.
 			clean.name ??= this.peers.resumedName(current);
 		}
-		const updated = this.store.update(id, clean);
+		const replaceLegacy = options?.enableQuestions && this.store.cliRestriction(id) !== undefined;
+		const updated = replaceLegacy ? this.store.enableQuestions(id, clean) : this.store.update(id, clean);
 		if (!updated) throw notFound("session");
 		if (!options?.automatic) {
 			const titleChanged = clean.title !== undefined && clean.title !== current.title;
@@ -2077,7 +2059,8 @@ export class SessionManager {
 			this.goals?.onSessionClosed(id);
 		}
 		if (live) {
-			if (clean.toolOverrides) this.refreshToolChoices(id, live);
+			if (replaceLegacy && live.acp) this.refreshTools(live);
+			else if (clean.toolOverrides) this.refreshToolChoices(id, live);
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
 				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
@@ -2718,9 +2701,9 @@ export class SessionManager {
 		const delivery = input[peerDeliveryKey];
 		this.promptOrigins.set(message, origin);
 		if (input[clientPromptKey] && origin === "user" && !delivery && !question) this.directPrompts.add(message);
-		if (live.acp && input[interactivePromptKey] && origin === "user" && !delivery && !question) {
+		if (live.acp && input[ownerPromptKey] && origin === "user" && !delivery && !question && this.approvalMode(id) === "off") {
 			// Only this owner message, not its whole run, can carry Off through a queue or retry.
-			this.cliPrompts.set(message, input[ownerPromptKey] && this.approvalMode(id) === "off" ? "ownerOff" : "interactive");
+			this.ownerOffPrompts.add(message);
 		}
 		const hops = delivery?.hops;
 		if (delivery?.remote) this.batches.remote.add(message);
@@ -3448,7 +3431,7 @@ export class SessionManager {
 		live.runId = randomUUID();
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
-		this.cliTurns.delete(live);
+		this.ownerOffTurns.delete(live);
 		this.automaticTurns.delete(live);
 		live.origin = live.promptOrigin = origin;
 		live.directPrompt = undefined;
@@ -4303,13 +4286,11 @@ export class SessionManager {
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
-				denyRequests: () => acp?.cliApproval === "deny",
+				denyRequests: () => restriction === "deny",
 				permissionFallback: () => {
 					if (live.unattended) return "once";
 					const mode = this.approvalMode(record.id);
-					const source = this.cliTurns.get(live);
-					if (live.running && !live.stopCause && source && !acp.explicitAsk && mode !== "always"
-						&& (acp.cliApproval === "once" || (source === "ownerOff" && mode === "off"))) return "once";
+					if (!restriction && mode === "off" && live.running && !live.stopCause && this.ownerOffTurns.has(live)) return "once";
 					// Muting a question is not authority to execute it. Never silently upgrade Ask to Allow.
 					return mode !== "always" && this.disabledTools(record.id).includes(ASK_USER_TOOL) ? "deny" : "ask";
 				},
@@ -4343,7 +4324,6 @@ export class SessionManager {
 				// the queue waits for the next account only when there is one to switch to
 				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
 			});
-			if (restriction) acp.restoreCliRestriction(restriction);
 		} catch (error) {
 			bridge?.revoke();
 			throw error;
@@ -4469,8 +4449,7 @@ export class SessionManager {
 			if (retry) {
 				this.promptOrigins.set(retry, this.promptOrigins.get(prompt) ?? live.origin);
 				if (this.directPrompts.has(prompt)) this.directPrompts.add(retry);
-				const source = this.cliPrompts.get(prompt);
-				if (source) this.cliPrompts.set(retry, source);
+				if (this.ownerOffPrompts.has(prompt)) this.ownerOffPrompts.add(retry);
 			}
 			if (retry && notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
 			acp.handoffOnNextPrompt = (delivered) => {
@@ -5445,9 +5424,8 @@ export class SessionManager {
 					live.directPrompt = this.directPrompts.has(event.message);
 				}
 				if (live.acp && event.message.role === "user") {
-					const source = this.cliPrompts.get(event.message);
-					if (source) this.cliTurns.set(live, source);
-					else this.cliTurns.delete(live);
+					if (this.ownerOffPrompts.has(event.message)) this.ownerOffTurns.add(live);
+					else this.ownerOffTurns.delete(live);
 				}
 				// Both pi and ACP emit this synchronously before consuming the user content.
 				this.batches.start(sessionId, event.message);

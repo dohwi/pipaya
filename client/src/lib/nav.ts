@@ -195,6 +195,28 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 		.map(([path, { tabs }]) => ({ path, tabs }));
 }
 
+/** Follow actual nested rows, not fork ancestry or the flattened host (which may represent multiple split panes).
+ * Use unfiltered sidebarDirs so folded/filtered rows count, but separately placed and pinned tabs stay open. */
+export function nestedCloseIds(dirs: readonly DirBlock[], id: string): string[] {
+	const parents = new Map<string, string>();
+	for (const dir of dirs) for (const tab of dir.tabs) {
+		if (tab.kind === "session" && tab.under && tab.session.listedUnder) parents.set(tab.id, tab.session.listedUnder);
+	}
+	const depth = new Map<string, number>();
+	for (const child of parents.keys()) {
+		const seen = new Set([child]);
+		for (let at = parents.get(child); at && !seen.has(at); at = parents.get(at)) {
+			if (at === id) {
+				depth.set(child, seen.size);
+				break;
+			}
+			seen.add(at);
+		}
+	}
+	// Keep siblings in sidebar order, but close descendants before their host disappears.
+	return [...depth.keys()].sort((a, b) => depth.get(b)! - depth.get(a)!);
+}
+
 /**
  * Sessions dedicated to scheduled tasks (`Session.scheduled === true`), ordered the same way tabs in a folder are:
  * pinned first, then hand-set `tabOrder`, then creation order. Returns null when none exist (or match).

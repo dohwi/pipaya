@@ -43,7 +43,7 @@ import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-
 import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { barProjectRoot } from "./bar-dirs";
-import { SCHEDULED_DIR, isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
+import { SCHEDULED_DIR, isScheduledDir, nestedCloseIds, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, manualRoot, sidebarTree, projectKey, projectLanding, withEmptyProjects, type SidebarBlock } from "./projects";
 import { branchKey, collectSidebarFoldTargets, connectionState, dirKey, hiddenByFolder, nestKey, rowFolds, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, filterPanes, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
@@ -58,7 +58,7 @@ import { ServerExtensionFeed } from "./server-extension-feed.svelte";
 import type { PairingLink } from "./pairing";
 import { CloseGuard } from "./close-guard.svelte";
 import { ClosedSessionStack, reopenLastClosedSession, type ClosedSessionEntry } from "./closed-sessions";
-import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
+import { decideCloseHold, newCloseRisk, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
 import { getLang, getLangPref, onLangChange, setLangPref, setRemotePacks, t } from "./i18n";
@@ -93,6 +93,7 @@ import { parseAppBackup } from "./store/configuration-ops";
 import { cueBackgroundEvent, handleMediaEvent, handleOpenServerEvent } from "./store/event-handler";
 import type { SettingsFocus } from "./settings-focus";
 import { SidebarState, reorder } from "./sidebar.svelte";
+import { summarizeSchedules } from "./schedules";
 import { ScheduleBook } from "./schedule-book.svelte";
 import { GoalBook } from "./goal-book.svelte";
 import { setGoalActivity } from "./activity";
@@ -1364,7 +1365,7 @@ class AppStore {
       pinned,
       awaiting: link.data.awaiting[id] ?? 0,
       running: !!link.data.running[id],
-      compacting: serverId === this.serverId && !!this.chatOf(id)?.compacting,
+      compacting: !!link.data.compacting[id] || (serverId === this.serverId && !!this.chatOf(id)?.compacting),
       scheduledCount,
     });
   }
@@ -1375,22 +1376,29 @@ class AppStore {
       const link = this.links[serverId];
       if (!link) return null;
       if (isTerminalId(id)) return this.closeHoldFor(id, serverId, 0);
-      // Fast synchronous path when this server's schedule book is fresh (or server lacks /schedules / is offline).
-      if (!link.online || !this.schedules.supported(serverId) || this.schedules.isFresh(serverId)) {
-        return this.closeHoldFor(id, serverId, this.schedules.of(serverId, id).count);
-      }
-      // Fallback during initial boot before follow() finishes, or during the 300ms debounce after schedules_updated.
-      // Times out quickly and falls back to the cached count (0 if never loaded) so a flaky network never blocks closing.
-      return link.api.schedules(id, AbortSignal.timeout(1500)).then(
+      const children = () => nestedCloseIds(this.rawDirsByServer[serverId] ?? [], id);
+      const snapshot = (count = (key: string) => this.schedules.of(serverId, key).count) => {
+        const nested = children();
+        if (!nested.length) return this.closeHoldFor(id, serverId, count(id));
+        return { targets: [id, ...nested].map((key) => ({
+          id: key,
+          title: sessionTitle(link.sessionById.get(key)?.title),
+          info: this.closeHoldFor(key, serverId, count(key)),
+        })) };
+      };
+      if (!link.online || !this.schedules.supported(serverId) || this.schedules.isFresh(serverId)) return snapshot();
+      // During boot or the schedule debounce, fetch once for the entire set, not once per child.
+      const scope = children().length ? undefined : id;
+      return link.api.schedules(scope, AbortSignal.timeout(1500)).then(
         (r) => {
           if (this.links[serverId] !== link) return null;
-          const count = r.schedules.filter((s) => s.enabled).length;
-          return this.closeHoldFor(id, serverId, count);
+          const { bySession } = summarizeSchedules(r.schedules);
+          return snapshot((key) => scope && key !== scope ? this.schedules.of(serverId, key).count : bySession.get(key)?.count ?? 0);
         },
         (e) => {
-          if (isUnsupportedRoute(e)) this.schedules.markUnsupported(serverId);
           if (this.links[serverId] !== link) return null;
-          return this.closeHoldFor(id, serverId, this.schedules.of(serverId, id).count);
+          if (isUnsupportedRoute(e)) this.schedules.markUnsupported(serverId);
+          return snapshot();
         },
       );
     },
@@ -3087,9 +3095,34 @@ class AppStore {
     const link = this.linkOf(serverId);
     if (!link) return;
     const sid = link.id;
-    const api = link.api;
-    if (!force && !(await this.sessionClosing.request(id, sid))) return;
-    if (this.links[sid] !== link) return;
+    const decision = force || await this.sessionClosing.request(id, sid);
+    if (!decision || this.links[sid] !== link) return;
+    if (decision === true) {
+      await this.closeOne(link, id, true);
+      return;
+    }
+
+    // Check the full selection before starting, then recheck each row after network round trips.
+    const stillSafe = (target: (typeof decision)[number], nested: Set<string>) => {
+      if (target.id !== id && !nested.has(target.id)) return false;
+      const count = this.schedules.isFresh(sid) ? this.schedules.of(sid, target.id).count : target.info?.scheduledCount ?? 0;
+      return !newCloseRisk(target.info, this.closeHoldFor(target.id, sid, count));
+    };
+    const nested = () => new Set(nestedCloseIds(this.rawDirsByServer[sid] ?? [], id));
+    const changed = () => this.toast(t("닫을 대화의 상태가 바뀌었습니다. 다시 확인하세요."), "info");
+    const initial = nested();
+    if (!link.sessionById.has(id) || !decision.every((target) => stillSafe(target, initial))) return changed();
+    // Keep the host until every selected child has closed. Never permanently delete even a blank session with a draft.
+    const [parent, ...children] = decision;
+    for (const target of [...children, parent!]) {
+      if (this.links[sid] !== link || !link.sessionById.has(id)) return;
+      if (!stillSafe(target, nested())) return changed();
+      if (!(await this.closeOne(link, target.id, false))) return;
+    }
+  }
+
+  private async closeOne(link: ServerLink, id: string, deleteIfEmpty: boolean) {
+    const sid = link.id;
     const next = this.serverId === sid ? this.neighbourOf(id) : undefined;
     // Snapshot shared sidebar membership before the HTTP call so if SSE cleans it silently first, the requester still syncs once.
     const hadPin = this.sidebar.isTabPinned(sid, id);
@@ -3098,7 +3131,7 @@ class AppStore {
     const dirs = this.dirsByServer[sid] ?? [];
     const placement = capturePlacement(scheduled ? [...dirs, scheduled] : dirs, id, (tabId) => this.sidebar.isTabPinned(sid, tabId));
     try {
-      const closed = await api.closeSession(id);
+      const closed = await link.api.closeSession(id, deleteIfEmpty);
       if (this.links[sid] !== link) return;
       this.forgetInGroupsOn(link, id);
       link.data.sessions = link.data.sessions.filter((x) => x.id !== id);
@@ -3132,6 +3165,7 @@ class AppStore {
         }
       }
       void link.refreshWorkspace();
+      return true;
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("닫지 못했습니다"));
@@ -3512,6 +3546,7 @@ class AppStore {
         if (old?.ready && !old.loadError && !old.hasEarlier && !old.items.length && !old.workdirChanges.length && !old.settingsChanges.length && !old.running && !old.compacting &&
           !this.isSending(replaceEmpty) && !this.groupOf(replaceEmpty) && !inWindow(sid, replaceEmpty) &&
           !this.closeHoldFor(replaceEmpty, sid, this.schedules.of(sid, replaceEmpty).count) &&
+          !nestedCloseIds(this.rawDirsByServer[sid] ?? [], replaceEmpty).length &&
           !hasDraft(replaceEmpty, sid) && !freshDraft(draftStorageKey(sid, replaceEmpty)) && !freshDraft(replaceEmpty)) {
           await this.close(replaceEmpty, true, sid);
         }

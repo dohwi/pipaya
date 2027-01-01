@@ -65,7 +65,7 @@ On each open, a missing event-log prefix advances the replay floor conservativel
 
 - An older server does not refuse a newer database: it finds no steps to run and uses the file as it is. Removing or renaming a column, or tightening a constraint, can therefore break a downgrade.
 - Stable and canary use separate data folders, so a canary migration does not touch stable's database.
-- A new canary imports stable's configuration through `server/src/seed.ts`, which copies the columns both sides share. A new configuration table is not copied until it is added there. The `approval_mode` setting stays local: replacing the tool list clears a previous Off preauthorization. Per-chat `cli_restriction:` rows are local too; only Ask or Deny is stored, never an execution grant. Deleting the chat also removes the row. See [canary.md](canary.md).
+- A new canary imports stable's configuration through `server/src/seed.ts`, which copies the columns both sides share. A new configuration table is not copied until it is added there. The `approval_mode` setting stays local: replacing the tool list clears a previous Off preauthorization. Legacy `cli_restriction:` rows are local and never grant authority. No new rows are written. Deleting the chat or explicitly enabling `ask_user` for it as the owner removes its legacy restriction atomically. See [canary.md](canary.md).
 
 ## Tables outside `MIGRATIONS`
 

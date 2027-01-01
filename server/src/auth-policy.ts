@@ -38,7 +38,6 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	// Adopting a working folder changes instructions for future runs and schedules.
 	(path === "/sessions/:id/home" && method === "POST") ||
 	// agent profiles pick which agent CLI the server starts and the folder that holds its login
-	path === "/sessions/:id/acp/approval" ||
 	(path === "/sessions/:id/acp/mode" && method === "POST") ||
 	((path === "/acp/profiles" || path === "/acp/settings" || path === "/acp/compaction" || path === "/acp/failover") && method === "PUT") ||
 	// an account's outbound address and its place in automatic switching are the owner's

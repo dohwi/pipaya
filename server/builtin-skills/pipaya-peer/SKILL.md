@@ -50,7 +50,7 @@ When the user names another machine, use `{"action":"servers"}` to discover auth
 
 ## Keep one task together in the sidebar
 
-For independent local work or a handoff, choose `peer(action="create", separate=true)` to list the new session in its own folder. This changes only its sidebar position, not its parent, permissions or notifications. For a helper on the current task, omit `separate`: a session made with `peer(action="create")` is listed under the session that made it, whatever folder or worktree it works in, with its branch on its row. Peers made by a peer join the same list. When the top session closes, the others return to their own folders.
+For independent local work or a handoff, choose `peer(action="create", separate=true)` to list the new session in its own folder. This changes only its sidebar position, not its parent, permissions or notifications. For a helper on the current task, omit `separate`: a session made with `peer(action="create")` is listed under the session that made it, whatever folder or worktree it works in, with its branch on its row. Peers made by a peer join the same list. Closing the top session in the app offers to close its nested chats too (on by default), showing names and a count. Chats left open return to their own folders. The `peer` tool closes only the named session.
 
 - Do not create a `sidebar` project for task worktrees, and do not use `peer(action="group_create")` for this: it opens split panes.
 - The user can take a session out ("따로 두기" / "List separately"), pin it or put it in a split tab. Leave that as it is.

@@ -191,7 +191,6 @@ describe("agent profiles", () => {
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
 			await untilIdle(id);
-			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "once" }, phone)).status).toBe(403);
 			expect((await api("POST", `/sessions/${id}/acp/mode`, { modeId: "review" }, phone)).status).toBe(403);
 			expect((await api("GET", `/sessions/${id}/status`)).json.acp.currentMode).toBe("normal");
 		} finally { await api("DELETE", `/sessions/${id}`); }
@@ -741,11 +740,8 @@ describe("agent CLI sessions", () => {
 			const oldName = await registration();
 			expect(oldName).toBeDefined();
 			expect((await send("show MCP names"))?.split(",")).toContain(oldName);
-			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "once" })).status).toBe(200);
 			await send("crash");
-			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("ask");
 			const currentName = await registration();
-			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("ask");
 			expect(currentName).toBeDefined();
 			expect(currentName).not.toBe(oldName);
 			const names = (await send("show MCP names"))?.split(",");
@@ -1074,13 +1070,12 @@ describe("agent CLI sessions", () => {
 			};
 			try {
 				expect(await send("say hello")).toMatchObject({ provider: "acp-copilot", model: key, content: [{ type: "text", text: "hello" }] });
-				expect((await api("GET", `${chat}/acp/approval`)).json.policy).toBe("ask");
 				await api("POST", `${chat}/messages`, { text: "ask permission" });
 				await asked(id);
 				await api("POST", `${chat}/abort`);
 				await untilIdle(id);
 				expect((await transcript(id)).at(-1).stopReason).toBe("aborted");
-				expect((await api("PUT", `${chat}/acp/approval`, { policy: "deny" })).status).toBe(200);
+				expect((await api("PATCH", chat, { toolOverrides: { ask_user: false } })).status).toBe(200);
 				expect((await send("ask permission")).content[0].text).toBe("cancelled");
 				expect((await send("use tool")).content[0].text).toBe("finished");
 				expect((await transcript(id)).at(-2)).toMatchObject({ role: "toolResult", isError: false, toolCallId: "a" });
@@ -1228,51 +1223,42 @@ describe("agent CLI sessions", () => {
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
 	});
 
-	test("an unrelated switch keeps a CLI grant, but changing the bridge retires it and reports muted Ask", async () => {
+	test("CLI requests follow ask_user across reconnect, unrelated changes and reset; old controls are gone", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
 		const path = `/sessions/${id}`;
-		const run = async (text: string) => {
+		const send = async (text: string) => {
 			expect((await api("POST", `${path}/messages`, { text, interactive: true })).status).toBe(202);
 			await untilIdle(id);
-			return (await transcript(id)).at(-1).content[0].text;
+			return (await transcript(id)).at(-1).content[0]?.text;
 		};
 		try {
-			await run("warm");
-			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).json.policy).toBe("once");
-			expect((await api("PUT", "/configuration/tools", { disabled: ["glob"] })).status).toBe(200);
-			expect(await run("ask permission")).toBe("yes");
-			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
-			expect(await run("ask permission")).toBe("cancelled");
-			expect((await api("GET", `${path}/acp/approval`)).json).toEqual({ policy: "ask", muted: true });
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			expect(await send("ask permission")).toBe("yes");
+			expect((await api("GET", `${path}/acp/approval`)).status).toBe(404);
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "deny" })).status).toBe(404);
+			expect((await api("PUT", "/configuration/tools", { disabled: ["glob", "ask_user"] })).status).toBe(200);
+			await send("crash");
+			expect(await send("ask permission")).toBe("yes");
+			expect(await send("ask permanent")).toBe("cancelled");
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: true } })).status).toBe(200);
+			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+			await asked(id);
+			await api("POST", `${path}/abort`);
+			await untilIdle(id);
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: null } })).status).toBe(200);
+			expect(await send("ask permission")).toBe("yes");
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
 			await api("DELETE", path);
 		}
 	});
 
-	test("CLI approval starts in ask mode and owner choices never grant persistent access", async () => {
-		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
-		const path = `/sessions/${id}`;
-		try {
-			await api("POST", `${path}/messages`, { text: "warm" });
-			await untilIdle(id);
-			expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe("ask");
-			for (const [policy, text, result] of [["deny", "ask permission", "cancelled"], ["once", "ask permission", "yes"], ["once", "ask permanent", "cancelled"]]) {
-				expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
-				await api("POST", `${path}/messages`, { text, interactive: true });
-				await untilIdle(id);
-				expect((await transcript(id)).at(-1).content[0].text).toBe(result);
-			}
-		} finally { await api("DELETE", path); }
-	});
-
-	test("extensions and internal sends cannot use the owner's CLI approval preference", async () => {
+	test("extensions and internal sends still prompt under the default question setting", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		const path = `/sessions/${id}`;
 		try {
 			await app.sessions.send(id, { text: "warm" });
 			await untilIdle(id);
-			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).status).toBe(200);
 			for (const headers of [{ [EXTENSION_CALLER_HEADER]: "test-extension" }, { "x-pipaya-automated": "1" }, {}, null] as (Record<string, string> | null)[]) {
 				if (headers) expect((await api("POST", `${path}/messages`, { text: "ask permission", interactive: !!Object.keys(headers).length }, "test-token", headers)).status).toBe(202);
 				else await app.sessions.send(id, { text: "ask permission" });
@@ -1292,7 +1278,6 @@ describe("agent CLI sessions", () => {
 			await app.sessions.send(id, { text: "ask permission" });
 			await asked(id);
 			const first = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).status).toBe(200);
 			await app.sessions.send(id, { text: "ask permission", mode: "follow_up", origin: "peer" });
 			await api("POST", `${path}/questions/${first.toolCallId}`, { answer: "Allow" });
 			await asked(id);
@@ -1305,54 +1290,38 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", path); }
 	});
 
-	test("owner opt-in auto-approves one-time CLI permissions but never persistent grants or explicit denial", async () => {
+	for (const legacy of ["ask", "deny"]) test(`old ${legacy} cannot become an automatic grant on upgrade`, async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
 		const path = `/sessions/${id}`;
+		const db = new Database(join(dir, "db.sqlite"));
+		const key = `cli_restriction:${id}`;
+		const saved = () => db.query("SELECT data FROM settings WHERE key = ?").get(key);
 		try {
-			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
-			for (const [text, expected, policy] of [["ask permission", "yes"], ["ask permanent", "cancelled"], ["ask permission", "cancelled", "deny"]]) {
-				if (policy) expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
-				await api("POST", `${path}/messages`, { text, interactive: true });
-				await untilIdle(id);
-				expect((await transcript(id)).at(-1).content[0].text).toBe(expected);
-			}
-			expect((await api("PUT", `${path}/acp/approval`, { policy: "ask" })).json.policy).toBe("ask");
+			db.query("INSERT INTO settings (key,data) VALUES (?,?)").run(key, JSON.stringify(legacy));
+			await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" });
+			const on = { toolOverrides: { ask_user: true } };
+			const pair = await api("POST", "/pairing");
+			const phone = (await app.server.inject({ method: "POST", url: "/pairing/redeem", payload: { code: pair.json.code } })).json().token;
+			expect((await api("PATCH", path, on, phone)).status).toBe(200);
+			expect(saved()).toEqual({ data: JSON.stringify(legacy) });
+			expect((await api("PATCH", path, on, "test-token", { "x-pipaya-automated": "1" })).status).toBe(200);
+			expect((await api("PATCH", path, { toolOverrides: {} })).status).toBe(200);
+			expect(saved()).toEqual({ data: JSON.stringify(legacy) });
 			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
 			await untilIdle(id);
 			expect((await transcript(id)).at(-1).content[0].text).toBe("cancelled");
-			expect(app.bus.history({ sessionId: id, after: 0, limit: 200 }).some(e => e.type === "question_requested")).toBe(false);
+			expect((await api("PATCH", path, on)).status).toBe(200);
+			expect(saved()).toBeNull();
+			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+			await asked(id);
+			await api("POST", `${path}/abort`);
+			await untilIdle(id);
 		} finally {
+			db.close();
 			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
 			await api("DELETE", path);
 		}
 	});
-
-	test("Off retains CLI restrictions but never a grant when idle eviction replaces the agent", async () => {
-		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
-		const path = `/sessions/${id}`;
-		const sessions = app.sessions as any;
-		try {
-			await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" });
-			await api("POST", `${path}/messages`, { text: "warm" });
-			await untilIdle(id);
-			for (const policy of ["deny", "ask", "once"]) {
-				expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
-				const expected = policy === "once" ? "ask" : policy;
-				expect(sessions.store.cliRestriction(id)).toBe(expected);
-				sessions.live.get(id).lastActive = 0;
-				sessions.evictIdle();
-				expect(sessions.live.has(id)).toBe(false);
-				await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
-				await untilIdle(id);
-				expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe(expected);
-				expect((await transcript(id)).at(-1).content[0].text).toBe("cancelled");
-			}
-		} finally {
-			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
-			await api("DELETE", path);
-		}
-		expect(sessions.store.cliRestriction(id)).toBeUndefined();
-	}, 15000);
 
 	test("legacy and session opt-outs decline instead of asking or granting; restoring questions prompts again", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-codex", model: "codex1" })).json.id as string;
@@ -1407,7 +1376,7 @@ describe("agent CLI sessions", () => {
 		}
 	});
 
-	test("mandatory Always ask takes precedence over a local question opt-out and one-time grants", async () => {
+	test("mandatory Always ask takes precedence over a local question opt-out", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		const path = `/sessions/${id}`;
 		try {
@@ -1415,7 +1384,6 @@ describe("agent CLI sessions", () => {
 			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
 			await app.sessions.send(id, { text: "warm" });
 			await untilIdle(id);
-			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).json.policy).toBe("ask");
 			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
 			await asked(id);
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions[0]).toMatchObject({ permission: true, options: ["Allow"] });

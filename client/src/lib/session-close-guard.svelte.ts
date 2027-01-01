@@ -10,11 +10,31 @@ export interface CloseHoldInfo {
 
 export type CloseHoldInput = CloseHold | CloseHoldInfo | null;
 
+interface CloseTarget {
+  id: string;
+  title: string;
+  info: CloseHoldInfo | null;
+}
+
+/** A finished task is harmless. A new risk must be shown before the user can confirm it. */
+export function newCloseRisk(before: CloseHoldInfo | null, now: CloseHoldInfo | null): boolean {
+  if (!now) return false;
+  if (now.pinned && !before?.pinned) return true;
+  if ((now.scheduledCount ?? 0) > (before?.scheduledCount ?? 0)) return true;
+  return (now.hold === "working" || now.hold === "asking") && now.hold !== before?.hold;
+}
+
+/** A family snapshot is parent first, then its nested rows in close order. */
+type Lookup = CloseHoldInput | { targets: CloseTarget[] };
+type Decision = boolean | CloseTarget[];
+
 export interface CloseAsk {
   id: string;
   serverId: string;
   title: string;
-  hold: CloseHold;
+  hold: CloseHold | null;
+  targets: CloseTarget[];
+  includeChildren: boolean;
   scheduledCount: number;
   pinned: boolean;
   confirm(): void;
@@ -55,7 +75,7 @@ function normalizeHold(raw: CloseHoldInput): { hold: CloseHold; scheduledCount: 
 /**
  * Closing a tab that needs a confirmation first: a conversation still at work (closing stops that work or drops its
  * pending question), a conversation with active scheduled tasks (due runs are skipped while closed), or a pinned
- * conversation/terminal (closing unpins it, and stops a terminal's shell). Unpinned idle tabs without active schedules
+ * conversation/terminal (closing unpins it, and stops a terminal's shell). Unpinned idle tabs without nested rows or active schedules
  * close at once. One question at a time: a second close asked while the first is pending or on screen is refused rather
  * than queued behind it.
  */
@@ -65,27 +85,27 @@ export class SessionCloseGuard {
   private pending: { id: string; serverId: string; cancelled: boolean } | null = null;
 
   constructor(
-    private readonly holdOf: (id: string, serverId: string) => CloseHoldInput | Promise<CloseHoldInput>,
+    private readonly holdOf: (id: string, serverId: string) => Lookup | Promise<Lookup>,
     private readonly titleOf: (id: string, serverId: string) => string,
   ) {}
 
-  /** Resolves true when `id` on `serverId` may close now (no confirmation needed, or the user confirmed). */
-  request(id: string, serverId: string): Promise<boolean> {
+  /** false cancels, true closes one tab as usual, an array closes only the named, confirmed conversations. */
+  request(id: string, serverId: string): Promise<Decision> {
     if (this.ask || this.pending) return Promise.resolve(false);
-    let raw: CloseHoldInput | Promise<CloseHoldInput>;
+    let raw: Lookup | Promise<Lookup>;
     try {
       raw = this.holdOf(id, serverId);
     } catch {
       return Promise.resolve(false);
     }
-    if (raw && typeof (raw as PromiseLike<CloseHoldInput>).then === "function") {
+    if (raw && typeof (raw as PromiseLike<Lookup>).then === "function") {
       const token = { id, serverId, cancelled: false };
       this.pending = token;
       return Promise.resolve(raw).then(
         (resolved) => {
           if (this.pending === token) this.pending = null;
           if (token.cancelled || this.ask) return false;
-          return this.prompt(id, serverId, normalizeHold(resolved));
+          return this.prompt(id, serverId, resolved);
         },
         () => {
           if (this.pending === token) this.pending = null;
@@ -93,18 +113,17 @@ export class SessionCloseGuard {
         },
       );
     }
-    return this.prompt(id, serverId, normalizeHold(raw as CloseHoldInput));
+    return this.prompt(id, serverId, raw as Lookup);
   }
 
-  private prompt(
-    id: string,
-    serverId: string,
-    info: { hold: CloseHold; scheduledCount: number; pinned: boolean } | null,
-  ): Promise<boolean> {
-    if (!info) return Promise.resolve(true);
+  private prompt(id: string, serverId: string, raw: Lookup): Promise<Decision> {
+    if (!raw) return Promise.resolve(true);
+    const group = typeof raw === "object" && "targets" in raw;
+    const targets = group ? raw.targets : [];
+    const info = normalizeHold(group ? targets[0]!.info : raw);
     return new Promise((resolve) => {
       let settled = false;
-      const done = (ok: boolean) => {
+      const done = (ok: Decision) => {
         if (settled) return;
         settled = true;
         this.ask = null;
@@ -113,11 +132,13 @@ export class SessionCloseGuard {
       this.ask = {
         id,
         serverId,
-        title: this.titleOf(id, serverId),
-        hold: info.hold,
-        scheduledCount: info.scheduledCount,
-        pinned: info.pinned,
-        confirm: () => done(true),
+        title: targets[0]?.title ?? this.titleOf(id, serverId),
+        hold: info?.hold ?? null,
+        scheduledCount: info?.scheduledCount ?? 0,
+        pinned: info?.pinned ?? false,
+        targets,
+        includeChildren: true,
+        confirm: () => done(group ? (this.ask?.includeChildren ? targets : targets.slice(0, 1)) : true),
         cancel: () => done(false),
       };
     });
@@ -132,6 +153,6 @@ export class SessionCloseGuard {
   /** Cancel a pending confirmation when its target tab was already closed or deleted elsewhere. */
   cancelTarget(serverId: string, id: string): void {
     if (this.pending?.serverId === serverId && this.pending.id === id) this.pending.cancelled = true;
-    if (this.ask?.serverId === serverId && this.ask.id === id) this.ask.cancel();
+    if (this.ask?.serverId === serverId && (this.ask.id === id || this.ask.targets.some((x) => x.id === id))) this.ask.cancel();
   }
 }

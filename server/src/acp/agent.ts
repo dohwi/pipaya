@@ -225,19 +225,6 @@ export class AcpAgent {
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
-	/** Only the grant is connection-local. New agents restore the chat's restriction. */
-	private approval?: "ask" | "deny" | "once";
-	get explicitAsk() { return this.approval === "ask"; }
-	get cliApproval() {
-		if (this.approval === "deny") return "deny";
-		return this.ready && this.rpc && !this.rpc.dead && this.approval === "once" ? "once" : "ask";
-	}
-	restoreCliRestriction(value: "ask" | "deny") { this.approval = value; }
-	setCliApproval(value: "ask" | "deny" | "once", persist: (restriction: "ask" | "deny") => void) {
-		if (!this.ready || !this.rpc || this.rpc.dead) throw conflict("the agent CLI is not open anymore");
-		persist(value === "once" ? "ask" : value);
-		this.approval = value;
-	}
 	private modeOption?: string;
 	/** The CLI's own permission mode, and its separate plan switch (Codex `collaboration_mode`) when it has one. */
 	private permissionMode: string | null = null;
@@ -823,8 +810,6 @@ export class AcpAgent {
 		return fresh;
 	}
 	private async connectOnce(cursor?: ImportCursor): Promise<AcpConnection> {
-		// Reconnect may drop a grant, never an explicit restriction back to automatic.
-		if (this.approval === "once") this.approval = "ask";
 		// The run this start belongs to: it may be stopped, and another one begin, while the start is still being torn down.
 		const run = this.controller?.signal;
 		// A failed/cancelled connection can have a subprocess still winding down.
