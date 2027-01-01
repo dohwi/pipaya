@@ -854,6 +854,25 @@ describe("tools", () => {
 		} finally { await api("POST", `${path}/abort`); await untilIdle(id); }
 	});
 
+	test("queue IDs survive snapshots and cancellation targets only the selected duplicate", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		const row = { mode: "follow_up", text: "same" };
+		const status = async () => (await api("GET", `${path}/status`)).json;
+		try {
+			await api("POST", `${path}/messages`, { text: "!bash sleep 30" });
+			for (let i = 0; i < 100 && !(await status()).pendingToolCalls.length; i++) await Bun.sleep(25);
+			for (const clientRequestId of ["A", "B"]) expect((await api("POST", `${path}/messages`, { ...row, clientRequestId })).status).toBe(202);
+			expect((await status()).queuedMessages.map((m: any) => m.clientRequestId)).toEqual(["A", "B"]);
+			const cancel = async () => (await api("POST", `${path}/queue/cancel`, { ...row, clientRequestId: "B" })).json.cancelled;
+			expect(await cancel()).toBe(true);
+			expect(await cancel()).toBe(false);
+			expect((await status()).queuedMessages).toEqual([{ ...row, clientRequestId: "A" }]);
+			const event = await collectSse(`${path}/events?after=0&types=message_dequeued`, ev => ev.length > 0);
+			expect(event[0]?.data).toMatchObject({ ...row, clientRequestId: "B" });
+		} finally { await api("POST", `${path}/abort`); await untilIdle(id); }
+	});
+
 	test("stopping a run drops what was queued for it; nothing rides along with the next message", async () => {
 		const id = (await api("POST", "/sessions", {})).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "!bash sleep 30" });

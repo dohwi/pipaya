@@ -1059,7 +1059,7 @@ export class Api {
 	/** Plan limits of the subscriptions signed in through the pi SDK (`agent` is the provider id). A server from before it answers 404. */
 	providerUsage = (refresh = false) => this.req<{ quotas: AccountLimits[] }>("GET", refresh ? "/providers/usage?refresh=1" : "/providers/usage", undefined, undefined, 30_000).then(result => result.quotas);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
-	cliApproval = (id: string, policy?: "ask" | "deny" | "once") => this.req<{ policy: "ask" | "deny" | "once" }>(policy ? "PUT" : "GET", `/sessions/${encodeURIComponent(id)}/acp/approval`, policy ? { policy } : undefined);
+	cliApproval = (id: string, policy?: "ask" | "deny" | "once") => this.req<{ policy: "ask" | "deny" | "once"; muted?: boolean }>(policy ? "PUT" : "GET", `/sessions/${encodeURIComponent(id)}/acp/approval`, policy ? { policy } : undefined);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
 	prepareAcp = (provider: string, model: string, cwd: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare", { provider, model, cwd });
@@ -1301,8 +1301,8 @@ export class Api {
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);
 	changeQueued = (id: string, mode: "steer" | "follow_up", text: string, patch: { replacement: string } | { swap: string } | { target: "steer" | "follow_up" }) =>
 		this.req<{ changed: boolean }>("POST", `/sessions/${id}/queue/change`, { mode, text, ...patch });
-	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
-		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
+	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean, clientRequestId?: string) =>
+		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, clientRequestId, ...(deferred !== undefined ? { deferred } : {}) });
 	queueDraft = (id: string, draft: number) =>
 		this.req<{ text: string; images: ImageBlock[]; files: UploadFile[] }>("GET", `/sessions/${id}/queue/drafts/${draft}`);
 	ackQueueDraft = (id: string, draft: number) =>
@@ -1345,7 +1345,7 @@ export class Api {
 
 	/** Pending questions; `sessionId` narrows them to one conversation (a server that ignores it sends all, callers filter). */
 	questions = (sessionId?: string) =>
-		this.req<{ questions: Question[] }>("GET", sessionId ? `/questions?sessionId=${encodeURIComponent(sessionId)}` : "/questions").then((r) => r.questions).catch(() => [] as Question[]);
+		this.req<{ questions: Question[] }>("GET", sessionId ? `/questions?sessionId=${encodeURIComponent(sessionId)}` : "/questions").then((r) => r.questions);
 	/** null (alone or in the list): the user leaves that question to the agent. */
 	answer = (sessionId: string, toolCallId: string, answer: string | null | (string | null)[], requestedAt?: number) =>
 		this.req<{ ok: boolean }>("POST", `/sessions/${sessionId}/questions/${encodeURIComponent(toolCallId)}`, Array.isArray(answer) ? { answers: answer, requestedAt } : { answer, requestedAt });

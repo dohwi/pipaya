@@ -51,9 +51,9 @@ A stop sends `session/cancel` and ends the run after at most 0.5 seconds, whethe
 
 A running CLI cannot change its working folder. A requested move waits in `live.acpMove` until the run ends normally.
 
-`SessionManager` records the authenticated composer source and Off opt-in on each in-memory CLI prompt. It selects that source on consumption, carries it only to the same prompt’s account-switch retry, and rechecks the current mode at permission time. Queued peers cannot inherit the owner’s grant. Server mutations keep their separate run-wide checks.
+`SessionManager` records the authenticated composer source and Off opt-in on each in-memory CLI prompt. It selects that source on consumption, carries it only to the same prompt’s account-switch retry, and rechecks the current mode at permission time. Queued peers cannot inherit the owner’s grant. Question guidance also follows each consumed prompt, independently of authorization. Server mutations keep their separate run-wide checks.
 
-CLI Deny and explicit Ask take precedence over Off. Reconnecting resets a connection-local grant to Ask. If an ordinary ACP request would need a question but `ask_user` is disabled, refuse it without opening a card; muting is not authorization. Always ask remains mandatory. Only plain one-time grants can be automatic. Unattended schedules, verified bridge tools and linked skill reads retain their own checks.
+CLI Deny and explicit Ask take precedence over Off. Reconnecting resets a connection-local grant to Ask. A tool preference change retires a lease only if its effective bridge catalog changed; extension reloads still retire leases even when the names match. If an ordinary ACP request would need a question but `ask_user` is disabled, refuse it without opening a card; muting is not authorization. Always ask remains mandatory. Only plain one-time grants can be automatic. Unattended schedules, verified bridge tools and linked skill reads retain their own checks.
 
 ## The bridge
 

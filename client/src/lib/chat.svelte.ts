@@ -4,7 +4,7 @@ import { parseQueued, parseRetrying, type QueuedState, type RetryState } from ".
 import { errorText, ApiError, type Api, type StoredMessage } from "./api";
 import { uid } from "./format";
 import { learnTokens, SpeedMeter } from "./output-speed";
-import { applyQueueEvent, deliveredIndex } from "./queue";
+import { applyQueueEvent, deliveredIndex, type QueuedItem } from "./queue";
 import { localizeError } from "./ko-error";
 import { LocalizedError, msg, t } from "./i18n";
 import type {
@@ -38,6 +38,8 @@ import type {
  * user took it back out of the queue (the input takes it without the "stopped" notice).
  */
 export type Outgoing = {
+	clientRequestId?: string;
+	mode?: QueuedItem["mode"];
 	interactive?: boolean;
 	text: string;
 	images: ImageBlock[];
@@ -222,6 +224,35 @@ const FRESH_MS = 10_000;
  */
 const LOAD_TIMEOUT_MS = 30_000;
 
+/** ACP adapters may reuse an ID on the next turn. Only the latest occurrence owns the wire ID.
+ * Move earlier results with their cards, including across a history page boundary. */
+function archiveCall(items: ChatItem[], tools: Record<string, ToolRun>, id: string, before = items.length) {
+	const previous = tools[id];
+	if (!previous || (previous.state !== "done" && previous.state !== "error" && previous.state !== "skipped")) return;
+	for (let i = before - 1; i >= 0; i--) {
+		const item = items[i]!;
+		if (item.kind !== "assistant" || item.seq === null) continue;
+		const block = item.blocks.find(b => b.type === "tool" && b.id === id);
+		if (block?.type !== "tool") continue;
+		const key = `\0history:${item.seq}:${id}`;
+		block.id = key;
+		tools[key] = previous;
+		previous.originalCallId = id;
+		delete tools[id];
+		return;
+	}
+}
+
+function prependTools(earlier: ChatItem[], tools: Record<string, ToolRun>, later: ChatItem[], current: Record<string, ToolRun>) {
+	const ids = new Set(Object.keys(tools));
+	for (const item of later) {
+		if (!ids.size) break;
+		if (item.kind !== "assistant") continue;
+		for (const block of item.blocks) if (block.type === "tool" && ids.delete(block.id)) archiveCall(earlier, tools, block.id);
+	}
+	return { ...tools, ...current };
+}
+
 /**
  * Transcript + live state for one session. Persisted messages come from REST; SSE events keep it current.
  * Events that arrive while a (re)load is in flight are buffered and replayed afterwards; `seq` de-duplicates.
@@ -241,12 +272,12 @@ export class ChatState {
 	private readonly toolPositions = new Map<string, { item: number; block: number }>();
 	tools = $state<Record<string, ToolRun>>({});
 	/** `deferred`: the server holds it until the run ends (a /compact and what was queued behind it), so it outlives run_finished. */
-	queued = $state<{ mode: "steer" | "follow_up"; text: string; deferred?: boolean }[]>([]);
+	queued = $state<QueuedItem[]>([]);
 	/** Messages sent while a compaction runs: held here and sent as soon as it ends (shown as queued). */
 	held = $state<Outgoing[]>([]);
 	/**
 	 * What this client queued (steer / follow_up) and the server has not delivered yet, with its pictures and files, so a
-	 * stop that drops it (`message_dequeued` reason stopped) can hand it back instead of losing it. Matched by text.
+	 * stop that drops it (`message_dequeued` reason stopped) can hand it back instead of losing it. Matched by request ID, or by mode and text with older servers.
 	 */
 	mine: Outgoing[] = [];
 	/**
@@ -275,12 +306,17 @@ export class ChatState {
 		if (this.held.length) this.restored.push(...this.held.splice(0));
 	}
 	/** The pictures of a waiting message sent from here (none for one from elsewhere: only its text is known). */
-	ownImages(text: string): ImageBlock[] {
-		return (this.held.find((m) => m.text === text) ?? this.mine.find((m) => m.text === text))?.images ?? [];
+	queuedDraft(item: QueuedItem): Outgoing | undefined {
+		if (item.clientRequestId) return this.mine.find(m => m.clientRequestId === item.clientRequestId);
+		return this.mine.find(m => m.text === item.text && (!m.mode || m.mode === item.mode));
+	}
+	ownImages(item: QueuedItem): ImageBlock[] {
+		const held = item.mode === "follow_up" && !item.deferred ? this.held.find(m => m.clientRequestId === item.clientRequestId && m.text === item.text) : undefined;
+		return (held ?? this.queuedDraft(item))?.images ?? [];
 	}
 	/** Everything waiting for delivery: held messages first (they go out first), then the server's queue. */
-	get waiting(): { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[] {
-		return [...this.held.map((h) => ({ mode: "follow_up" as const, text: h.text })), ...this.queued];
+	get waiting(): QueuedItem[] {
+		return [...this.held.map((h) => ({ mode: "follow_up" as const, text: h.text, ...(h.clientRequestId ? { clientRequestId: h.clientRequestId } : {}) })), ...this.queued];
 	}
 	running = $state(false);
 	/** True once the server confirmed this session is idle (via load/catchUp snapshot or run_finished), cleared while a run or standalone prompt is starting. */
@@ -539,8 +575,8 @@ export class ChatState {
 		this.loadingEarlier = this.earlierFailed = false;
 		this.firstSeq = view.firstSeq;
 		this.hasEarlier = view.hasEarlier;
+		this.tools = prependTools(view.items, view.tools, this.items, this.tools);
 		this.items = [...view.items, ...this.items];
-		this.tools = { ...view.tools, ...this.tools };
 		// Keep ownership of any in-flight deferred reads after the window disappears.
 		view.joined = { chat: this, token: this.token };
 		this.toolPositions.clear();
@@ -624,9 +660,9 @@ export class ChatState {
 			const tools: Record<string, ToolRun> = {};
 			for (const row of msgs) this.ingest(items, tools, row);
 			beforeInsert?.(); // the reader may have moved while the page was on its way: measure now, not when the request left
+			this.tools = prependTools(items, tools, this.items, this.tools);
 			this.items = [...items, ...this.items];
 			this.toolPositions.clear();
-			this.tools = { ...tools, ...this.tools };
 			if (msgs.length) this.firstSeq = msgs[0]!.seq;
 			this.hasEarlier = msgs.length > 0 && this.firstSeq > 0;
 			this.earlierRevision++;
@@ -652,12 +688,13 @@ export class ChatState {
 	private queueSnapshot(st: SessionDetail["status"]) {
 		this.queueCursor = st.queueCursor ?? 0;
 		this.queueRecovery = st.queueRecovery;
-		this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+		this.queued = (st.queuedMessages ?? []).map(q => ({ ...q }));
 	}
 	private queueEvent(e: PipayaEvent, type: string = e.type, data = e.data) {
-		if (e.id > 0 && e.id <= this.queueCursor) return;
+		if (e.id > 0 && e.id <= this.queueCursor) return false;
 		if (e.id > 0) this.queueCursor = e.id;
 		this.queued = applyQueueEvent(this.queued, type, data);
+		return true;
 	}
 	/** A run can change while disconnected without a visible idle transition. Older servers omit this. */
 	runId?: string;
@@ -1024,7 +1061,9 @@ export class ChatState {
 		if (m.role === "user") {
 			items.push({ kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? ts, ...userFields(m) });
 		} else if (m.role === "assistant") {
-			items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, ...assistantFields(m) });
+			const fields = assistantFields(m);
+			for (const block of fields.blocks) if (block.type === "tool") archiveCall(items, tools, block.id);
+			items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, ...fields });
 		} else if (m.role === "toolResult") {
 			const run = toolRunFrom(m);
 			if (deferredTextBytes) {
@@ -1047,9 +1086,9 @@ export class ChatState {
 		try {
 			const [row] = await this.api.messagesAfter(this.id, seq - 1, 1);
 			const owner = this.joined?.chat ?? this;
-			if (owner.tools[id] !== run || (this.joined?.token ?? token) !== owner.token) return;
+			if ((owner.tools[id] !== run && !Object.values(owner.tools).includes(run)) || (this.joined?.token ?? token) !== owner.token) return;
 			const m = row?.message;
-			if (row?.seq !== seq || m?.role !== "toolResult" || m.toolCallId !== id || m.toolName !== run.toolName
+			if (row?.seq !== seq || m?.role !== "toolResult" || m.toolCallId !== (run.originalCallId ?? id) || m.toolName !== run.toolName
 				|| m.timestamp !== run.endedAt || m.content.length !== 1 || m.content[0]?.type !== "text") {
 				throw new Error("tool result changed");
 			}
@@ -1057,7 +1096,7 @@ export class ChatState {
 			delete run.deferredText;
 		} finally {
 			// Includes failed and superseded requests. Do not leave a surviving card stuck on loading.
-			if (this.tools[id] === run && run.deferredText === body) body.status = "error";
+			if (run.deferredText === body) body.status = "error";
 		}
 	}
 
@@ -1530,7 +1569,7 @@ export class ChatState {
 				}
 				this.giveBack();
 				// Only what the server still holds for after the run can be delivered later.
-				this.mine = this.mine.filter((m) => m.pending || this.queued.some((q) => q.text === m.text));
+				this.mine = this.mine.filter((m) => m.pending || this.queued.some(q => q.clientRequestId ? q.clientRequestId === m.clientRequestId : q.text === m.text));
 				const limit = this.pendingLimit;
 				this.pendingLimit = undefined;
 				// Legacy limit aborts discarded the provider stub. Keep a new server's retryable error instead.
@@ -1585,9 +1624,10 @@ export class ChatState {
 				if (d.reset) this.mine = this.mine.filter(m => m.pending);
 				break;
 			case "queue_changed": {
-				const own = this.mine.find(m => m.text === d.text);
+				if (!this.queueEvent(e)) break;
+				const own = this.queuedDraft(d);
 				if (own && typeof d.replacement === "string") { own.text = d.replacement; own.reply = null; own.replyBody = undefined; }
-				this.queueEvent(e);
+				if (own && d.target) own.mode = d.target;
 				break;
 			}
 			case "message_queued":
@@ -1595,9 +1635,10 @@ export class ChatState {
 				break;
 
 			case "message_dequeued": {
-				this.queueEvent(e);
-				const i = this.mine.findIndex((m) => m.text === d.text);
-				if (i < 0) break;
+				if (!this.queueEvent(e)) break;
+				const draft = this.queuedDraft(d);
+				if (!draft) break;
+				const i = this.mine.indexOf(draft);
 				const [m] = this.mine.splice(i, 1);
 				// Dropped by a stop (not taken back by hand, which refills the input itself): give it back.
 				if (d.reason === "stopped") {
@@ -1638,8 +1679,9 @@ export class ChatState {
 				}
 				if (m.role === "user") {
 					if (!this.running) this.settled = false;
-					this.queueEvent(e, "delivered", { text: textOf(m.content) });
-					const mi = deliveredIndex(this.mine.map((x) => ({ mode: "", text: x.text })), textOf(m.content));
+					const text = textOf(m.content);
+					const fresh = this.queueEvent(e, "delivered", { text, clientRequestId: d.clientRequestId });
+					const mi = fresh ? deliveredIndex(this.mine, text, d.clientRequestId) : -1;
 					if (mi >= 0) {
 						const [delivered] = this.mine.splice(mi, 1);
 						// Promote a deferred follow-up (e.g. queued behind /compact) to activePrompt so early
@@ -1671,6 +1713,7 @@ export class ChatState {
 					learnTokens(fields);
 					this.startMeter();
 					const item = s ? index : this.items.length;
+					for (const block of fields.blocks) if (block.type === "tool") archiveCall(this.items, this.tools, block.id, item);
 					if (s) Object.assign(s, fields, { seq, streaming: false });
 					else this.items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, fresh: true, ...fields });
 					// An adapter may reuse a call ID in another turn. Always prefer the newest card.
@@ -1697,6 +1740,8 @@ export class ChatState {
 			}
 
 			case "question_requested":
+				if (d.requestedAt && (this.tools[d.toolCallId]?.question?.requestedAt ?? 0) > d.requestedAt) break;
+				if (d.requestedAt && (this.tools[d.toolCallId]?.endedAt ?? 0) >= d.requestedAt) break;
 				this.clearSuggestions();
 				this.tools[d.toolCallId] = {
 					...this.tools[d.toolCallId],
@@ -1707,7 +1752,10 @@ export class ChatState {
 				break;
 
 			case "question_resolved": {
-				const { question: _asked, ...prev } = this.tools[d.toolCallId] ?? { output: "" };
+				const current = this.tools[d.toolCallId];
+				if (current?.state !== "awaiting_input") break;
+				if (d.requestedAt && current.question?.requestedAt !== d.requestedAt) break;
+				const { question: _asked, ...prev } = current;
 				this.tools[d.toolCallId] = { ...prev, state: "running" } as ToolRun;
 				break;
 			}
@@ -1743,7 +1791,7 @@ export class ChatState {
 					images: imagesOf(d.result?.content),
 					details: d.result?.details,
 					durationMs: d.durationMs ?? prev?.durationMs,
-					endedAt: prev?.resultSeq !== undefined ? prev.endedAt : Date.now(),
+					endedAt: prev?.resultSeq !== undefined ? prev.endedAt : e.ts || Date.now(),
 				};
 				break;
 			}

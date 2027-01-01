@@ -164,7 +164,7 @@ export function applyLiveEvent(d: LinkData, e: PipayaEvent): void {
 			break;
 		case "message_end": {
 			const m = (e.data as { message?: { role?: string; content?: unknown } } | null)?.message;
-			if (m?.role === "user" && (d.queued[sid] || queueReads.get(d)?.has(sid))) queue(d, sid, e, "delivered", { text: textOf(m.content) });
+			if (m?.role === "user" && (d.queued[sid] || queueReads.get(d)?.has(sid))) queue(d, sid, e, "delivered", { text: textOf(m.content), clientRequestId: e.data?.clientRequestId });
 			break;
 		}
 		case "tool_execution_start":

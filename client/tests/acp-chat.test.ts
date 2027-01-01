@@ -269,3 +269,48 @@ test("buffered tool completion replaces deferred text even when message_end is a
 	chat.rollbackToSeq(4);
 	expect(chat.tools.large).toBeUndefined();
 });
+
+for (const reload of [false, true]) test(`reused permission ID keeps the previous result and only one question, reload=${reload}`, async () => {
+	const call = { role: "assistant", content: [{ type: "toolCall", id: "p", name: "bash", arguments: {} }] };
+	const rows = [call, { role: "toolResult", toolName: "bash", toolCallId: "p", content: [{ type: "text", text: "old result" }] }, { role: "user", content: "next" }, call].map((message, seq) => ({ message, seq }));
+	const question = { toolCallId: "p", sessionId: "s", question: "Second?", requestedAt: 20, permission: true };
+	const chat = new ChatState("s", {
+		getSession: async () => ({ runtime: "acp", status: { running: true, pendingToolCalls: ["p"] }, chat: { questions: [question], hasEntries: false, hasCheckpoints: false } }),
+		tailMessages: async () => rows,
+	} as unknown as Api);
+	if (reload) await chat.load();
+	else {
+		for (const row of rows) chat.apply(event("message_end", row));
+		chat.apply(event("question_requested", question));
+	}
+	chat.apply(event("question_requested", { ...question, requestedAt: 10 }));
+	chat.apply(event("question_resolved", { toolCallId: "p", requestedAt: 10 }));
+	const ids = chat.items.flatMap(i => i.kind === "assistant" ? i.blocks.flatMap(b => b.type === "tool" ? [b.id] : []) : []);
+	expect(ids).toHaveLength(2);
+	expect(chat.tools[ids[0]!]).toMatchObject({ state: "done", output: "old result" });
+	expect(chat.tools.p?.question?.requestedAt).toBe(20);
+	expect(chat.unattachedQuestions).toEqual([]);
+	chat.dispose();
+});
+
+test("a completed result is not reopened by late question events", () => {
+	const chat = new ChatState("s", {} as Api);
+	const serverTime = Date.now() + 60_000;
+	const request = { toolCallId: "x", requestedAt: serverTime, question: "Old?" };
+	chat.apply(event("question_requested", request));
+	chat.apply({ ...event("tool_execution_end", { toolCallId: "x", result: { content: [{ type: "text", text: "finished" }] } }), ts: serverTime + 1 });
+	chat.apply(event("question_resolved", request));
+	chat.apply(event("question_requested", request));
+	expect(chat.tools.x?.state).toBe("done");
+	chat.dispose();
+});
+
+test("a failed legacy question fetch retains the existing pending request", async () => {
+	const api = { getSession: async () => ({ status: { ...snapshot().status, running: true, pendingQuestions: 1 } }), tailMessages: async () => [], questions: async () => { throw Error("offline"); } };
+	const chat = new ChatState("s", api as unknown as Api);
+	chat.apply(event("question_requested", { toolCallId: "x", question: "Still there?" }));
+	await chat.load();
+	expect(chat.tools.x?.question?.question).toBe("Still there?");
+	expect(chat.loadError).toContain("offline");
+	chat.dispose();
+});

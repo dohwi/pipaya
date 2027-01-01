@@ -78,7 +78,7 @@ export interface SessionStatus {
 	queueCursor: number;
 	queueRecovery?: import("./queue-drafts.ts").RecoveryHead;
 	/** Texts still waiting in the steer / follow-up queues, so a client that reloads can show them again. */
-	queuedMessages: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
+	queuedMessages: { clientRequestId?: string; mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 	lastError: string | null;
 	/** A manual or automatic compaction is writing its summary. */
 	compacting: boolean;
@@ -142,6 +142,8 @@ export interface Live {
 	origin: RunOrigin;
 	/** Guidance only. The consumed prompt may differ from the run that owns notifications. */
 	promptOrigin?: RunOrigin;
+	/** Guidance only, never use for authorization. */
+	directPrompt?: boolean;
 	/** Only an interactive client prompt can initiate a session management confirmation. */
 	clientPrompt?: boolean;
 	/**

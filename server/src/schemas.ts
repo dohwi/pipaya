@@ -100,7 +100,7 @@ export const SessionStatus = Type.Object({
 	streamingMessage: Type.Unknown({ description: "Partial assistant message while a run is streaming, else null. Lets late joiners catch up." }),
 	queued: Type.Boolean(),
 	queueCursor: Type.Integer({ description: "Last event id included in the queue snapshot" }),
-	queuedMessages: Type.Array(Type.Object({ mode: Type.Union([Type.Literal("steer"), Type.Literal("follow_up")]), text: Type.String(), deferred: Type.Optional(Type.Boolean({ description: "Held by the server until the run ends (a /compact and what was queued after it); kept when the run finishes" })) }), { description: "Messages still waiting in the steer / follow_up queues" }),
+	queuedMessages: Type.Array(Type.Object({ clientRequestId: Type.Optional(Type.String()), mode: Type.Union([Type.Literal("steer"), Type.Literal("follow_up")]), text: Type.String(), deferred: Type.Optional(Type.Boolean({ description: "Held by the server until the run ends (a /compact and what was queued after it); kept when the run finishes" })) }), { description: "Messages still waiting in the steer / follow_up queues" }),
 	lastError: Nullable(Type.String()),
 	compacting: Type.Boolean({ description: "A manual or automatic compaction is writing its summary" }),
 	followUpSuggestions: Type.Optional(Type.Array(Type.String(), { description: "System-model suggested follow-up prompts for the latest completed reply" })),
@@ -373,6 +373,7 @@ export const RewindResult = Type.Object({
 // ── Messages ────────────────────────────────────────────────────────────────
 
 export const CancelQueuedBody = Type.Object({
+	clientRequestId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 	mode: Type.Union([Type.Literal("steer"), Type.Literal("follow_up")]),
 	text: Type.String({ maxLength: 1_000_000 }),
 	deferred: Type.Optional(Type.Boolean({ description: "Take back an item the server holds until the run ends (a /compact and what was queued after it). Absent: the first match in either place" })),
@@ -836,6 +837,7 @@ export const EVENTS: EventDef[] = [
 		description: "A question was answered or its run was aborted",
 		data: Type.Object({
 			toolCallId: Type.String(),
+			requestedAt: Type.Optional(Type.Number()),
 			answered: Type.Boolean(),
 			source: Type.Union([Type.Literal("user"), Type.Literal("abort")]),
 		}),
@@ -850,19 +852,19 @@ export const EVENTS: EventDef[] = [
 		type: "queue_changed",
 		persisted: true,
 		description: "An undelivered user message was edited or swapped with its neighbour",
-		data: Type.Object({ mode: Type.String(), text: Type.String(), replacement: Type.Optional(Type.String()), swap: Type.Optional(Type.String()), target: Type.Optional(Type.String()) }),
+		data: Type.Object({ clientRequestId: Type.Optional(Type.String()), mode: Type.String(), text: Type.String(), replacement: Type.Optional(Type.String()), swap: Type.Optional(Type.String()), target: Type.Optional(Type.String()) }),
 	},
 	{
 		type: "message_queued",
 		persisted: true,
 		description: "A steer or follow_up message was accepted during a run. `deferred`: the server holds it until the run ends (a command, or a message queued behind one)",
-		data: Type.Object({ mode: Type.String(), text: Type.String(), deferred: Type.Optional(Type.Boolean()) }),
+		data: Type.Object({ clientRequestId: Type.Optional(Type.String()), mode: Type.String(), text: Type.String(), deferred: Type.Optional(Type.Boolean()) }),
 	},
 	{
 		type: "message_dequeued",
 		persisted: true,
 		description: "A queued steer or follow_up message was cancelled before it was delivered. `reason` stopped: the run it waited for was stopped, which drops everything still queued (the client that queued it may hand it back to its input)",
-		data: Type.Object({ mode: Type.String(), text: Type.String(), deferred: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.Literal("stopped")) }),
+		data: Type.Object({ clientRequestId: Type.Optional(Type.String()), mode: Type.String(), text: Type.String(), deferred: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.Literal("stopped")) }),
 	},
 	{
 		type: "provider_updated",
