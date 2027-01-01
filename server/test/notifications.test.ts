@@ -213,6 +213,22 @@ describe("notification policy", () => {
     service.send("a", { title: "again", sessionId: "s1", key: "k2", kind: "task_completed" }); await pause();
     bus.publish("s1", "run_started", {}); await pause(); expect(cleared).toEqual(["s1"]);
   });
+  test("a backgrounded phone clears nothing; a split view withdraws only the pane in front, and switching withdraws the other", async () => {
+    const cleared: string[] = [];
+    const { service } = setup({ fcm: { send: async () => "sent", clear: async (token, sid) => { cleared.push(`${token}:${sid}`); return "sent"; } } });
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "p" });
+    for (const sid of ["s1", "s2"]) service.send("a", { title: "done", sessionId: sid, kind: "task_completed" });
+    await pause();
+    // The app went to the background: its last report still lists both sessions, but nothing was read, so the shade is left alone.
+    service.heartbeat("phone", { platform: "android", focused: false, enabled: true, visibleSessionIds: ["s1", "s2"] });
+    await pause(); expect(cleared).toEqual([]);
+    // A split view on another device: both chats are on screen, only the pane in front has been read.
+    service.heartbeat("pc", { platform: "desktop", focused: true, enabled: true, visibleSessionIds: ["s1", "s2"], activeSessionId: "s1" });
+    await pause(); expect(cleared).toEqual(["p:s1"]);
+    // Switching to the other pane reads that one instead.
+    service.heartbeat("pc", { platform: "desktop", focused: true, enabled: true, visibleSessionIds: ["s1", "s2"], activeSessionId: "s2" });
+    await pause(); expect(cleared).toEqual(["p:s1", "p:s2"]);
+  });
   test("a phone that can be pushed is pushed at once, not after waiting for a local notification it may be too frozen to show", async () => {
     const sent: string[] = []; const { service, events } = setup({ fcm: { send: async token => { sent.push(token); return "sent"; } } });
     service.heartbeat("phone", presence("android"), { provider: "fcm", token: "phone" });

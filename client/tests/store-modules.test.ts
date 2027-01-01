@@ -235,7 +235,19 @@ describe("store/wake", () => {
       for (const fn of winListeners.get("pageshow") ?? []) fn();
       expect(returns.slice(6)).toEqual([true, false]);
 
+      // Android's keyboard shell can keep the DOM focused and visible throughout a real pause.
+      const shell = window as Window & { __pipayaForeground?: boolean };
+      shell.__pipayaForeground = false;
+      for (const fn of winListeners.get("pipaya:foreground") ?? []) fn();
+      t += LONG_AWAY_MS;
+      for (const fn of winListeners.get("focus") ?? []) fn();
+      expect(returns).toHaveLength(8);
+      shell.__pipayaForeground = true;
+      for (const fn of winListeners.get("pipaya:foreground") ?? []) fn();
+      expect(returns.slice(8)).toEqual([true]);
+      expect(calls.at(-1)).toBe(true);
       stop();
+      expect(winListeners.get("pipaya:foreground")?.size).toBe(0);
       expect(winListeners.get("pagehide")?.size).toBe(0);
       expect(winListeners.get("focus")?.size).toBe(0);
       expect(docListeners.get("visibilitychange")?.size).toBe(0);

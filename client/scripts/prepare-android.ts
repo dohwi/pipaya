@@ -79,6 +79,27 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 
 class MainActivity : TauriActivity() {
+  // FocusKeepingShell masks window blur for the keyboard. Reading a chat requires real activity focus.
+  private var page: WebView? = null
+  private var resumed = false
+  private fun reportForeground(focused: Boolean = hasWindowFocus()) {
+    val front = resumed && focused
+    page?.evaluateJavascript(
+      "if(window.__pipayaForeground!==$front){window.__pipayaForeground=$front;window.dispatchEvent(new Event('pipaya:foreground'))}", null)
+  }
+
+  override fun onPause() {
+    resumed = false
+    reportForeground()
+    super.onPause()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    resumed = true
+    reportForeground()
+  }
+
   /** The WebView's pending microphone request, answered once the user has chosen in the Android dialog. */
   private var micRequest: PermissionRequest? = null
   /** The soft keyboard is on screen, as the window insets last reported. */
@@ -132,6 +153,8 @@ class MainActivity : TauriActivity() {
   private fun onWebView(web: WebView) {
     wrapInFocusKeepingShell(web)
     attachMicrophonePermission(web)
+    page = web
+    reportForeground()
   }
 
   /** Moves the WebView into the shell (once: a WebView already in one is left alone). */
@@ -191,6 +214,12 @@ class MainActivity : TauriActivity() {
     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean =
       base?.onConsoleMessage(consoleMessage) ?: super.onConsoleMessage(consoleMessage)
 
+    override fun onProgressChanged(view: WebView, newProgress: Int) {
+      if (base != null) base.onProgressChanged(view, newProgress) else super.onProgressChanged(view, newProgress)
+      // A new document loses the previous page's flag, even when the window never lost focus.
+      if (newProgress == 100) reportForeground()
+    }
+
     override fun onReceivedTitle(view: WebView, title: String?) {
       if (base != null) base.onReceivedTitle(view, title) else super.onReceivedTitle(view, title)
     }
@@ -228,6 +257,7 @@ class MainActivity : TauriActivity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     // The activity hears of the change before the WebView does, so the keyboard has not been hidden yet.
     if (!hasFocus) restoreOnFocus = restoreOnFocus || imeVisible
+    reportForeground(hasFocus)
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus && restoreOnFocus) restoreKeyboard(0)
   }

@@ -1,3 +1,14 @@
+import { isTauri } from "../tauri";
+
+// Android's keyboard workaround can keep document.hasFocus() true after the window lost focus.
+// Wait for the activity's first report, including when the WebView reloads in the background.
+export const FOREGROUND_CHANGE = "pipaya:foreground";
+export function nativeBackground(): boolean {
+  if (typeof window === "undefined") return false;
+  const front = (window as Window & { __pipayaForeground?: boolean }).__pipayaForeground;
+  return front === false || (front === undefined && isTauri() && /Android/i.test(navigator.userAgent));
+}
+
 /** After a long absence, replace stale handshakes and legacy streams that cannot verify liveness. */
 export const LONG_AWAY_MS = 30_000;
 
@@ -23,7 +34,7 @@ export function watchWake(
   };
   const wake = () => {
     // Focus can precede visibilitychange. Don't consume the return while still hidden.
-    if (document.hidden) return;
+    if (document.hidden || nativeBackground()) return;
     const t = now();
     // Merge several signals for one return, never two actual trips to the background.
     if (leftAt === undefined && t - wokeAt < WAKE_DEBOUNCE_MS) return;
@@ -34,7 +45,7 @@ export function watchWake(
     onResync(away >= LONG_AWAY_MS, false, returning);
   };
   const onVisibility = () => {
-    if (document.hidden) left();
+    if (document.hidden || nativeBackground()) left();
     else wake();
   };
   const onOnline = () => {
@@ -42,10 +53,11 @@ export function watchWake(
     if (t - onlineAt < WAKE_DEBOUNCE_MS) return;
     onlineAt = wokeAt = t;
     // An online event in the background must not swallow the next foreground wake.
-    if (document.hidden) left();
+    if (document.hidden || nativeBackground()) left();
     else leftAt = undefined;
     onResync(true, true, false);
   };
+  window.addEventListener(FOREGROUND_CHANGE, onVisibility);
   window.addEventListener("blur", left);
   window.addEventListener("pagehide", left);
   document.addEventListener("visibilitychange", onVisibility);
@@ -53,6 +65,7 @@ export function watchWake(
   window.addEventListener("pageshow", wake);
   window.addEventListener("online", onOnline);
   return () => {
+    window.removeEventListener(FOREGROUND_CHANGE, onVisibility);
     window.removeEventListener("blur", left);
     window.removeEventListener("pagehide", left);
     document.removeEventListener("visibilitychange", onVisibility);

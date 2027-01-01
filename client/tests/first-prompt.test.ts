@@ -687,6 +687,20 @@ test("a slow pane restore cannot steal focus after navigating to another chat or
 	}
 });
 
+test("background transcript sync never reads a completion or failure, even for the previously selected pane", () => {
+	const { ctx } = setup(); // this store runs with document.visibilityState === 'hidden'
+	Object.assign(ctx, { chatUsed: new Map(), lastVisible: new Set(["a", "b"]), chats: { a: {}, b: {} } });
+	ctx.unread.a = true;
+	ctx.failed.b = true;
+	for (const id of ["a", "b"]) {
+		ctx.activeId = id;
+		ctx.syncChats(["a", "b"]);
+		ctx.markSeen();
+	}
+	expect(ctx.unread).toEqual({ a: true });
+	expect(ctx.failed).toEqual({ b: true });
+});
+
 test("transcript eviction preserves held and returned input until it is consumed", async () => {
 	const { ctx, snapshot } = setup();
 	snapshot.resolve();

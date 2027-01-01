@@ -525,6 +525,21 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
+	test("a paused Android activity silences a burst of chat cues but not fresh OS notifications", () => {
+		const { link, state } = setup(true);
+		const previous = globalThis.window;
+		const silent: boolean[] = [];
+		state.hooks.event = (_: unknown, _e: unknown, quiet: boolean) => silent.push(quiet);
+		try {
+			globalThis.window = { __pipayaForeground: false } as unknown as typeof window;
+			for (const type of ["run_finished", "run_finished", "question_requested", "notification"]) {
+				state.receive({ id: 0, type, sessionId: "a", data: {} });
+			}
+			state.receive({ id: 0, type: "notification", sessionId: "a", data: {} }, true);
+			expect(silent).toEqual([true, true, true, false, true]);
+		} finally { globalThis.window = previous; link.stop(); }
+	});
+
 	test("replay racing both activity reads recovers missed marks and keeps newer live reads", async () => {
 		const { link, state, api, streams } = setup(true);
 		const snapshot = { sessions: [], unread: [

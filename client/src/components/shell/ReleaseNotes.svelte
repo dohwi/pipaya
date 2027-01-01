@@ -2,6 +2,7 @@
 	import { untrack } from "svelte";
 	import { modalCount, onModalStackChange } from "../../lib/dialog";
 	import { attended } from "../../lib/notifications";
+	import { FOREGROUND_CHANGE } from "../../lib/store/wake";
 	import { getLang, t } from "../../lib/i18n";
 	import { read, write } from "../../lib/persist";
 	import { IS_CANARY, RELEASE_TAG } from "../../lib/release-channel";
@@ -28,11 +29,13 @@
 		const refresh = () => { ready = attended() && !modalCount(); };
 		refresh();
 		const stop = onModalStackChange(refresh);
+		window.addEventListener(FOREGROUND_CHANGE, refresh);
 		window.addEventListener("focus", refresh);
 		window.addEventListener("blur", refresh);
 		document.addEventListener("visibilitychange", refresh);
 		return () => {
 			stop();
+			window.removeEventListener(FOREGROUND_CHANGE, refresh);
 			window.removeEventListener("focus", refresh);
 			window.removeEventListener("blur", refresh);
 			document.removeEventListener("visibilitychange", refresh);

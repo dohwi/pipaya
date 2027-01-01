@@ -3,6 +3,7 @@ import { ApiError, type Api } from "./api";
 import { writable } from "svelte/store";
 import { uid } from "./format";
 import { isTauri } from "./tauri";
+import { FOREGROUND_CHANGE, nativeBackground } from "./store/wake";
 import { BRAND_ASSETS } from "./release-channel";
 import { notificationRules } from "./notification-rules";
 import type { NotificationSpec, NotificationStatus, NotificationTestResult } from "./notification-contract";
@@ -73,7 +74,7 @@ export { DEFAULT_ESCALATE, ESCALATE_CHOICES } from "./notification-contract";
 /** Where a test notification stopped, from the server to the operating system. */
 export type TestStep = "no_server" | "not_enabled" | "no_permission" | "server_unknown" | "server_refused" | "not_received" | "os_error" | "shown";
 export interface TestOutcome { step: TestStep; detail?: string; server?: NotificationTestResult }
-export const attended = () => document.visibilityState === "visible" && document.hasFocus();
+export const attended = () => typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus() && !nativeBackground();
 const ENABLED = "pipaya.notifications";
 const PREVIEWS = "pipaya.notification.previews";
 function previewPreference() {
@@ -188,12 +189,14 @@ export class NotificationClient {
     const previewChanged = (e: StorageEvent) => { if (e.key === PREVIEWS || e.key === null) update(); };
     window.addEventListener("storage", previewChanged);
     this.cleanup.push(() => window.removeEventListener("storage", previewChanged));
+    window.addEventListener(FOREGROUND_CHANGE, update);
     window.addEventListener("focus", update);
     window.addEventListener("blur", update);
     window.addEventListener("pagehide", hide);
     window.addEventListener("pageshow", show);
     document.addEventListener("visibilitychange", update);
     this.cleanup.push(() => {
+      window.removeEventListener(FOREGROUND_CHANGE, update);
       window.removeEventListener("focus", update);
       window.removeEventListener("blur", update);
       window.removeEventListener("pagehide", hide);
@@ -264,9 +267,13 @@ export class NotificationClient {
   revoked(deviceId: string, api: Api | null = this.api) {
     if (deviceId === this.id && api) this.revokedOn.add(api);
   }
+  private readableSession() {
+    const id = this.active();
+    return id && this.visible().includes(id) ? id : undefined;
+  }
   /** A session was opened or marked read here: clear its notification from this phone now, and tell the server so other phones follow. */
   read(sessionId: string) {
-    if (!attended()) return;
+    if (this.pageHidden || !attended() || sessionId !== this.readableSession()) return;
     void this.native?.clear?.([sessionId]).catch(() => {});
     void this.heartbeat();
   }
@@ -290,7 +297,14 @@ export class NotificationClient {
   private async reportTo(api: Api, presence: Parameters<Api["notificationPresence"]>[1], previews: boolean | undefined) {
     // An ordinary fetch can be cancelled as the document is unloaded. Keep the same authenticated
     // request and preview negotiation; only these small final reports need to outlive the page.
-    const send = (body: typeof presence) => api.notificationPresence(this.id, body, this.pageHidden);
+    const send = (body: typeof presence) => {
+      // A preview negotiation can resume after a pause or a server/pane switch. Never replay an old read.
+      if (body.focused && (this.pageHidden || !attended() || api !== this.api || body.activeSessionId !== this.readableSession())) {
+        const { activeSessionId: _, ...rest } = body;
+        body = { ...rest, focused: false, visibleSessionIds: [] };
+      }
+      return api.notificationPresence(this.id, body, this.pageHidden || nativeBackground());
+    };
     // The original endpoint rejects unknown fields. Leave untouched defaults wire-compatible.
     if (previews === undefined) { await send(presence); return; }
     try {
@@ -318,16 +332,18 @@ export class NotificationClient {
       // Everything that has to wait comes first: what is reported is what is true at the moment of sending.
       const enabled = this.enabled && await this.permission() === "granted";
       const identity = await this.identity();
-      const focused = !this.pageHidden && attended(), visible = this.visible().slice(0, 20), active = this.active();
-      // Looking at a session reads it: its notification in this phone's shade goes away (other devices are told by the server).
-      if (focused && open) void this.native?.clear?.(visible).catch(() => {});
+      const focused = open === this.api && !this.pageHidden && attended();
+      const active = focused ? this.readableSession() : undefined;
+      if (active && open) void this.native?.clear?.([active]).catch(() => {});
       const base = { platform: notificationPlatform(), enabled, lang: getLang(), ...identity, ...(this.registration === undefined ? {} : { push: this.registration }) };
       const previews = previewPreference();
       const reports = await Promise.allSettled(targets.map(api => {
         if (api !== open && !this.others.has(api) || this.revokedOn.has(api)) return;
         // Only the server in view is looked at; the others must still notify.
         const here = api === open && api === this.api;
-        return this.reportTo(api, { ...base, focused: here && focused, visibleSessionIds: here ? visible : [], ...(here && active ? { activeSessionId: active } : {}) }, previews);
+        // Legacy servers treat every visible id as read and withdraw all their phone notifications.
+        const read = here && active ? { activeSessionId: active, visibleSessionIds: [active] } : { visibleSessionIds: [] };
+        return this.reportTo(api, { ...base, focused: here && focused, ...read }, previews);
       }));
       if (this.native && previews === previewPreference()) {
         const failed = reports.some(r => r.status === "rejected");
@@ -367,7 +383,7 @@ export class NotificationClient {
     if (!this.enabled && !isTest) return;
     this.seen.add(payload.id); if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value!);
     const inView = from === this.api;
-    if (!isTest && inView && attended()) { await from?.notificationReceived(payload.id).catch(() => {}); return; }
+    if (!isTest && inView && !this.pageHidden && attended()) { await from?.notificationReceived(payload.id).catch(() => {}); return; }
     if (from && payload.sessionId) this.home.set(payload.sessionId, from);
     if (await this.permission() !== "granted") { this.pendingTest?.({ ok: false, detail: "permission" }); return; }
     // Also guard against older servers, other tabs changing the setting and messages already in flight.
