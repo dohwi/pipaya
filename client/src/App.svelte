@@ -46,6 +46,7 @@
 	import Toasts from "./components/shell/Toasts.svelte";
 	import LimitWatch from "./components/limits/LimitWatch.svelte";
 	import Lazy, { preload } from "./components/ui/Lazy.svelte";
+	import ReleaseNotes from "./components/shell/ReleaseNotes.svelte";
 	import UpdateBanner from "./components/shell/UpdateBanner.svelte";
 	import VersionNotice from "./components/shell/VersionNotice.svelte";
 	import ChordStrip from "./components/shell/ChordStrip.svelte";
@@ -86,6 +87,7 @@
 		const ids = app.visibleIds.filter(id => !needsCliChatUpdate(app.session(id)));
 		untrack(() => { app.syncChats(ids); });
 	});
+	let notesOpen = $state(false);
 	const mobile = ["android", "ios"].includes(notificationPlatform());
 	const group = $derived(viewport.narrow ? undefined : app.activeGroup);
 
@@ -706,7 +708,8 @@
 {#if app.linking}<Lazy load={load.linkCard} ondismiss={() => app.closeLinking()} />{/if}
 <Toasts />
 <LimitWatch />
-<UpdateBanner />
+<ReleaseNotes bind:open={notesOpen} />
+{#if !notesOpen}<UpdateBanner />{/if}
 <ChordStrip />
 <ExtensionMount slot="app.overlay" />
 {#if app.servers.length}<ExtensionFloating />{/if}

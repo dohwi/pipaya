@@ -38,6 +38,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      notes: ${{ steps.notes.outputs.result }}
       should_release: ${{ steps.gate.outputs.should_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,6 +146,13 @@ jobs:
         with:
           script: |
             await require('./.github/scripts/release-ci.cjs')({ github, context, attempts: 81 });
+      - name: Collect changes since the previous build on this channel
+        id: notes
+        if: steps.gate.outputs.should_release == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            return await require('./.github/scripts/release-notes.cjs')({ github, context, tag: process.env.RELEASE_TAG });
       - name: Read the app version
         id: version
         if: steps.gate.outputs.should_release == 'true'
@@ -152,6 +160,8 @@ jobs:
 
   windows:
     needs: validate
+    env:
+      VITE_PIPAYA_NOTES: ${{ needs.validate.outputs.notes }}
     if: needs.validate.outputs.should_release == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
@@ -211,6 +221,8 @@ jobs:
 
   macos:
     needs: validate
+    env:
+      VITE_PIPAYA_NOTES: ${{ needs.validate.outputs.notes }}
     if: needs.validate.outputs.should_release == 'true'
     runs-on: macos-15
     timeout-minutes: 60
@@ -286,6 +298,7 @@ jobs:
       run:
         working-directory: client
     env:
+      VITE_PIPAYA_NOTES: ${{ needs.validate.outputs.notes }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
