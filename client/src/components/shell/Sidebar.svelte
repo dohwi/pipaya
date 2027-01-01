@@ -1038,6 +1038,8 @@
 	.listwrap::before { display: none; }
 	.list {
 		--server-head-h: 36px;
+		--mid: 16px;
+		--folder-line: color-mix(in srgb, var(--tree-line) 84%, var(--bg));
 		container: sidebar-list / inline-size;
 		position: relative;
 		flex: 1;
@@ -1049,62 +1051,49 @@
 		overscroll-behavior: contain;
 	}
 	@media (pointer: coarse) {
-		.list { --server-head-h: 44px; }
+		.list { --server-head-h: 44px; --mid: 20px; }
 	}
-	/* A folder and a single-checkout project share the same row grid. End the
-	   last segment at the final row centre, above its 1px margin and fold gap. */
-	:global(:where(.side) :is(.dirblock, .projblock) > :is(.guide, .trunk)) {
-		--mid: 16px;
-		--fold-gap: 0px;
-		position: absolute;
-		z-index: 1; /* above opaque row hover washes, below drag indicators */
-		pointer-events: none;
-		bottom: calc(var(--mid) + 1px + var(--fold-gap));
-		width: 12px; /* folded or empty: clear the folder chevron */
-		border-left: 1px solid var(--tree-line);
-		border-bottom: 1px solid var(--tree-line);
-		border-bottom-left-radius: var(--radius-sm);
-	}
-	:global(:where(.side) :is(.dirblock, .projblock):not(:last-child) > :is(.guide, .trunk)) {
-		--fold-gap: 4px;
-	}
+	/* Each folder owns its direct tabs. Start below its icon and leave the
+	   same gap before the child icon at either depth. */
 	:global(:where(.side) .trunk) {
-		left: 11px; /* parent chevron centre relative to the 17px content edge */
+		position: absolute;
+		pointer-events: none;
+		z-index: 1;
+		left: 31px;
 		top: calc(var(--mid) + 12px);
+		height: calc(var(--mid) - 12px);
+		border-left: 1px solid var(--folder-line);
 	}
-	/* Leave 4px before the 16px tab icon. Child folders add one 20px step;
-	   groups use that step for a fold control or an inner rail instead. */
-	:global(:where(.side) .guide) {
-		--child-step: 20px;
+	/* The tab's selection starts 4px right of the folder icon axis. Use it
+	   as an anchor so drag markers keep both of the row's pseudo-elements. */
+	:global(:where(.side) .trunk ~ .fold > .item > .selection::before),
+	:global(:where(.side) .trunk ~ .fold > .item > .selection::after) {
+		position: absolute;
+		z-index: 1;
+		left: -4px;
+		border-left: 1px solid var(--folder-line);
 	}
-	:global(:where(.side) :is(.guide, .trunk):has(~ .fold > .item:last-child)) {
-		width: calc(28px + var(--child-step, 0px));
+	:global(:where(.side) .trunk ~ .fold > .item > .selection::before) {
+		content: "";
+		top: -1px;
+		bottom: 50%;
+		width: 8px;
+		border-bottom: 1px solid var(--folder-line);
+		border-bottom-left-radius: var(--radius-xs);
 	}
-	:global(:where(.side) :is(.guide, .trunk):has(~ .fold > .grp:last-child)) {
-		width: calc(12px + var(--child-step, 0px));
+	:global(:where(.side) .trunk ~ .fold > .item:not(:last-child) > .selection::after),
+	:global(:where(.side) .trunk.through ~ .fold > .item:last-child > .selection::after) {
+		content: "";
+		top: calc(50% - 5px);
+		bottom: -1px;
 	}
-	:global(:where(.side) .srv.dirdrag .dirblock > .guide) {
-		width: 12px; /* dragging hides the tabs without unmounting them */
+	:global(:where(.side) .trunk.through ~ .fold > .item:last-child > .selection::after) {
+		bottom: -5px; /* 1px row margin plus the 4px gap before a child folder */
 	}
-	/* Only the final visible descendant gets a turn. */
-	:global(:where(.side) .dirblock > .trunk.through),
-	:global(:where(.side) .dirblock:has(+ .dirblock.subhead) > .guide) {
-		bottom: 0;
-		border-bottom: none;
-		border-bottom-left-radius: 0;
-	}
-	@container sidebar-list (width < 196px) {
-		/* Status marks move into the first column of zoomed drawers. */
-		:global(:where(.side) .guide:has(~ .fold > :last-child .marks)) {
-			width: 12px;
-		}
-		:global(:where(.side) .trunk:has(~ .fold > :last-child .marks)) {
-			width: 4px;
-			border-bottom-left-radius: var(--radius-xs);
-		}
-	}
-	@media (pointer: coarse) {
-		:global(:where(.side) :is(.dirblock, .projblock) > :is(.guide, .trunk)) { --mid: 20px; }
+	/* Peer folds and split rails already own the same column. */
+	:global(:where(.side) .srv:not(.dirdrag) .trunk:has(~ .fold > .grp:first-child)),
+	:global(:where(.side) .srv.dirdrag .trunk:not(.through)) {
+		display: none;
 	}
 	/* the line where a carried server, folder, project or tab would land: its own rules below only place it */
 	:global(:where(.side) .srv.before::before),

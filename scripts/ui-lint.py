@@ -290,12 +290,10 @@ def main():
                 if not re.search(r"\.srvhead\s*\{[^{}]*position:\s*sticky\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the server heading pinned above its tree"))
             if f.name == "Sidebar.svelte":
-                if not re.search(r"\.guide,\s*\.trunk\)\)\s*\{[^{}]*bottom:\s*calc\(var\(--mid\)\s*\+\s*1px\s*\+\s*var\(--fold-gap\)\)", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End folder and project guides at the last visible row centre, excluding the fold gap"))
-                if not re.search(r"\.dirblock:has\(\+ \.dirblock\.subhead\) > \.guide\)\s*\{[^{}]*border-bottom:\s*none;[^{}]*border-bottom-left-radius:\s*0;", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep folder guides straight until the last visible descendant"))
-                if not re.search(r"\.fold > \.item:last-child\)\)\s*\{[^{}]*width:\s*calc\(28px \+ var\(--child-step, 0px\)\)", nc):
-                    hits.append((str(f.relative_to(ROOT)), "rowfit", "End the last folder tail 4px before the session icon at either depth"))
+                if not re.search(r"\.trunk\)\s*\{[^{}]*left:\s*31px;[^{}]*border-left:\s*1px solid", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Start folder guides under the folder icon, not the chevron"))
+                if not re.search(r"\.fold > \.item > \.selection::before\)\s*\{[^{}]*bottom:\s*50%;[^{}]*width:\s*8px;[^{}]*border-bottom-left-radius:", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Curve each direct tab branch to its row centre, 4px before the icon"))
                 # Project headers expose the same creation action as folder rows, even with one child.
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))

@@ -89,7 +89,8 @@
 <div class="dirblock" class:nested={!!section} class:subhead={!!section || !!inProject} class:inproj={!!inProject} data-block={`dir:${d.path}`} data-server={n.server.id} class:carried={mark.carried} class:before={mark.before} class:after={afterLine ? afterLine === d.path : mark.after} class:sectionAfter={!!section && afterLine === d.path && !mark.after}>
 	{#if section || inProject}
 		<span class="guide" aria-hidden="true"></span>
-	{:else if !folded && (descendants || !empty)}
+	{/if}
+	{#if !folded && (descendants || !empty)}
 		<span class="trunk" class:through={!!descendants} aria-hidden="true"></span>
 	{/if}
 	<div
@@ -342,12 +343,32 @@
 	.dirblock.subhead {
 		margin-left: 20px;
 	}
-	/* A folded, empty or drag-collapsed last folder ends at its own centre. */
+	/* Child chevrons share the parent's icon axis. Break the line around
+	   the glyph and continue only when another child folder follows. */
 	.guide {
-		--bridge: 0px;
-		left: -9px; /* same axis after the single 20px step */
-		top: calc(-1 * var(--bridge));
-		min-height: calc(var(--mid) + var(--bridge));
+		position: absolute;
+		left: 11px;
+		top: 0;
+		bottom: 0;
+		pointer-events: none;
+		z-index: 1;
+	}
+	.guide::before,
+	.dirblock:has(+ :global(.dirblock.subhead)) > .guide::after {
+		content: "";
+		position: absolute;
+		top: 0;
+		height: calc(var(--mid) - 8px);
+		border-left: 1px solid var(--folder-line);
+	}
+	.dirblock:has(+ :global(.dirblock.subhead)) > .guide::after {
+		top: calc(var(--mid) + 8px);
+		height: auto;
+		bottom: 0;
+	}
+	.dirblock.inproj:first-child > .guide::before {
+		top: calc(12px - var(--mid));
+		height: calc(2 * var(--mid) - 20px);
 	}
 	.dirblock.subhead > .dir {
 		margin-top: 0;
@@ -388,9 +409,6 @@
 	}
 	.dirblock.subhead .dicon {
 		color: var(--text-dim);
-	}
-	.dirblock.inproj:first-child > .guide {
-		--bridge: calc(var(--mid) - 12px); /* start 12px below the project chevron */
 	}
 	@media (hover: hover) {
 	.dir.folded {

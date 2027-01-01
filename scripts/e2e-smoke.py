@@ -3528,15 +3528,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 assert abs(xs[1] - xs[0] - 20) < 0.5 and abs(xs[2] - xs[1]) < 0.5, xs
                 expect(parent_row.locator(".trunk")).to_have_count(1)
                 expect(sub.locator(".guide")).to_have_count(1)
-                # Only the last visible session gets a curved endpoint.
+                # Each folder starts its own tree on its icon axis, not the outer guide.
                 expect(sub.locator(".fold.folding")).to_have_count(0)
                 assert sub.evaluate("""row => {
-                    const guide = row.querySelector('.guide');
-                    const line = guide.getBoundingClientRect();
-                    const style = getComputedStyle(guide);
-                    const last = row.querySelector('.item').getBoundingClientRect();
-                    return Math.abs(line.bottom - (last.top + last.bottom) / 2) < 1 &&
-                        parseFloat(style.borderBottomLeftRadius) > 0 && style.borderBottomStyle === 'solid';
+                    const icon = row.querySelector('.dicon').getBoundingClientRect();
+                    const line = row.querySelector('.trunk').getBoundingClientRect();
+                    const tab = row.querySelector('.selection');
+                    const branch = getComputedStyle(tab, '::before');
+                    return Math.abs(line.left - (icon.left + icon.right) / 2) < 1 &&
+                        Math.abs(line.left - tab.getBoundingClientRect().left - parseFloat(branch.left)) < 1 &&
+                        parseFloat(branch.borderBottomLeftRadius) > 0 && branch.borderBottomStyle === 'solid';
                 }""")
                 plus_x = [block.locator(".dirnew:not(.listbtn)").bounding_box()["x"] for block in (parent_row, row, sub)]
                 assert max(plus_x) - min(plus_x) < 0.5, plus_x
