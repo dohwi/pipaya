@@ -145,7 +145,7 @@ describe("attachInlineMediaZoom", () => {
 		win.close();
 	});
 
-	function setup() {
+	function setup(gestureHost?: HTMLElement) {
 		const host = document.createElement("div");
 		const target = document.createElement("img");
 		const bar = document.createElement("div");
@@ -153,7 +153,7 @@ describe("attachInlineMediaZoom", () => {
 		const btn = document.createElement("button");
 		bar.append(btn);
 		host.append(target, bar);
-		document.body.append(host);
+		(gestureHost ?? document.body).append(host);
 		const size = (el: HTMLElement, w: number, h: number) => {
 			Object.defineProperty(el, "offsetWidth", { value: w, configurable: true });
 			Object.defineProperty(el, "offsetHeight", { value: h, configurable: true });
@@ -165,7 +165,7 @@ describe("attachInlineMediaZoom", () => {
 		host.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200, x: 0, y: 0 }) as DOMRect;
 		let clicks = 0;
 		host.addEventListener("click", () => clicks++); // bubble phase: what a play/pause toggle or the Lightbox opener listens to
-		const z = attachInlineMediaZoom({ host, target });
+		const z = attachInlineMediaZoom({ host, target, gestureHost });
 		const wheel = (init: WheelEventInit) => {
 			const e = new win.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 200, clientY: 100, ...init });
 			Object.defineProperty(e, "deltaMode", { value: init.deltaMode ?? 0, configurable: true });
@@ -209,6 +209,24 @@ describe("attachInlineMediaZoom", () => {
 		expect(e.defaultPrevented).toBe(true);
 		expect(z.state().scale).toBeGreaterThan(1);
 		z.dispose();
+	});
+
+	test("a dedicated preview accepts a pinch from both margins and one-finger follow-through", () => {
+		const stage = document.createElement("div");
+		document.body.append(stage);
+		const s = setup(stage);
+		s.ptr("pointerdown", { pointerId: 1, clientX: 200, clientY: -20 }, stage);
+		s.ptr("pointerdown", { pointerId: 2, clientX: 200, clientY: 220 }, stage);
+		s.ptr("pointermove", { pointerId: 1, clientX: 200, clientY: -140 }, stage);
+		s.ptr("pointermove", { pointerId: 2, clientX: 200, clientY: 340 }, stage);
+		expect(s.z.state().scale).toBeCloseTo(2);
+		s.ptr("pointerup", { pointerId: 2 }, stage);
+		s.ptr("pointermove", { pointerId: 1, clientX: 230, clientY: -140 }, stage);
+		expect(s.z.state().x).toBeCloseTo(30);
+		s.ptr("pointercancel", { pointerId: 1 }, stage);
+		s.z.dispose();
+		expect(s.host.classList.contains("zoomed")).toBe(false);
+		expect(s.wheel({ deltaY: -100, ctrlKey: true }).defaultPrevented).toBe(false);
 	});
 
 	test("two-finger pinch zooms around the midpoint; the click afterwards is swallowed", async () => {

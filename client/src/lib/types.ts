@@ -633,7 +633,7 @@ export interface SessionDetail extends Session {
 		/** Absent on servers from before this field. */
 		queueCursor?: number;
 		queueRecovery?: RecoveryHead;
-		queuedMessages?: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
+		queuedMessages?: { clientRequestId?: string; mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 		lastError: string | null;
 		/** System-model suggested follow-up prompts for the latest completed reply (absent when none or on older servers). */
 		followUpSuggestions?: string[];
@@ -1126,6 +1126,8 @@ export interface MessageNote { text: string; call: string; collapse?: boolean; d
 export type ToolState = "pending" | "awaiting_input" | "running" | "done" | "error" | "skipped";
 
 export interface ToolRun {
+	/** Wire ID of an older card archived after ID reuse. */
+	originalCallId?: string;
 	/** For history results loaded on demand. Keep the source seq even once loaded so rewind can evict it. */
 	resultSeq?: number;
 	deferredText?: { bytes: number; status: "idle" | "loading" | "error" };

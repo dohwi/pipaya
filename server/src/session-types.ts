@@ -12,7 +12,8 @@ import type { ThinkingLevel } from "./store.ts";
 import type { ReadTrackEntry } from "./tools.ts";
 
 /** How replies link files. Shared by the default prompt and the agent CLIs, which never see that prompt. */
-export const FILE_LINK_GUIDE = "Link each file once: [report](out/report.pdf) or ![chart](out/chart.png) inline. For a batch link its folder: [Results](out/). "
+export const FILE_LINK_GUIDE = "Link each file once: [report](out/report.pdf). To show images, embed each inline: ![chart](out/chart.png), even in batches. "
+	+ "Never substitute a file, folder or ZIP link. Use distinct filenames for comparisons. For bulk downloads only: [Results](out/). "
 	+ "Relative links open from the session's current working directory at finish. Verify files exist there; use absolute paths elsewhere. "
 	+ "For branch-only files or removed worktrees, give a web URL or plain path.";
 
@@ -78,7 +79,7 @@ export interface SessionStatus {
 	queueCursor: number;
 	queueRecovery?: import("./queue-drafts.ts").RecoveryHead;
 	/** Texts still waiting in the steer / follow-up queues, so a client that reloads can show them again. */
-	queuedMessages: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
+	queuedMessages: { clientRequestId?: string; mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 	lastError: string | null;
 	/** A manual or automatic compaction is writing its summary. */
 	compacting: boolean;
@@ -142,6 +143,8 @@ export interface Live {
 	origin: RunOrigin;
 	/** Guidance only. The consumed prompt may differ from the run that owns notifications. */
 	promptOrigin?: RunOrigin;
+	/** Guidance only, never use for authorization. */
+	directPrompt?: boolean;
 	/** Only an interactive client prompt can initiate a session management confirmation. */
 	clientPrompt?: boolean;
 	/**

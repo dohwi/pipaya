@@ -45,6 +45,7 @@
     "dompurify": "^3.5.0",
     "highlight.js": "11.12.0",
     "marked": "^18.3.0",
+    "ogv": "1.9.0",
     "pdfjs-dist": "6.5.438",
     "qrcode-generator": "^2.0.4",
     "three": "^0.188.0"

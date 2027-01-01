@@ -2169,6 +2169,10 @@
 		align-items: center;
 		gap: var(--composer-action-gap);
 	}
+	/* With Lock in the menu, Attach sits directly beside the model label. */
+	.tools.compact-tools {
+		gap: 4px;
+	}
 	.tools, .send-slot {
 		min-width: 0;
 		transition: opacity var(--motion-normal) var(--ease-std);
@@ -2272,7 +2276,6 @@
 	}
 	.bar {
 		--composer-action-gap: 4px;
-		--composer-logo-inset: 11px; /* 38px actions: (38 - 16) / 2 */
 		display: flex;
 		align-items: center;
 		gap: var(--composer-action-gap);
@@ -2323,8 +2326,7 @@
 		}
 	}
 	@container (max-width: 340px) {
-		/* Attach stays 38px. Its extra 3px toward the logo comes out of the 32px action's 8px inset. */
-		.bar { --composer-logo-inset: 5px; }
+		/* Move the 38px Attach target out 3px to mirror the 32px end action. */
 		.bar:has(> .tools) { padding-inline-start: 1px; }
 		.tools > :global(.iconbtn:first-child) { outline-offset: -2px; }
 	}

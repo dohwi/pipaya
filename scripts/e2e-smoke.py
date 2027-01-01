@@ -763,6 +763,39 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             finally:
                 detached.close()
 
+        def live_attachments():
+            # The same path is a live result, not a snapshot of the first reply that linked it.
+            root = work / "data/workspace"
+            sid = page.locator('.pane[data-pane]').first.get_attribute('data-pane')
+
+            def publish(version):
+                (root / "live.txt").write_text(f"revision {version}")
+                (root / "live.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="10{version}" height="80">'
+                                               '<rect width="100%" height="100%" fill="teal"/></svg>')
+                api.call("POST", f"/sessions/{sid}/messages", {"text": "[문서](live.txt) ![그림](live.svg)"})
+
+            publish(1)
+            pictures = page.locator('[data-part="message.assistant"] img[data-wd-src="live.svg"]')
+            expect(pictures.first).to_have_js_property("naturalWidth", 101)
+            page.locator('[data-part="message.assistant"] a[data-file="live.txt"]').first.click()
+            preview = page.locator('.file-preview')
+            expect(preview).to_contain_text("revision 1")
+            publish(2)
+            expect(preview).to_contain_text("revision 2")
+            page.keyboard.press("Escape")
+            expect(preview).to_have_count(0)
+            expect(pictures).to_have_count(2)
+            expect(pictures.first).to_have_js_property("naturalWidth", 102)
+            pictures.last.click()
+            picture = page.locator('.lb img')
+            expect(picture).to_have_js_property("naturalWidth", 102)
+            publish(3)
+            expect(picture).to_have_js_property("naturalWidth", 103)
+            page.keyboard.press("Escape")
+            expect(picture).to_have_count(0)
+            expect(pictures).to_have_count(3)
+            expect(pictures.last).to_have_js_property("naturalWidth", 103)
+
         def updated_models(route, *, available=True):
             response = route.fetch()
             body = response.json()
@@ -1502,7 +1535,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.get_by_role("button", name="중지", exact=True)).to_be_enabled()
             page.keyboard.press("Control+Shift+l")
             expect(running_input).to_be_focused()
-            for text in ["queue first", "queue second", "queue third"]:
+            (work / "data/workspace/queued.txt").write_text("above queue")
+            for text in ["queue first", "queue second", "queue third #queued.txt"]:
                 running_input.fill(text)
                 running_input.press("Alt+Enter")
                 expect(running_input).to_be_empty()
@@ -1578,6 +1612,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(waiting.get_by_text("queue second")).to_have_count(0)
 
             waiting.get_by_text("queue third").click()
+            dialog.locator(".full .tok.file").click()
+            preview = page.locator(".modal.file-preview")
+            expect(preview.locator("pre")).to_have_text("above queue")
+            preview.locator("pre").click(trial=True)  # it must be above the queue, not just mounted
+            page.keyboard.press("Escape")
+            expect(preview).to_have_count(0)
             expect(dialog.get_by_role("button", name="아래로", exact=True)).to_be_disabled()
             dialog.get_by_role("button", name="위로", exact=True).click()
             expect(dialog).to_have_count(0)
@@ -1858,6 +1898,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(thumb).to_be_visible()
             expect(page.get_by_role("img", name="dot.png")).to_have_js_property("naturalWidth", 1)
             expect(chip).to_be_visible()
+            chip.click()
+            expect(page.locator(".modal.file-preview pre")).to_have_text("a note")
+            page.keyboard.press("Escape")
+            expect(page.locator(".modal.file-preview")).to_have_count(0)
+            expect(composer()).to_have_attribute("data-value", re.compile(r"#image1\s+#file1\s+look!"))
             page.get_by_role("button", name="dot.png 제거").click()
             page.get_by_role("button", name="note.txt 제거").click()
             # Removing an attachment drops its #imageN / #fileN token too.
@@ -3538,7 +3583,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 if width == 390:
                     assert bar.evaluate("""b => {
                         const attach = b.querySelector('.tools > button'), model = b.querySelector('.model-slot button');
-                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 8) < 1;
+                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 4) < 1;
                     }""")
             tools = bar.get_by_role("button", name="첨부 및 입력창 잠금")
             draft = pane.locator("[data-composer]")
@@ -3581,13 +3626,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     if (Math.abs(clip.left + clip.width / 2 - box.left - (box.right - x)) > 0.5)
                         throw new Error('unequal toolbar insets');
                     const mid = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
-                    // Include the visible logo, even on phones where Lock moves into Attach.
                     const buttons = [...b.querySelectorAll('.tools > button')], logo = b.querySelector('.mlogo');
-                    if (logo?.offsetWidth) buttons.push(logo);
                     const pitch = send.offsetWidth === 32 ? 44 : 46;
-                    for (let i = 1; i < buttons.length; i++) {
-                        if (Math.abs(mid(buttons[i]) - mid(buttons[i - 1]) - pitch) > 0.5)
-                            throw new Error(`unequal leading icon pitch at ${innerWidth}px`);
+                    if (buttons.length === 1) {
+                        const picker = b.querySelector('.model-slot button').getBoundingClientRect();
+                        if (Math.abs(picker.left - buttons[0].getBoundingClientRect().right - 4) > 0.5)
+                            throw new Error(`wide gap between Attach and picker at ${innerWidth}px`);
+                        if (innerWidth === 390 && (!logo?.offsetWidth || Math.abs(mid(logo) - mid(buttons[0]) - 35) > 0.5))
+                            throw new Error('expected compact 35px Attach-to-logo spacing');
+                    } else {
+                        if (logo?.offsetWidth) buttons.push(logo);
+                        for (let i = 1; i < buttons.length; i++) {
+                            if (Math.abs(mid(buttons[i]) - mid(buttons[i - 1]) - pitch) > 0.5)
+                                throw new Error(`unequal leading icon pitch at ${innerWidth}px`);
+                        }
                     }
                     if (active === send && Math.abs(mid(send) - mid(mic) - pitch) > 0.5)
                         throw new Error(`unequal trailing icon pitch at ${innerWidth}px`);
@@ -3636,9 +3688,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const buttons = [...bar.querySelectorAll('button')].filter(b => getComputedStyle(b).clipPath === 'none')
                         .map(b => b.getBoundingClientRect()).filter(r => r.width);
                     const mid = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
-                    const logo = bar.querySelector('.mlogo'), mic = bar.querySelector('.mic');
-                    const pitch = mic.offsetWidth === 32 ? 44 : 46;
-                    if (logo?.offsetWidth && Math.abs(mid(logo) - mid(bar.querySelector('.tools > button')) - pitch) > 0.5) return false;
+                    const logo = bar.querySelector('.mlogo'), attach = bar.querySelector('.tools > button');
+                    const picker = bar.querySelector('.model-slot button').getBoundingClientRect();
+                    if (Math.abs(picker.left - attach.getBoundingClientRect().right - 4) > 0.5) return false;
+                    if (innerWidth === 390 && (!logo?.offsetWidth || Math.abs(mid(logo) - mid(attach) - 31) > 0.5)) return false;
                     return buttons.length === (innerWidth <= 420 ? 5 : 6) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
                         && r.right < box.right && r.width >= 30 && r.height >= 30)
                         && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
@@ -3759,6 +3812,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b0p. chat paths open the explorer, preserve line links and offer only usable actions", b_chat_paths)
+            step("b0r. overwritten attachments refresh in open previews and repeated replies", live_attachments)
             step("b0k. file shortcuts never abort or send to the underlying chat", file_shortcuts)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)

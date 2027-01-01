@@ -21,6 +21,8 @@ export interface ViewerImage {
   mimeType: string;
   /** File name offered when saving (otherwise `image-N.ext`). */
   name?: string;
+  /** Revalidate a working file while the viewer is open; message uploads are immutable. */
+  fileSessionId?: string;
   loadFull?: (signal?: AbortSignal) => Promise<string>;
   /** A draft attachment can accept a replacement if its source is still current. */
   annotation?: AnnotationDraft;

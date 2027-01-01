@@ -194,10 +194,10 @@ test("SharedMediaCache invalidateSession bypasses cooldown, handles in-flight ra
 		const u1 = await cache.get(k1, async () => ({ status: "ok", blob: new Blob(["a1"]), etag: '"a1"' }));
 		const u2 = await cache.get(k2, async () => ({ status: "ok", blob: new Blob(["b1"]), etag: '"b1"' }));
 
-		// Invalidate sess-a: peek still returns u1 (no flicker), but get/revalidate immediately hits server even within minIntervalMs
+		// Invalidate sess-a: new views skip the stale URL and revalidate even within minIntervalMs
 		cache.invalidateSession("sess-a");
 		expect(invalidated).toEqual(["sess-a"]);
-		expect(cache.peek(k1)).toBe(u1);
+		expect(cache.peek(k1)).toBeNull();
 
 		let callsA = 0;
 		let callsB = 0;
@@ -284,6 +284,11 @@ test("SharedMediaCache invalidateSession bypasses cooldown, handles in-flight ra
 		// evictSession drops only sess-a and keeps sess-b intact
 		cache.evictSession("sess-a");
 		expect(cache.peek(k1)).toBeNull();
+		expect(cache.peek(k2)).toBeNull(); // still invalidated, but the ETag and bytes survive
+		expect(await cache.get(k2, async (_, tag) => {
+			expect(tag).toBe('"b1"');
+			return { status: "not_modified" };
+		})).toBe(u2);
 		expect(cache.peek(k2)).toBe(u2);
 		expect(revoke.mock.calls.flat()).toContain(uA4);
 		expect(revoke.mock.calls.flat()).not.toContain(u2);
@@ -293,6 +298,61 @@ test("SharedMediaCache invalidateSession bypasses cooldown, handles in-flight ra
 	} finally {
 		revoke.mockRestore();
 	}
+});
+
+test("an overwrite during the first load never publishes obsolete bytes, even before a slot subscribes", async () => {
+	const cache = new SharedMediaCache();
+	const key = "host\0session\0image-full\0chart.png";
+	const gate = Promise.withResolvers<Blob>();
+	const updates: string[] = [];
+	cache.subscribe(key, url => updates.push(url));
+	try {
+		let calls = 0;
+		const pending = cache.get(key, async () => ++calls === 1 ? gate.promise : new Blob(["latest"]));
+		await Promise.resolve();
+		cache.invalidateSession("session");
+		gate.resolve(new Blob(["obsolete"]));
+		const url = await pending;
+		expect(calls).toBe(2);
+		expect(updates).toEqual([url]);
+		expect(await (await fetch(url)).text()).toBe("latest");
+	} finally { cache.dispose(); }
+});
+
+test("stream prefetch and final render bypass an obsolete request even with a cooldown", async () => {
+	const cache = new SharedMediaCache();
+	const key = "host\0session\0preview\0chart.png";
+	const gate = Promise.withResolvers<{ status: "not_modified" }>();
+	try {
+		const first = await cache.get(key, async () => ({ status: "ok", blob: new Blob(["old"]), etag: "v1" }));
+		const late = cache.revalidate(key, () => gate.promise);
+		await Promise.resolve();
+		cache.invalidateSession("session");
+		const calls: (string | null)[] = [];
+		cache.prefetch(key, async (_, tag) => {
+			calls.push(tag);
+			return { status: "ok", blob: new Blob(["new"]), etag: "v2" };
+		}, { minIntervalMs: 1500 });
+		const current = cache.revalidate(key, async () => { throw new Error("duplicate"); }, undefined, { minIntervalMs: 1500 });
+		await Promise.resolve();
+		expect(calls).toEqual(["v1"]);
+		gate.resolve({ status: "not_modified" });
+		expect(await late).toBe(await current);
+		expect(cache.peek(key)).not.toBe(first);
+		expect(cache.peek(key)).toBe(await current);
+	} finally { cache.dispose(); }
+});
+
+test("an immediate remount does not join the previous view's cancelled load", async () => {
+	const cache = new SharedMediaCache();
+	const ctl = new AbortController();
+	try {
+		const first = cache.get("file", async () => new Blob(), ctl.signal);
+		ctl.abort();
+		const next = cache.get("file", async () => new Blob(["current"]));
+		await expect(first).rejects.toHaveProperty("name", "AbortError");
+		expect(await next).toBe(cache.peek("file"));
+	} finally { cache.dispose(); }
 });
 
 test("SharedMediaCache recovers if an entry is LRU-evicted while a 304 revalidation is in flight", async () => {

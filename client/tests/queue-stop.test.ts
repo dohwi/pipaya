@@ -300,3 +300,16 @@ describe("applyRestoredMessages", () => {
 		expect(res.text).toBe("> Alice: hi\n\nrecalled #image2\ndrafting #image1");
 	});
 });
+
+for (const keyed of [true, false]) test(`longer attachment prefix wins, request IDs: ${keyed}`, () => {
+	const c = chat();
+	const a = { mode: "follow_up" as const, text: "fix", ...(keyed ? { clientRequestId: "A" } : {}) };
+	const b = { mode: "steer" as const, text: "fix this", ...(keyed ? { clientRequestId: "B" } : {}) };
+	for (const row of [a, b]) {
+		c.mine.push({ ...row, images: [img], files: [] });
+		c.apply(event("message_queued", row));
+	}
+	c.apply(event("message_end", { seq: 1, clientRequestId: b.clientRequestId, message: { role: "user", content: "fix this\n<pipaya-hint>file</pipaya-hint>" } }));
+	expect(c.mine.map(m => m.text)).toEqual([a.text]);
+	expect(c.queued).toEqual([a]);
+});

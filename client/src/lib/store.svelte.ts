@@ -62,7 +62,7 @@ import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./sessio
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
 import { getLang, getLangPref, onLangChange, setLangPref, setRemotePacks, t } from "./i18n";
-import { queuedShown } from "./queue";
+import { queuedShown, type QueuedItem } from "./queue";
 import { graphRuns } from "./graph-runs.svelte";
 import { fetchLocalePacks } from "./locale-sync";
 import { configureUiEnv } from "./ui-env.svelte";
@@ -90,7 +90,7 @@ import { clampServiceTier } from "./service-tier";
 import { clampThinkingLevel } from "./thinking";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
-import { cueBackgroundEvent, handleOpenServerEvent } from "./store/event-handler";
+import { cueBackgroundEvent, handleMediaEvent, handleOpenServerEvent } from "./store/event-handler";
 import type { SettingsFocus } from "./settings-focus";
 import { SidebarState, reorder } from "./sidebar.svelte";
 import { ScheduleBook } from "./schedule-book.svelte";
@@ -1463,6 +1463,7 @@ class AppStore {
         }
       },
       event: (l, e) => {
+        handleMediaEvent(e);
         applyLiveEvent(l.data, e);
         applyLinkEvent(l.data, e, () => void l.refreshActivity());
         this.followBookEvent(l, e);
@@ -4104,17 +4105,19 @@ class AppStore {
 
       // During a compaction the model context is being rewritten: wait in the queue and go out right after it.
       if (chat.compacting && !chat.running) {
-        chat.held.push({ interactive, text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
+        chat.held.push({ interactive, clientRequestId, text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
         chat.requestBottom();
         return true;
       }
 
       const mode: SendMode = chat.running ? "follow_up" : "prompt";
-      let ownPrompt: Outgoing | null = null;
+      const ownPrompt: Outgoing = { text, images, files, clientRequestId, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
       if (mode === "prompt") {
         if (!seeded) chat.addOptimisticUser(text, images, files.map((f) => ({ path: "", name: f.name, size: f.size, mimeType: f.mimeType })), clientRequestId);
-        ownPrompt = { text, images, files, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
         chat.activePrompt = ownPrompt;
+      } else {
+        ownPrompt.mode = mode;
+        chat.mine.push(ownPrompt);
       }
       chat.requestBottom();
       try {
@@ -4124,22 +4127,22 @@ class AppStore {
           signal: tx.abort.signal,
           ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
         });
-        if (ownPrompt) {
-          ownPrompt.pending = false;
-          // Aborted and recalled before the HTTP response came back: the composer still holds it, so keep it there
-          // and notify the caller to drop its idempotency retryKey so re-sending mints a fresh clientRequestId.
-          if (ownPrompt.returned) {
-            onRecalled?.();
-            this.toast(t("중지해서 보내지 않은 메시지를 입력창에 돌려놓았습니다"), "info", chat.id);
-            return false;
-          }
+        ownPrompt.pending = false;
+        // The composer still holds a prompt recalled before the ACK. Drop its retry key on re-send.
+        if (ownPrompt.returned) {
+          onRecalled?.();
+          this.toast(t("중지해서 보내지 않은 메시지를 입력창에 돌려놓았습니다"), "info", chat.id);
+          return false;
         }
       } catch (e) {
-        if (ownPrompt) {
-          ownPrompt.pending = false;
+        ownPrompt.pending = false;
+        if (mode === "prompt") {
           if (chat.activePrompt === ownPrompt) chat.activePrompt = null;
+          chat.dropOptimisticUser(clientRequestId);
+        } else {
+          const i = chat.mine.indexOf(ownPrompt);
+          if (i >= 0) chat.mine.splice(i, 1);
         }
-        if (mode === "prompt") chat.dropOptimisticUser(clientRequestId);
         throw e;
       }
       if (sourceId && pending) {
@@ -4182,8 +4185,8 @@ class AppStore {
       // connection to the open one: its address may be another server now).
       if (this.chatOf(chat.id) !== chat || this.api !== api) return void chat.restored.push(...list.slice(i));
       const ok = i === 0
-        ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
-        : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, h.interactive);
+        ? await this.send(h.text, h.images, chat.id, h.files, h.clientRequestId, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
+        : await this.queue(h.text, h.images, chat.id, h.files, h.clientRequestId, h.reply, h.replyBody, undefined, false, h.interactive);
       if (!ok) return void chat.restored.push(...list.slice(i));
     }
   }
@@ -4222,7 +4225,8 @@ class AppStore {
       files.reduce((n, f) => n + f.data.length, 0);
     const tx = this.beginSend(link.id, chat.id, hasAttachments, estimatedTotal);
     // Never put unverified input in `mine`: only a message actually submitted can be returned by a stop.
-    const own: Outgoing = { text, images, files, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
+    clientRequestId ??= uid();
+    const own: Outgoing = { text, images, files, mode, clientRequestId, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
     const expectedRunId = chat.runId;
     const replaced = () => !!expectedRunId && chat.running && chat.runId !== expectedRunId;
     const notSent = () => (this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id), false);
@@ -4289,7 +4293,11 @@ class AppStore {
     this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
 
   /** Open a file preview (null = closed) */
-  filePreview = $state<{ sessionId: string; file: FileRef } | null>(null);
+  filePreview = $state<{ sessionId: string; file: FileRef; draft?: UploadFile } | null>(null);
+  openDraftFile(draft: UploadFile) {
+    const { name, mimeType, size } = draft;
+    this.filePreview = { sessionId: "", file: { path: "", name, mimeType, size }, draft };
+  }
   openFile(sessionId: string, file: FileRef) {
     this.filePreview = { sessionId, file };
   }
@@ -4319,30 +4327,31 @@ class AppStore {
   /** Queue manager dialog: the session whose queued messages are listed. null = closed. */
   queueDialog = $state<string | null>(null);
   /** The message the queue dialog opens on (its detail view) instead of the list; the dialog takes it once and clears it. */
-  queueItem = $state<{ mode: "steer" | "follow_up"; text: string; deferred?: boolean } | null>(null);
-  openQueue(id: string | null = this.activeId, item: { mode: "steer" | "follow_up"; text: string; deferred?: boolean } | null = null) {
+  queueItem = $state<QueuedItem | null>(null);
+  openQueue(id: string | null = this.activeId, item: QueuedItem | null = null) {
     if (!id || !this.chatOf(id)?.waiting.length) return void this.toast(t("취소할 대기열이 없습니다"), "error", id);
     this.queueItem = item;
     this.queueDialog = id;
   }
 
   /** Remove one not-yet-delivered steer/queue message. The chat list updates from the `message_dequeued` event. */
-  async cancelQueued(item: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }, id: string | null = this.queueDialog): Promise<boolean> {
+  async cancelQueued(item: QueuedItem, id: string | null = this.queueDialog): Promise<boolean> {
     const chat = this.chatOf(id);
     if (!this.api || !chat) return false;
-    const h = item.mode === "follow_up" && !item.deferred ? chat.held.findIndex((x) => x.text === item.text) : -1;
+    const h = item.mode === "follow_up" && !item.deferred ? chat.held.findIndex(x => x.clientRequestId === item.clientRequestId && x.text === item.text) : -1;
     if (h >= 0) {
       const [held] = chat.held.splice(h, 1);
       chat.restored.push({ ...held!, byHand: true });
       return true;
     }
     // Taken now: the `message_dequeued` event may drop it from `mine` before the answer comes back.
-    const own = chat.mine.find((m) => !m.pending && m.text === item.text);
+    const own = chat.queuedDraft(item);
+    if (own?.pending) return false;
     try {
-      const r = await this.api.cancelQueued(chat.id, item.mode, item.text, item.deferred ? true : undefined);
+      const r = await this.api.cancelQueued(chat.id, item.mode, item.text, item.deferred ? true : undefined, item.clientRequestId);
       if (!r.cancelled) {
         // Already delivered (or gone): drop the stale row so the list matches the server.
-        const i = chat.queued.findIndex((x) => x.mode === item.mode && x.text === item.text && !!x.deferred === !!item.deferred);
+        const i = chat.queued.findIndex((x) => x.clientRequestId === item.clientRequestId && x.mode === item.mode && x.text === item.text && !!x.deferred === !!item.deferred);
         if (i >= 0) chat.queued.splice(i, 1);
         this.toast(t("이미 전달되어 취소할 수 없습니다"), "error", chat.id);
         return false;
@@ -4358,7 +4367,7 @@ class AppStore {
     } catch (e) {
       if ((e as { code?: string })?.code === "not_found") {
         // Session or route is gone on the server: the row can never be cancelled, so drop it.
-        const i = chat.queued.findIndex((x) => x.mode === item.mode && x.text === item.text && !!x.deferred === !!item.deferred);
+        const i = chat.queued.findIndex((x) => x.clientRequestId === item.clientRequestId && x.mode === item.mode && x.text === item.text && !!x.deferred === !!item.deferred);
         if (i >= 0) chat.queued.splice(i, 1);
       }
       this.fail(e, t("대기열에서 빼지 못했습니다"), chat.id);

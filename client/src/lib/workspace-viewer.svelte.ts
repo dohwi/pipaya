@@ -1,3 +1,4 @@
+import { decodeUtf16Preview } from "@shared/preview-text";
 import { SvelteMap } from "svelte/reactivity";
 import type { Zone } from "./layout";
 import type { Api } from "./api";
@@ -757,10 +758,12 @@ export class WorkspaceViewerStore {
 				const truncated = blob.size > FALLBACK_MAX_BYTES;
 				const slice = blob.slice(0, FALLBACK_MAX_BYTES);
 				const buf = new Uint8Array(await slice.arrayBuffer());
-				const binary = buf.includes(0);
-				const content = binary ? "" : new TextDecoder().decode(buf);
+				if (this.seq.file !== ticket || this.selectedPath !== path) return;
+				const utf16 = decodeUtf16Preview(buf, truncated);
+				const binary = utf16 === null || (utf16 === undefined && buf.includes(0));
+				const content = binary ? "" : utf16 ?? new TextDecoder().decode(buf);
 				const lineCount = content ? content.split(/\r?\n/).length : 0;
-				this.fileData = { path, content, binary, truncated, size: blob.size, lineCount };
+				this.fileData = { path, content, binary, truncated, size: blob.size, lineCount, readOnly: !!utf16 };
 			}
 			// Re-anchor recent diff hunks using actual file content so diff line numbers match the file.
 			this.syncRecentChanges();

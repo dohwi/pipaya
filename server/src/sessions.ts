@@ -90,7 +90,7 @@ import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.t
 import type { LegacyResume } from "./acp/legacy-tty.ts";
 
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
-import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
+import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queueIdentity, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 export { GOAL_OPEN, NOTE_OPEN, noteBlock, SCHEDULE_OPEN } from "./session-helpers.ts";
 export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus } from "./session-types.ts";
@@ -199,6 +199,7 @@ export class SessionManager {
 	private deferredRequestKey = new WeakMap<AgentMessage, string>();
 	private editableQueue = new WeakSet<AgentMessage>();
 	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
+	private readonly directPrompts = new WeakSet<AgentMessage>();
 	private readonly cliPrompts = new WeakMap<AgentMessage, "interactive" | "ownerOff">();
 	private readonly automaticTurns = new WeakSet<Live>();
 	private readonly promptOrigins = new WeakMap<AgentMessage, RunOrigin>();
@@ -206,6 +207,7 @@ export class SessionManager {
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
+	private readonly bridgeCatalogs = new WeakMap<Live, string>();
 	private extensionToolsChanged = new WeakSet<Live>();
 	/** At most one in-flight /btw stream per session; a newer /btw aborts the previous one. */
 	private activeBtw = new Map<string, AbortController>();
@@ -800,7 +802,9 @@ export class SessionManager {
 	private questionGuidance(id: string | undefined, available: boolean): string {
 		const live = id ? this.live.get(id) : undefined;
 		const disabled = this.disabledTools(id).includes(ASK_USER_TOOL);
-		return "\n\n" + questionPolicy(live?.running ? live.promptOrigin ?? live.origin : "user", disabled, available, !live?.running || !!live.clientPrompt, this.approvalMode(id) === "always");
+		// Queue admission can revoke run-wide mutation authority. Guidance follows only the message being consumed.
+		const direct = !live?.running || (live.directPrompt ?? !!live.clientPrompt);
+		return "\n\n" + questionPolicy(live?.running ? live.promptOrigin ?? live.origin : "user", disabled, available, direct, this.approvalMode(id) === "always");
 	}
 
 	private disabledToolReason(id: string, name: string): string {
@@ -829,8 +833,14 @@ export class SessionManager {
 		}
 	}
 
+	private refreshToolChoices(id: string, live: Live): void {
+		// A native-only switch must not rotate an unchanged CLI lease (or discard a connection-local grant).
+		if (live.acp && this.bridgeCatalogs.get(live) === JSON.stringify(this.bridgeToolNames(id))) return;
+		this.refreshTools(live);
+	}
+
 	notifyToolDefaultsChanged(): void {
-		for (const live of this.live.values()) this.refreshTools(live);
+		for (const [id, live] of this.live) this.refreshToolChoices(id, live);
 	}
 
 	/** Called when the server's MCP tool set changes so active runs pick up added/removed MCP tools on their next turn. */
@@ -1111,7 +1121,7 @@ export class SessionManager {
 	private queuedOf(id: string, mode?: Waiting["mode"]): Waiting[] {
 		const live = this.live.get(id);
 		if (!live) return [];
-		const queue = queuedIn(live);
+		const queue = queuedIn(live, this.deferredRequestKey);
 		if (!mode) return queue;
 		const filter = this.queueMode(live, mode);
 		return queue.filter((q) => q.mode === filter);
@@ -1140,13 +1150,13 @@ export class SessionManager {
 		const dropped: Waiting[] = [];
 		for (const mode of ["steer", "follow_up"] as const) {
 			for (const m of agentQueue(live, mode) ?? []) {
-				if (!park || !this.queueDrafts.has(m)) dropped.push({ mode: live.acp?.isSteer(m) ? "steer" : mode, text: queuedText(m) });
+				if (!park || !this.queueDrafts.has(m)) dropped.push({ ...queueIdentity(this.deferredRequestKey.get(m)), mode: live.acp?.isSteer(m) ? "steer" : mode, text: queuedText(m) });
 				this.releaseRequestKey(this.deferredRequestKey.get(m));
 			}
 		}
 		for (const d of live.deferred ?? []) {
 			const key = d.kind === "message" ? d.message : d;
-			if (!park || !this.queueDrafts.has(key)) dropped.push({ mode: "follow_up", text: d.text, deferred: true });
+			if (!park || !this.queueDrafts.has(key)) dropped.push({ ...queueIdentity(d.reqKey), mode: "follow_up", text: d.text, deferred: true });
 			this.releaseRequestKey(d.reqKey ?? (d.kind === "message" ? this.deferredRequestKey.get(d.message) : undefined));
 		}
 		live.agent.clearAllQueues();
@@ -1454,13 +1464,16 @@ export class SessionManager {
 		const record = this.get(id);
 		const live = this.live.get(id);
 		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
-		if (change) live.acp.setCliApproval(change, value => this.store.setCliRestriction(id, value));
 		const mode = this.approvalMode(id);
-		const policy = live.acp.cliApproval;
-		if (policy !== "deny") {
-			if (mode === "always") return { policy: "ask" as const };
-			if (mode === "off" && !live.acp.explicitAsk) return { policy: "once" as const };
+		// A grant refused under Always must not silently become active when the mode changes.
+		if (change && !(change === "once" && mode === "always")) {
+			live.acp.setCliApproval(change, value => this.store.setCliRestriction(id, value));
 		}
+		const policy = live.acp.cliApproval;
+		if (policy === "deny") return { policy };
+		if (mode === "always") return { policy: "ask" as const };
+		if (mode === "off" && !live.acp.explicitAsk) return { policy: "once" as const };
+		if (this.disabledTools(id).includes(ASK_USER_TOOL)) return { policy, muted: true };
 		return { policy };
 	}
 
@@ -2064,7 +2077,7 @@ export class SessionManager {
 			this.goals?.onSessionClosed(id);
 		}
 		if (live) {
-			if (clean.toolOverrides) this.refreshTools(live);
+			if (clean.toolOverrides) this.refreshToolChoices(id, live);
 			if (clean.provider || clean.model) {
 				const m = this.registry.models.getModel(updated.provider, updated.model);
 				// pi swaps the model in place; an agent CLI (or a move to/from one) is rebuilt by ensureLive on the next run
@@ -2579,7 +2592,7 @@ export class SessionManager {
 			const append = () => (live.deferred ??= []).push(command);
 			if (input[clientPromptKey]) this.queueDrafts.admit(id, command, input.text, append);
 			else append();
-			this.queueNotice(id, "message_queued", { mode: requestedMode, text: input.text, deferred: true });
+			this.queueNotice(id, "message_queued", { ...queueIdentity(reqKey), mode: requestedMode, text: input.text, deferred: true });
 			return { accepted: requestedMode, deferred: true };
 		}
 		const rawText = input.text;
@@ -2704,6 +2717,7 @@ export class SessionManager {
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		const delivery = input[peerDeliveryKey];
 		this.promptOrigins.set(message, origin);
+		if (input[clientPromptKey] && origin === "user" && !delivery && !question) this.directPrompts.add(message);
 		if (live.acp && input[interactivePromptKey] && origin === "user" && !delivery && !question) {
 			// Only this owner message, not its whole run, can carry Off through a queue or retry.
 			this.cliPrompts.set(message, input[ownerPromptKey] && this.approvalMode(id) === "off" ? "ownerOff" : "interactive");
@@ -2745,7 +2759,7 @@ export class SessionManager {
 				else input.onAccepted?.();
 				enqueue(() => live.agent.steer(message));
 				const queuedAs = this.queueMode(live, mode);
-				this.queueNotice(id, "message_queued", { mode: queuedAs, text: input.text });
+				this.queueNotice(id, "message_queued", { ...queueIdentity(reqKey), mode: queuedAs, text: input.text });
 				return { accepted: queuedAs };
 			}
 			const notice = questionNotices.get(message);
@@ -2762,14 +2776,14 @@ export class SessionManager {
 					...(!delivery && input.onAccepted ? { onStart: input.onAccepted } : {}),
 					...(reqKey ? { reqKey } : {}),
 				}));
-				this.queueNotice(id, "message_queued", { mode, text: input.text, deferred: true });
+				this.queueNotice(id, "message_queued", { ...queueIdentity(reqKey), mode, text: input.text, deferred: true });
 				if (origin === "user") this.batches.prioritize(id, live);
 				return { accepted: mode, deferred: true };
 			}
 			if (!delivery) input.onAccepted?.();
 			if (notice) notice.queuedAs = "follow_up";
 			enqueue(() => live.agent.followUp(message));
-			this.queueNotice(id, "message_queued", { mode, text: input.text });
+			this.queueNotice(id, "message_queued", { ...queueIdentity(reqKey), mode, text: input.text });
 			if (origin === "user") this.batches.prioritize(id, live);
 			return { accepted: mode };
 		}
@@ -2980,23 +2994,24 @@ export class SessionManager {
 			queue[i] = other;
 			queue[j] = message;
 		}
-		this.bus.publish(id, "queue_changed", { mode, text, replacement, swap, target });
+		this.bus.publish(id, "queue_changed", { ...queueIdentity(this.deferredRequestKey.get(message)), mode, text, replacement, swap, target });
 		return true;
 	}
 
 	/** Removes one not-yet-delivered steer/follow_up message (the first one in that queue with this text). */
-	cancelQueued(id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean): boolean {
+	cancelQueued(id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean, clientRequestId?: string): boolean {
 		this.get(id);
 		const live = this.live.get(id);
 		if (!live) return false;
+		const matches = (key?: string) => !clientRequestId || key === `${id}\0${clientRequestId}`;
 		const held = (): boolean => {
-			const j = live.deferred?.findIndex((d) => d.text === text) ?? -1;
+			const j = live.deferred?.findIndex((d) => d.text === text && matches(d.reqKey)) ?? -1;
 			if (j < 0) return false;
 			const removed = live.deferred![j]!;
 			this.queueDrafts.forget(removed.kind === "message" ? removed.message : removed);
 			live.deferred!.splice(j, 1);
 			this.releaseRequestKey(removed.reqKey ?? (removed.kind === "message" ? this.deferredRequestKey.get(removed.message) : undefined));
-			this.queueNotice(id, "message_dequeued", { mode: "follow_up", text, deferred: true });
+			this.queueNotice(id, "message_dequeued", { ...queueIdentity(removed.reqKey), mode: "follow_up", text, deferred: true });
 			if (removed.kind === "compact") this.batches.commandRemoved(id, live);
 			return true;
 		};
@@ -3004,12 +3019,12 @@ export class SessionManager {
 		mode = this.queueMode(live, mode);
 		const items = agentQueue(live, live.acp ? "follow_up" : mode);
 		if (!items) return deferred === undefined && mode === "follow_up" && held();
-		const i = items.findIndex((m) => queuedText(m) === text && (!live.acp || live.acp.isSteer(m) === (mode === "steer")));
+		const i = items.findIndex((m) => matches(this.deferredRequestKey.get(m)) && queuedText(m) === text && (!live.acp || live.acp.isSteer(m) === (mode === "steer")));
 		if (i < 0) return deferred === undefined && mode === "follow_up" && held();
 		this.queueDrafts.forget(items[i]!);
 		const [removed] = items.splice(i, 1);
 		if (removed) this.releaseRequestKey(this.deferredRequestKey.get(removed));
-		this.queueNotice(id, "message_dequeued", { mode, text });
+		this.queueNotice(id, "message_dequeued", { ...queueIdentity(removed && this.deferredRequestKey.get(removed)), mode, text });
 		return true;
 	}
 
@@ -3436,6 +3451,7 @@ export class SessionManager {
 		this.cliTurns.delete(live);
 		this.automaticTurns.delete(live);
 		live.origin = live.promptOrigin = origin;
+		live.directPrompt = undefined;
 		live.unattended = false;
 		live.clientPrompt = false;
 		live.runStartedAt = Date.now();
@@ -3712,7 +3728,7 @@ export class SessionManager {
 			if (head.kind === "compact") {
 				this.queueDrafts.forget(head);
 				live.deferred.shift();
-				this.queueNotice(id, "message_dequeued", { mode: "follow_up", text: head.text, deferred: true });
+				this.queueNotice(id, "message_dequeued", { ...queueIdentity(head.reqKey), mode: "follow_up", text: head.text, deferred: true });
 				try {
 					await this.compact(id, head.instructions);
 				} catch (e) {
@@ -4183,7 +4199,7 @@ export class SessionManager {
 					this.queuedModes.delete(message);
 					this.queueDrafts.forget(message);
 					this.releaseRequestKey(this.deferredRequestKey.get(message));
-					this.queueNotice(record.id, "message_dequeued", { mode, text: queuedText(message), reason: "stopped" });
+					this.queueNotice(record.id, "message_dequeued", { ...queueIdentity(this.deferredRequestKey.get(message)), mode, text: queuedText(message), reason: "stopped" });
 					return false;
 				}
 				return questionNotices.has(message) ? !skipQuestionNotice(message) : undefined;
@@ -4340,6 +4356,7 @@ export class SessionManager {
 		live.acp = acp;
 		live.revokeAcpBridge = bridge?.revoke;
 		live.retireAcp = false;
+		this.bridgeCatalogs.set(live, JSON.stringify(this.bridgeToolNames(record.id, live)));
 		const off = acp.subscribe((event) => this.onAgentEvent(record.id, live, event));
 		// Dropping the live session (delete, close, idle eviction, shutdown, model change) also ends the CLI process.
 		live.unsubscribe = () => {
@@ -4451,6 +4468,7 @@ export class SessionManager {
 			const retry = body ? { role: "user" as const, content: body, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } } : undefined;
 			if (retry) {
 				this.promptOrigins.set(retry, this.promptOrigins.get(prompt) ?? live.origin);
+				if (this.directPrompts.has(prompt)) this.directPrompts.add(retry);
 				const source = this.cliPrompts.get(prompt);
 				if (source) this.cliPrompts.set(retry, source);
 			}
@@ -4553,9 +4571,9 @@ export class SessionManager {
 		return buildTools(enabled, cwd, [], ctx, defs);
 	}
 
-	private bridgeToolNames(id: string): string[] {
+	private bridgeToolNames(id: string, live = this.live.get(id)): string[] {
 		const record = this.store.get(id);
-		if (!record || record.closed || !isAcpProvider(record.provider) || !this.live.get(id)?.acp) return [];
+		if (!record || record.closed || !isAcpProvider(record.provider) || !live?.acp) return [];
 		const image = this.imageModel?.resolve();
 		return enabledTools(this.toolPlan(record.tools, id)).filter((name) => ACP_BRIDGE_TOOLS.has(name) && (name !== IMAGE_TOOL || image));
 	}
@@ -5422,7 +5440,10 @@ export class SessionManager {
 			}
 			case "message_start":
 				// A queued peer can join a user run. Change guidance on consumption, not on enqueue.
-				if (event.message.role === "user") live.promptOrigin = this.promptOrigins.get(event.message) ?? live.origin;
+				if (event.message.role === "user") {
+					live.promptOrigin = this.promptOrigins.get(event.message) ?? live.origin;
+					live.directPrompt = this.directPrompts.has(event.message);
+				}
 				if (live.acp && event.message.role === "user") {
 					const source = this.cliPrompts.get(event.message);
 					if (source) this.cliTurns.set(live, source);

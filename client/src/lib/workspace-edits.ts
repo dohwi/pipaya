@@ -58,6 +58,8 @@ export interface DiffHunk {
 }
 
 export interface WorkspaceFileData {
+	/** Decoded non-UTF-8 text must not be saved through the UTF-8 editor. */
+	readOnly?: boolean;
 	path: string;
 	content: string;
 	binary: boolean;

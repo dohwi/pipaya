@@ -69,13 +69,17 @@ export function extOf(name: string): string {
 
 const isPreviewableImage = (name: string, mimeType: string): boolean => previewKind(name, mimeType) === "image" && mimeType !== "image/svg+xml";
 
+export function draftBlob({ data, mimeType }: Pick<UploadFile, "data" | "mimeType">): Blob {
+	const bin = atob(data);
+	const bytes = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+	return new Blob([bytes], { type: mimeType });
+}
+
 const base64BlobUrl = (data: string, mimeType: string): string | undefined => {
 	if (!data) return undefined;
 	try {
-		const bin = atob(data);
-		const bytes = new Uint8Array(bin.length);
-		for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-		return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+		return URL.createObjectURL(draftBlob({ data, mimeType }));
 	} catch {
 		return undefined;
 	}

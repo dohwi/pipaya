@@ -135,7 +135,7 @@
 					</div>
 					{#if supported && info}
 						<p class="hint">{t("기본값은 서버 설정을 따릅니다. 켜기와 끄기는 이 세션에만 적용됩니다.")}</p>
-						{#if cli}<p class="hint">{t("CLI 실행 승인은 질문 도구와 별개입니다.")}</p>{/if}
+						{#if cli}<p class="hint">{t("질문을 끄면 확인이 필요한 CLI 요청은 거절됩니다. 항상 묻기 설정은 유지됩니다.")}</p>{/if}
 					{:else}
 						<p class="hint">{t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요")}</p>
 					{/if}

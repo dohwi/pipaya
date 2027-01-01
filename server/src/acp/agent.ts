@@ -661,6 +661,8 @@ export class AcpAgent {
 			if (entry.result && entry.wire.title === "wait" && (entry.wire.status === "completed" || this.completedWaits.has(u.toolCallId))) this.compactWait(u.toolCallId, entry);
 		}
 	}
+	// A duplicate permission request must not close the card belonging to the first waiter.
+	private readonly permissionWaits = new Set<string>();
 	private async incoming(method: string, params: Wire): Promise<Wire> {
 		if (method !== "session/request_permission") throw new RpcError(-32601, "Method not found");
 		const cancelled = { outcome: { outcome: "cancelled" } };
@@ -669,6 +671,7 @@ export class AcpAgent {
 		const { toolCall, options } = params;
 		if (typeof toolCall?.toolCallId !== "string" || !Array.isArray(options) || !options.every(o => typeof o?.optionId === "string" && typeof o.name === "string" && typeof o.kind === "string")) return cancelled;
 		if (new Set(options.map((o) => o.optionId)).size !== options.length) return cancelled;
+		if (this.permissionWaits.has(toolCall.toolCallId)) return cancelled;
 		const reported = this.calls.get(toolCall.toolCallId)?.wire;
 		const provider = this.state.model.provider;
 		const requestedBridgeTool = bridgeToolName(provider, toolCall, this.codexBridgeName);
@@ -679,6 +682,7 @@ export class AcpAgent {
 		let cancel!: () => void;
 		const aborted = new Promise<null>(resolve => { cancel = () => resolve(null); });
 		signal.addEventListener("abort", cancel, { once: true });
+		this.permissionWaits.add(toolCall.toolCallId);
 		try {
 			const readPath = this.kind === "agy" ? singleRead(this.calls.get(toolCall.toolCallId)?.wire, toolCall) : undefined;
 			const optionId = await Promise.race([aborted, this.opts.askPermission({ toolCallId: toolCall.toolCallId, title: toolCall.title ?? "Tool permission", options, ...(readPath ? { readPath } : {}), ...(bridgeTool ? { bridgeTool } : {}) }, signal)]);
@@ -686,7 +690,7 @@ export class AcpAgent {
 			if (!picked || picked.kind.startsWith("reject")) this.settleRefused(toolCall.toolCallId);
 			return picked ? { outcome: { outcome: "selected", optionId } } : cancelled;
 		} catch { this.settleRefused(toolCall.toolCallId); return cancelled; }
-		finally { signal.removeEventListener("abort", cancel); }
+		finally { this.permissionWaits.delete(toolCall.toolCallId); signal.removeEventListener("abort", cancel); }
 	}
 	private health(h: AcpProbeHealth) {
 		try { this.opts.onHealth?.(h); } catch { /* a listener failing must not break the turn */ }

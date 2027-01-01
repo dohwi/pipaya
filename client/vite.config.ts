@@ -11,10 +11,16 @@ export default defineConfig(({ mode }) => {
 	const canary = loadEnv(mode, import.meta.dirname).VITE_PIPAYA_CHANNEL === "canary";
 	return {
 		plugins: [svelte(), eachGuard(), {
-			name: "pdfjs-resources",
+			name: "preview-resources",
 			apply: "build",
-			// PDF.js looks up named character maps, fonts and scan decoders on demand, even offline.
+			// The Ogg and PDF readers look up named assets on demand, even offline.
 			generateBundle() {
+				const ogv = resolve(import.meta.dirname, "node_modules/ogv/dist");
+				const codecs = ["demuxer-ogg", "decoder-video-theora", "decoder-audio-opus", "decoder-audio-vorbis"];
+				const modules = codecs.flatMap(codec => ["js", "wasm"].map(ext => `ogv-${codec}-wasm.${ext}`));
+				for (const name of ["ogv.js", ...modules, ...readdirSync(ogv).filter(n => n.startsWith("COPYING"))]) {
+					this.emitFile({ type: "asset", fileName: `ogv/${name}`, source: readFileSync(resolve(ogv, name)) });
+				}
 				const root = resolve(import.meta.dirname, "node_modules/pdfjs-dist");
 				for (const dir of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
 					for (const name of readdirSync(resolve(root, dir))) {

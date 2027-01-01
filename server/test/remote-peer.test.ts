@@ -8,6 +8,7 @@ import { maintainDb, openDb } from "../src/db.ts";
 import type { PeerNetworkRequest, PeerOperation, PeerOptions, PeerRejection } from "../src/extensions/types.ts";
 import { PEER_OPTIONS, type OutboundPeer, type PeerHost } from "../src/peers.ts";
 import { askQuestion, builtinAsk, type QuestionManager } from "../src/questions.ts";
+import { clientPromptKey } from "../src/sessions.ts";
 import { SessionStore } from "../src/store.ts";
 import { TOOL_DEFS, type ToolContext } from "../src/tools.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
@@ -141,6 +142,17 @@ test("a remote follow-up gets peer guidance when consumed inside a user run", as
 	expect(guidance[0]).not.toContain("This is a peer run");
 	expect(guidance[1]).toContain("This is a peer run");
 	expect(guidance[1]).toContain("Proceed without asking again");
+});
+
+test("a native client follow-up uses direct guidance after a peer", async () => {
+	const { id } = await app.sessions.create({});
+	await app.sessions.configureSession(id, { toolOverrides: { ask_user: false } });
+	await app.sessions.send(id, { text: "start", origin: "peer" });
+	expect((await app.sessions.send(id, { text: "follow", mode: "follow_up", [clientPromptKey]: true })).accepted).toBe("follow_up");
+	await idle(id);
+	const guidance = echo.requests.slice(-2).map(r => r.body.messages.find((m: { role: string }) => m.role === "system").content);
+	expect(guidance[0]).toContain("This is a peer run");
+	expect(guidance[1]).toContain("Treat the direct request");
 });
 
 test("remote management, model discovery and split groups use the destination's services", async () => {
