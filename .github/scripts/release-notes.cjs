@@ -1,7 +1,11 @@
 'use strict';
 
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+
 // Resolve the channel's rolling tag once, before publication. All platforms get the same snapshot.
-module.exports = async function releaseNotes({ github, context, tag, notes = require('../../client/release-notes.json') }) {
+module.exports = async function releaseNotes({ github, context, tag }) {
+	const notes = JSON.parse(readFileSync(join(__dirname, '../../client/release-notes.json'), 'utf8'));
 	const { repo, sha } = context;
 	const { git, repos } = github.rest;
 	const { data: ref } = await git.getRef({ ...repo, ref: `tags/${tag}` });
