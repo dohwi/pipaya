@@ -90,7 +90,7 @@ import { clampServiceTier } from "./service-tier";
 import { clampThinkingLevel } from "./thinking";
 import { canAddToGroup, findSessionNeighbour, stripSessionFromGroups } from "./store/groups-ops";
 import { parseAppBackup } from "./store/configuration-ops";
-import { cueBackgroundEvent, handleOpenServerEvent } from "./store/event-handler";
+import { cueBackgroundEvent, handleMediaEvent, handleOpenServerEvent } from "./store/event-handler";
 import type { SettingsFocus } from "./settings-focus";
 import { SidebarState, reorder } from "./sidebar.svelte";
 import { ScheduleBook } from "./schedule-book.svelte";
@@ -1463,6 +1463,7 @@ class AppStore {
         }
       },
       event: (l, e) => {
+        handleMediaEvent(e);
         applyLiveEvent(l.data, e);
         applyLinkEvent(l.data, e, () => void l.refreshActivity());
         this.followBookEvent(l, e);
