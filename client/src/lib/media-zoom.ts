@@ -127,6 +127,8 @@ export function wheelPixels(e: { deltaX: number; deltaY: number; deltaMode?: num
 export interface InlineMediaZoomOptions {
 	/** the clipping box that receives the gestures */
 	host: HTMLElement;
+	/** Optional larger hit area, e.g. the margins of a dedicated video preview. */
+	gestureHost?: HTMLElement;
 	/** what is scaled and moved (the <video> or <img>) */
 	target: HTMLElement;
 	/** presses inside this selector belong to controls: no pan or pinch starts there. Default: the video player's controls. */
@@ -151,7 +153,7 @@ export const DEFAULT_ZOOM_IGNORE = ".wd-video-bar, .wd-video-top, .wd-video-zoom
 const PAN_SLOP = 4;
 
 export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMediaZoom {
-	const { host, target } = opts;
+	const { host, target, gestureHost = host } = opts;
 	const ignore = opts.ignoreTarget ?? DEFAULT_ZOOM_IGNORE;
 	let st: ZoomState = { ...FIT };
 	let disposed = false;
@@ -194,8 +196,8 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 		host.classList.toggle("zoom-dragging", engaged);
 		target.classList.toggle("snap", !engaged);
 		// pan-x pan-y at fit size lets a finger scroll the page; zoomed, the finger moves the picture
-		if (zoomed) host.style.touchAction = "none";
-		else host.style.removeProperty("touch-action");
+		if (zoomed) gestureHost.style.touchAction = "none";
+		else gestureHost.style.removeProperty("touch-action");
 	}
 	function set(next: ZoomState) {
 		const before = st;
@@ -341,15 +343,15 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 		if ((e.touches.length >= 2 || st.scale > 1) && e.cancelable && !isIgnored(e)) e.preventDefault();
 	}
 
-	host.addEventListener("wheel", onWheel, { passive: false });
-	host.addEventListener("pointerdown", onDown);
-	host.addEventListener("pointermove", onMove);
-	host.addEventListener("pointerup", onUp);
-	host.addEventListener("pointercancel", onUp);
-	host.addEventListener("click", onClickCapture, true);
-	host.addEventListener("dblclick", onDblClickCapture, true);
-	host.addEventListener("touchstart", onTouchStart, { passive: false });
-	host.addEventListener("touchmove", onTouchMove, { passive: false });
+	gestureHost.addEventListener("wheel", onWheel, { passive: false });
+	gestureHost.addEventListener("pointerdown", onDown);
+	gestureHost.addEventListener("pointermove", onMove);
+	gestureHost.addEventListener("pointerup", onUp);
+	gestureHost.addEventListener("pointercancel", onUp);
+	gestureHost.addEventListener("click", onClickCapture, true);
+	gestureHost.addEventListener("dblclick", onDblClickCapture, true);
+	gestureHost.addEventListener("touchstart", onTouchStart, { passive: false });
+	gestureHost.addEventListener("touchmove", onTouchMove, { passive: false });
 	const ro = typeof ResizeObserver === "function" ? new ResizeObserver(reclamp) : null;
 	ro?.observe(host);
 	ro?.observe(target);
@@ -361,15 +363,15 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 		dispose: () => {
 			if (disposed) return;
 			disposed = true;
-			host.removeEventListener("wheel", onWheel);
-			host.removeEventListener("pointerdown", onDown);
-			host.removeEventListener("pointermove", onMove);
-			host.removeEventListener("pointerup", onUp);
-			host.removeEventListener("pointercancel", onUp);
-			host.removeEventListener("click", onClickCapture, true);
-			host.removeEventListener("dblclick", onDblClickCapture, true);
-			host.removeEventListener("touchstart", onTouchStart);
-			host.removeEventListener("touchmove", onTouchMove);
+			gestureHost.removeEventListener("wheel", onWheel);
+			gestureHost.removeEventListener("pointerdown", onDown);
+			gestureHost.removeEventListener("pointermove", onMove);
+			gestureHost.removeEventListener("pointerup", onUp);
+			gestureHost.removeEventListener("pointercancel", onUp);
+			gestureHost.removeEventListener("click", onClickCapture, true);
+			gestureHost.removeEventListener("dblclick", onDblClickCapture, true);
+			gestureHost.removeEventListener("touchstart", onTouchStart);
+			gestureHost.removeEventListener("touchmove", onTouchMove);
 			ro?.disconnect();
 			clearTimeout(gestureTimer);
 			for (const id of captured) {
@@ -386,7 +388,7 @@ export function attachInlineMediaZoom(opts: InlineMediaZoomOptions): InlineMedia
 			target.style.transform = "";
 			target.classList.remove("zoomed", "snap");
 			host.classList.remove("zoomed", "zoom-dragging");
-			host.style.removeProperty("touch-action");
+			gestureHost.style.removeProperty("touch-action");
 		},
 	};
 }

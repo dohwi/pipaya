@@ -2017,6 +2017,11 @@ html.dnd {
 	background: linear-gradient(transparent, color-mix(in srgb, #000 70%, transparent));
 	transition: opacity var(--motion-fast) var(--ease-std);
 }
+@media (pointer: coarse) {
+	/* Let a pinch start in the gradient and gaps without stealing a button or slider. */
+	.wd-video-bar { pointer-events: none; }
+	.wd-video-wrap:not(.idle) .wd-video-bar :is(button, input) { pointer-events: auto; }
+}
 .wd-video-wrap.idle .wd-video-bar {
 	opacity: 0;
 	pointer-events: none;
@@ -2292,6 +2297,15 @@ html.dnd {
 	display: none;
 }
 
+/* OGV.js draws into an absolutely positioned canvas. Preserve its native aspect as the player shrinks. */
+ogvjs.wd-video {
+	position: relative;
+}
+.wd-video-wrap:not(.open) ogvjs.wd-video {
+	width: var(--ogv-width, 100%);
+	height: auto;
+	aspect-ratio: var(--ogv-ratio, 16 / 9);
+}
 /* inside the Lightbox (Lightbox.svelte): playback bar only, sized to clear the top bar and the dots for 16:9 and 9:16 */
 .wd-video-wrap.lightbox-mode {
 	min-width: min(320px, 90vw);

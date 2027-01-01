@@ -1,4 +1,5 @@
 import { registerWorkspaceEntry } from "./workspace-entry.ts";
+import { decodeUtf16Preview } from "../shared/preview-text.ts";
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeSync } from "node:fs";
@@ -571,7 +572,9 @@ export function registerWorkspaceViewerRoutes(
 		const st = lstatSync(abs);
 		if (!st.isFile()) throw badRequest("not a regular file");
 		const { buf, truncated, size } = readHeadBytes(abs, MAX_FILE_BYTES);
-		if (buf.includes(0)) {
+		const utf16 = decodeUtf16Preview(buf, truncated);
+		if (utf16) return { path, content: utf16, binary: false, truncated, size, lineCount: utf16.split(/\r?\n/).length, readOnly: true };
+		if (utf16 === null || buf.includes(0)) {
 			return { path, content: "", binary: true, truncated: false, size, lineCount: 0 };
 		}
 		const content = buf.toString("utf-8");

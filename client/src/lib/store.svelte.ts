@@ -4289,7 +4289,11 @@ class AppStore {
     this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
 
   /** Open a file preview (null = closed) */
-  filePreview = $state<{ sessionId: string; file: FileRef } | null>(null);
+  filePreview = $state<{ sessionId: string; file: FileRef; draft?: UploadFile } | null>(null);
+  openDraftFile(draft: UploadFile) {
+    const { name, mimeType, size } = draft;
+    this.filePreview = { sessionId: "", file: { path: "", name, mimeType, size }, draft };
+  }
   openFile(sessionId: string, file: FileRef) {
     this.filePreview = { sessionId, file };
   }

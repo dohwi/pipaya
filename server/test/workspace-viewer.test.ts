@@ -315,6 +315,89 @@ describe("workspace viewer routes", () => {
 		}
 	});
 
+	test("previews UTF-16 LE/BE BOM text read-only, without a save version", async () => {
+		const dir = mkTempDir("pipaya-wv-utf16-");
+		const text = "h\u00e9llo\nworld\ud83c\udf0d\n";
+		const le = Buffer.from(text, "utf16le");
+		writeFileSync(join(dir, "le.txt"), Buffer.concat([Buffer.from([0xff, 0xfe]), le]));
+		writeFileSync(join(dir, "be.txt"), Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(le).swap16()]));
+		writeFileSync(join(dir, "utf8.txt"), Buffer.from(text, "utf-8"));
+		const { app, db } = await setupServer(dir);
+		try {
+			for (const name of ["le.txt", "be.txt"]) {
+				const res = await app.inject({ method: "GET", url: `/sessions/s1/workspace/file?path=${name}` });
+				expect(res.statusCode).toBe(200);
+				const file = res.json();
+				expect(file.binary).toBe(false);
+				expect(file.readOnly).toBe(true);
+				expect(file.content).toBe(text);
+				expect(file.lineCount).toBe(3);
+				expect(file.truncated).toBe(false);
+				expect(file.version).toBeUndefined();
+				// The bytes are not UTF-8, so the write path must refuse rather than re-encode them.
+				const before = readFileSync(join(dir, name));
+				const put = await app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: name, content: file.content } });
+				expect(put.statusCode).toBe(400);
+				expect(Buffer.compare(readFileSync(join(dir, name)), before)).toBe(0);
+			}
+			// Plain UTF-8 keeps its editable view: writable and versioned, with no readOnly flag.
+			const utf8 = (await app.inject({ method: "GET", url: "/sessions/s1/workspace/file?path=utf8.txt" })).json();
+			expect(utf8.readOnly).toBeUndefined();
+			expect(utf8.binary).toBe(false);
+			expect(utf8.content).toBe(text);
+			expect(typeof utf8.version).toBe("string");
+		} finally {
+			await app.close();
+			db.close();
+		}
+	});
+
+	test("keeps malformed UTF-16 and binary previews binary and cuts truncated text on a codepoint boundary", async () => {
+		const dir = mkTempDir("pipaya-wv-utf16-bad-");
+		// BOM followed by an odd trailing byte: not usable UTF-16, so it stays binary.
+		writeFileSync(join(dir, "odd.txt"), Buffer.from([0xff, 0xfe, 0x61, 0x00, 0x62]));
+		// BOM with an unpaired surrogate: invalid UTF-16, so it stays binary.
+		writeFileSync(join(dir, "lone.txt"), Buffer.from([0xfe, 0xff, 0xdc, 0x00]));
+		// A lone BOM carries no text.
+		writeFileSync(join(dir, "bom-only.txt"), Buffer.from([0xff, 0xfe]));
+		writeFileSync(join(dir, "nul.bin"), Buffer.from([0xff, 0xfe, 0x61, 0, 0, 0]));
+		writeFileSync(join(dir, "bin.dat"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]));
+		// Larger than the 256 KiB preview cap: the 2-byte BOM plus 131_070 BMP units fill it exactly, so the
+		// capped read ends on the lead half of the following surrogate pair.
+		const prefix = "a".repeat(131_070);
+		const big = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${prefix}\ud83d\ude00tail\n`, "utf16le")]);
+		writeFileSync(join(dir, "big.txt"), big);
+		// Same shape in big-endian: the capped read ends on a dangling lead surrogate too.
+		writeFileSync(join(dir, "big-be.txt"), Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(`${prefix}\ud83d\ude00tail\n`, "utf16le").swap16()]));
+		const { app, db } = await setupServer(dir);
+		try {
+			for (const name of ["odd.txt", "lone.txt", "bom-only.txt", "nul.bin", "bin.dat"]) {
+				const res = await app.inject({ method: "GET", url: `/sessions/s1/workspace/file?path=${name}` });
+				expect(res.statusCode).toBe(200);
+				const file = res.json();
+				expect(file.binary).toBe(true);
+				expect(file.readOnly).toBeUndefined();
+				expect(file.content).toBe("");
+				expect(file.version).toBeUndefined();
+			}
+			for (const name of ["big.txt", "big-be.txt"]) {
+				const res = await app.inject({ method: "GET", url: `/sessions/s1/workspace/file?path=${name}` });
+				expect(res.statusCode).toBe(200);
+				const file = res.json();
+				expect(file.binary).toBe(false);
+				expect(file.readOnly).toBe(true);
+				expect(file.truncated).toBe(true);
+				expect(file.version).toBeUndefined();
+				// The half-decoded surrogate pair at the boundary is dropped, not turned into U+FFFD.
+				expect(file.content).toBe(prefix);
+				expect(file.content).not.toContain("\uFFFD");
+			}
+		} finally {
+			await app.close();
+			db.close();
+		}
+	});
+
 	test("handles non-git working directory gracefully", async () => {
 		const dir = mkTempDir("pipaya-wv-nogit-");
 		writeFileSync(join(dir, "note.txt"), "plain text\n");

@@ -61,6 +61,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 import { localizeError } from "./ko-error";
 import { LocalizedError, msg, t } from "./i18n";
 import { uid } from "./format";
+import type { WorkspaceFileData } from "./workspace-edits";
 import type { AccountLimits } from "./account-limits";
 import type { RepoInfo } from "./projects";
 import { uniqueBy } from "./unique";
@@ -1419,14 +1420,7 @@ export class Api {
 	}
 
 	workspaceFile(sessionId: string, path: string, signal?: AbortSignal) {
-		return this.req<{
-			path: string;
-			content: string;
-			binary: boolean;
-			truncated: boolean;
-			size: number;
-			lineCount: number;
-		}>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/file?path=${encodeURIComponent(path)}`, undefined, signal);
+		return this.req<WorkspaceFileData>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/file?path=${encodeURIComponent(path)}`, undefined, signal);
 	}
 
 	workspaceStat(sessionId: string, workDir: string, path: string, signal?: AbortSignal) {
