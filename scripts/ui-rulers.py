@@ -7,7 +7,7 @@ Needs .agents/bin/dev-up.sh to have run (this worktree's own dev pair). Writes u
   <name>.png         the same with column lines, a top ruler (gap between columns) and a left ruler
                      (teal = element height, magenta = space between), plus the numbers printed on stdout.
 --seed adds folders with conversations, a closed one, a terminal and a split tab, so every row type exists.
-Expected result on a clean tree: columns 28 / 48 / 68 / 236 / 256 on a 288px sidebar, every row 32px.
+Expected result on a clean tree: columns 28 / 48 / 68 / 236 / 256 on a 288px sidebar, tree rows 32px, server header 36px.
 """
 import json, pathlib, subprocess, sys, urllib.request
 
@@ -56,7 +56,7 @@ MEASURE = """()=>{const R=e=>e.getBoundingClientRect();const q=s=>[...document.q
  const side=q('.side')[0];
  return {W:side?R(side).width:0,
   cols:[['chevron',cx('.dir .chev')],['folder icon',cx('.dir .dicon')],['tab icon',cx('.item.nested.tab .lead')],['list button',cx('.dir .listbtn')],['+ ⋯ ↺',cx('.dir .dirnew:not(.listbtn)')]],
-  extra:[['group line',cx('.grprail')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server chevron',cx('.srvhead .chev')],['server +',cx('.srvhead .dirnew:not(.listbtn, .foldall)')]],
+  extra:[['group line',cx('.grprail')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server icon',cx('.srvhead .sicon')],['server +',cx('.srvhead .dirnew:not(.listbtn, .foldall)')]],
   brand:box('.brandrow'),card:box('.srv.band'),
   rows:q('.side .srv.band .srvhead,.side .srv.band .dir,.side .srv.band .item').filter(e=>e.closest('.srv.band')===q('.side .srv.band')[0]).map(e=>{const b=R(e);return [b.top,b.bottom]})}}"""
 S, H = 3, 520
@@ -81,7 +81,7 @@ for n, x in cols + [(n, x) for n, x in m["extra"] if x is not None]:
     print(f"  {n:16s} x={x:6.1f}")
 rows = m["rows"]
 heights = sorted({round(b - t) for t, b in rows})
-print("row heights:", heights, "(expected [32] for every row)")
+print("row heights:", heights, "(expected 32 for tree rows, 36 for server headers)")
 gaps = sorted({round(t - rows[i][1]) for i, (t, _) in enumerate(rows[1:])} )
 print("gaps between rows:", gaps, "(expected 0/1 inside a block, 4 under the server header, 4 between folded folders, 8 after an open one)")
 

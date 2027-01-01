@@ -282,8 +282,11 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Inset the entire child folder by one 20px step"))
                 if re.search(r"(?:\.dirblock|\.projdirs|\.single-tabs|\.fold)\s*\{[^{}]*(?:margin|padding)-(?:left|inline-start)\s*:\s*(?!0\s*;)[^;]+;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Do not indent the tab list again inside a child folder"))
-            if f.name == "ServerBlock.svelte" and re.search(r"\.srv\.band\s*\{[^{}]*(?:background|border|border-radius)\s*:", nc):
-                hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate servers without enclosing each in a card"))
+            if f.name == "ServerBlock.svelte":
+                if re.search(r"\.srv\.band\s*\{[^{}]*(?:background|border|border-radius)\s*:", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Separate servers without enclosing each in a card"))
+                if not re.search(r"\.srvhead\s*\{[^{}]*position:\s*sticky\s*;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the server heading pinned above its tree"))
             if f.name == "Sidebar.svelte":
                 if not re.search(r"\.guide,\s*\.trunk\)\)\s*\{[^{}]*bottom:\s*calc\(var\(--mid\)\s*\+\s*1px\s*\+\s*var\(--fold-gap\)\)", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "End folder and project guides at the last visible row centre, excluding the fold gap"))
@@ -294,6 +297,8 @@ def main():
                 # Project headers expose the same creation action as folder rows, even with one child.
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))
+                if re.search(r"\.list:not\(\[data-indicator-ready\]\)[^{}]*\.item\.active\s*[,)]", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the tab selection clear of the tree gutter during folder reflow"))
                 # Compact drawers can trim gutters, never move individual tab columns.
                 for m in re.finditer(r"@container\s+sidebar-list\b[^{}]*\{((?:[^{}]|\{[^{}]*\})*)\}", nc):
                     if re.search(r"--project-step\s*:|(?:\.(?:item|branch|grprail|gfold|tree-path)\b)[^{}]*\{[^{}]*(?:left|padding-inline-start|margin-inline-start)\s*:", m[1]):

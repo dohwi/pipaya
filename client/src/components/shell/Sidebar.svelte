@@ -154,17 +154,21 @@
 	 * The row that stands for what is open: the open tab, or, while its folder (or the project holding it) is folded, that
 	 * folder's row. Only one of them is ever drawn: a folded row hides the tabs under it.
 	 */
-	const OPEN_ROW = ".srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *)";
+	const openRow = (tab: string) => `.srv:not(.off) :is(${tab}, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *)`;
+	const OPEN_ROW = openRow(".item.active");
 	// An outro still owns its old active row. During a folder reflow, paint on the live row instead
 	// of sliding a separate rectangle across the moving siblings. Resume with a fresh placement.
-	const SLIDE_ROW = `:scope:not(:has(.folding)) ${OPEN_ROW}`;
+	const SLIDE_ROW = `:scope:not(:has(.folding)) ${openRow(".item.active > .selection")}`;
 	/** The open row, when the list has it out of view (null while it is visible or missing). */
 	function offscreen(host: HTMLElement, selector: string): HTMLElement | null {
 		const row = host.querySelector<HTMLElement>(selector);
 		if (!row) return null;
 		const box = host.getBoundingClientRect();
 		const r = row.getBoundingClientRect();
-		return r.top >= box.top && r.bottom <= box.bottom ? null : row;
+		// A row inside the viewport may still be hidden under its pinned server header.
+		const head = row.closest(".srv")?.querySelector(":scope > .srvhead");
+		const top = Math.max(box.top, head?.getBoundingClientRect().bottom ?? box.top);
+		return r.top >= top && r.bottom <= box.bottom ? null : row;
 	}
 	// A late session_updated rebuilds activeTab. Only an actual change of location should restart scrolling.
 	const activeLocation = $derived(JSON.stringify([app.serverId, app.activeTab?.dir.path ?? app.workdirAbs, app.activeTab?.tab.id, app.activeTab?.tab.kind === "session" && app.activeTab.tab.under]));
@@ -1014,7 +1018,7 @@
 		margin-left: auto;
 		display: flex;
 		align-items: center;
-		margin-right: -9.5px; /* the last 38px box bleeds 9.5px into the 16px gutter: its 19px icon's right edge sits on the gutter line (x = 16 from the edge), like the server chevron below */
+		margin-right: -9.5px; /* the last 38px box bleeds 9.5px into the 16px gutter: its 19px icon's right edge sits on the gutter line (x = 16 from the edge), like the server icon below */
 	}
 	/* 38px in a 44px row: an outer ring would run into the window's top edge, so it is drawn inside */
 	.brandrow :global(.iconbtn:focus-visible) {
@@ -1030,16 +1034,22 @@
 		--fade-bg: var(--bg-side);
 		--fade-h: 32px;
 	}
+	/* The pinned header replaces the top fade. Keep the bottom scroll cue. */
+	.listwrap::before { display: none; }
 	.list {
+		--server-head-h: 36px;
 		container: sidebar-list / inline-size;
 		position: relative;
 		flex: 1;
 		min-height: 0;
 		overflow-x: hidden;
 		overflow-y: auto;
-		padding: 8px 0 16px; /* 8 below the brand row, 16 above the window edge */
-		scroll-padding-block: 8px;
+		padding-bottom: 16px;
+		scroll-padding-block: calc(var(--server-head-h) + 8px) 8px;
 		overscroll-behavior: contain;
+	}
+	@media (pointer: coarse) {
+		.list { --server-head-h: 44px; }
 	}
 	/* A folder and a single-checkout project share the same row grid. End the
 	   last segment at the final row centre, above its 1px margin and fold gap. */
@@ -1261,7 +1271,7 @@
 	}
 	/* The open tab gets one soft wash, not a second outline. */
 	:global(:where(.side) .list .slide-ind),
-	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
+	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active > .selection, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
 		background: color-mix(in srgb, var(--text) 9%, transparent);
 	}

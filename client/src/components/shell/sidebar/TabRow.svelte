@@ -64,9 +64,15 @@
 	<RowOpen renaming={interactive && sb.rename.is(x.id)} onopen={() => app.openSidebarTab(n.server.id, x.id)} onintent={interactive ? (phase) => app.prefetchChat(n.server.id, x.id, phase) : undefined} title={tip}>
 		{@render body(pinned)}
 	</RowOpen>
+	<span class="selection" aria-hidden="true"></span>
 </RowShell>
 
 <style>
+	.selection {
+		position: absolute;
+		inset: 0 0 0 31px; /* icon inset (39px) minus 8px; keep the ⋯ column even when hidden */
+		pointer-events: none;
+	}
 	/* tree line: a rule down from the book's centre; each pane gets a short elbow with a 3px corner (near right angle) (the last one ends the rule) */
 	.branch {
 		position: absolute;
