@@ -12,21 +12,21 @@
     "lint": "cd .. && server/node_modules/.bin/biome lint ."
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.11.0",
-    "@earendil-works/pi-ai": "^1.11.0",
+    "@earendil-works/pi-agent-core": "^1.12.0",
+    "@earendil-works/pi-ai": "^1.12.0",
     "@fastify/cors": "^11.4.3",
-    "@fastify/websocket": "^11.3.7",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@fastify/websocket": "^11.3.8",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@xterm/addon-serialize": "0.14.0",
     "@xterm/headless": "6.0.0",
-    "fastify": "^5.12.8",
-    "firebase-admin": "^14.5.1",
-    "typebox": "^1.4.7"
+    "fastify": "^5.12.10",
+    "firebase-admin": "^14.7.0",
+    "typebox": "^1.4.13"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
-    "@types/bun": "^1.4.5",
+    "@biomejs/biome": "2.6.12",
+    "@types/bun": "^1.5.0",
     "typescript": "^5.9.3"
   },
   "overrides": {
