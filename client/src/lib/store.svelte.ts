@@ -50,7 +50,7 @@ import { MAX_PANES, append, filterPanes, has as layoutHas, pair, panesOf, place,
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
 import { extensionUpdates } from "./extension-updates.svelte";
-import { notificationPlatform, notifications } from "./notifications";
+import { attended, notificationPlatform, notifications } from "./notifications";
 import { markSyncDirty, seedSyncKey, ServerSettingsSync } from "./server-settings";
 import { ServerExtensionStore } from "./extensions/server-store";
 import { IdleExtensionStores } from "./idle-extension-stores.svelte";
@@ -526,7 +526,7 @@ class AppStore {
           this.ui.chatPeekHistory = this.pushPeekHistory(this.ui.chatPeekHistory, prev);
         }
         this.ui.chatPeek = { server: action.server, session: action.id };
-        if (action.server === this.serverId && this.session(action.id)) {
+        if (action.server === this.serverId && this.session(action.id) && attended()) {
           delete this.unread[action.id];
           delete this.failed[action.id];
           this.feedback.dismissSessionNotices(action.id, action.server);
@@ -795,7 +795,7 @@ class AppStore {
       this.ui.chatPeekHistory = this.ui.chatPeekHistory.slice(0, -1);
       if (this.sessionAny(prev.session, prev.server)) {
         this.ui.chatPeek = prev;
-        if (prev.server === this.serverId && this.session(prev.session)) {
+        if (prev.server === this.serverId && this.session(prev.session) && attended()) {
           delete this.unread[prev.session];
           delete this.failed[prev.session];
           notifications.read(prev.session);
@@ -2274,15 +2274,6 @@ class AppStore {
     });
   }
 
-  /** The user is looking at this window right now (so a sound or badge would only be noise). */
-  private attended(): boolean {
-    return (
-      typeof document !== "undefined" &&
-      document.visibilityState === "visible" &&
-      document.hasFocus()
-    );
-  }
-
   private ensureDraftModel() {
     const fallback = resolveDraftFallback(this.models, this.draft, this.serverDefault);
     if (fallback) {
@@ -3723,10 +3714,12 @@ class AppStore {
     const p = this.tabProject;
     if (at && p && (p.serverId !== this.serverId || !this.projectDirs(p.serverId, p.root)?.some((d) => d.path === at.dir.path))) this.tabProject = null;
     if (reveal) this.revealRow(id);
-    delete this.unread[id];
-    delete this.failed[id];
-    this.feedback.dismissSessionNotices(id, this.serverId ?? undefined);
-    notifications.read(id);
+    if (attended()) {
+      delete this.unread[id];
+      delete this.failed[id];
+      this.feedback.dismissSessionNotices(id, this.serverId ?? undefined);
+      notifications.read(id);
+    }
     const cwd = this.memberDir(id);
     if (cwd) this.setWorkdir(this.relPath(cwd));
     this.sidebar.open = false;
@@ -3876,7 +3869,7 @@ class AppStore {
 
   /**
    * Keep exactly the visible sessions' transcripts loaded (called whenever what is on screen changes).
-   * Focusing a session counts as having seen what it finished; the other panes of its group keep their mark.
+   * Read state is independent of transcript lifetime: this also runs on a hidden window.
    */
   syncChats(ids: string[]) {
     const keep = new Set(ids);
@@ -3912,13 +3905,8 @@ class AppStore {
       }
       this.chats = next;
     }
-    for (const id of ids) {
-      if (id === this.activeId || id === this.liveChatPeekId) {
-        delete this.unread[id];
-        delete this.failed[id];
-      }
-      if (!this.chats[id]) void this.ensureChat(id);
-    }
+    // A reconnect can reload every pane while the app is asleep. Loading is not a read.
+    for (const id of ids) if (!this.chats[id]) void this.ensureChat(id);
   }
 
   /**
@@ -3928,7 +3916,7 @@ class AppStore {
    */
   markSeen() {
     const id = this.focusedSessionId;
-    if (!id || !this.attended()) return;
+    if (!id || !attended()) return;
     if (!this.unread[id] && !this.failed[id]) return;
     delete this.unread[id];
     delete this.failed[id];

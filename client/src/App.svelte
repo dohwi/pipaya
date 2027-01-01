@@ -75,6 +75,7 @@
 	import { voice } from "./lib/voice.svelte";
 	import { viewport } from "./lib/viewport.svelte";
 	import { notifications } from "./lib/notifications";
+	import { FOREGROUND_CHANGE } from "./lib/store/wake";
 	import { nativePushAdapter } from "./lib/native-push";
 	import { t } from "./lib/i18n";
 	import { needsCliChatUpdate } from "./lib/agent-family";
@@ -113,10 +114,12 @@
 			updater.resumeOffer();
 		};
 		window.addEventListener("pointerdown", seen, true);
+		window.addEventListener(FOREGROUND_CHANGE, resume);
 		window.addEventListener("focus", resume);
 		document.addEventListener("visibilitychange", resume);
 		return () => {
 			window.removeEventListener("pointerdown", seen, true);
+			window.removeEventListener(FOREGROUND_CHANGE, resume);
 			window.removeEventListener("focus", resume);
 			document.removeEventListener("visibilitychange", resume);
 		};

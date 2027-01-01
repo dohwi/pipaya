@@ -123,6 +123,16 @@ describe("Android launcher icons", () => {
 		expect(kt).toContain("WindowInsetsCompat.CONSUMED"); // consumed here, so the page's own safe-area padding is not added a second time
 		expect(kt.split("{").length).toBe(kt.split("}").length); // balanced braces: a typo here only shows up in CI otherwise
 	});
+	test("chat attendance uses real activity focus even when the keyboard shell keeps WebView focus", () => {
+		const kt = mainActivity("work.pipaya.app");
+		expect(kt).toContain("val front = resumed && focused");
+		expect(kt).toContain("reportForeground(focused: Boolean = hasWindowFocus())");
+		expect(kt).toMatch(/onPause\(\) \{\s+resumed = false\s+reportForeground\(\)\s+super.onPause/);
+		expect(kt).toMatch(/super.onResume\(\)\s+resumed = true\s+reportForeground\(\)/);
+		expect(kt).toContain("reportForeground(hasFocus)");
+		expect(kt).toContain("if (newProgress == 100) reportForeground()");
+		expect(kt).toContain("window.__pipayaForeground=$front;window.dispatchEvent(new Event('pipaya:foreground'))");
+	});
 	test("a system dialog does not take the keyboard away (WebView 155-157 hides it on window focus loss)", () => {
 		const kt = mainActivity("work.pipaya.app");
 		// the shell keeps the focus loss from reaching the WebView while the activity is in front

@@ -129,7 +129,13 @@ export class NotificationService {
   heartbeat(id: string, presence: DevicePresence, registration?: PushRegistration | null, ownerToken: string | null = null) {
     const ownerTag = ownerToken ?? ADMIN_OWNER;
     if (!this.canManageDevice(id, ownerToken)) throw new Error("device belongs to another token");
-    if (presence.focused) { this.looks++; this.clearPushed(presence.visibleSessionIds, id); this.onLook?.(presence.activeSessionId ? [presence.activeSessionId] : presence.visibleSessionIds); }
+    if (presence.focused) {
+      this.looks++;
+      // Withdraw only notifications for sessions actually read. Older clients report visible ids alone.
+      const read = presence.activeSessionId ? [presence.activeSessionId] : presence.visibleSessionIds;
+      this.clearPushed(read, id);
+      this.onLook?.(read);
+    }
     for (const [key, p] of this.presence) if (this.now() - p.at >= LEASE_MS) this.presence.delete(key);
     if (this.presence.size >= 100 && !this.presence.has(id)) throw new Error("live device limit reached");
     if (presence.platform === "desktop" || presence.platform === "web") {

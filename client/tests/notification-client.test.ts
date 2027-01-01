@@ -132,6 +132,67 @@ describe("notification client", () => {
     await c.receive(c.id, payload("n7")); expect(shown).toHaveLength(1);
   });
 
+  test("background delivery and reconnect cannot read a split group, even with stale WebView focus", async () => {
+    const c = new NotificationClient(), { api, calls } = fakeApi();
+    const opened: string[] = [], cleared: string[] = [];
+    const shell = window as Window & { __pipayaForeground?: boolean };
+    state.visible = "visible"; state.focus = true;
+    shell.__pipayaForeground = false;
+    let active: string | null = "a";
+    c.init(() => ["a", "b"], sid => opened.push(sid), {
+      register: async () => null, onTap: async () => () => {}, onTokenChanged: async () => () => {},
+      clear: async ids => { cleared.push(...ids); },
+    }, () => active);
+    try {
+      c.connect(api);
+      for (const sessionId of ["a", "b"]) {
+        await c.receive(c.id, payload(`p-${sessionId}`, { sessionId }));
+        c.read(sessionId);
+        for (const f of listeners.get("w:focus") ?? []) f();
+        await c.heartbeat();
+      }
+      expect(opened).toEqual([]);
+      expect(shown.map(n => n.tag)).toEqual(["a", "b"]);
+      expect(cleared).toEqual([]);
+      expect(calls.presence.length).toBeGreaterThan(0);
+      for (const p of calls.presence) {
+        expect(p).toMatchObject({ focused: false, visibleSessionIds: [] });
+        expect(p).not.toHaveProperty("activeSessionId");
+      }
+      shell.__pipayaForeground = true;
+      for (const f of listeners.get("w:pipaya:foreground") ?? []) f();
+      await Bun.sleep(0);
+      expect(calls.presence.at(-1)).toMatchObject({ focused: true, activeSessionId: "a", visibleSessionIds: ["a"] });
+      expect(cleared).toEqual(["a"]);
+      active = null; // a terminal has focus: no implicit legacy read of both panes
+      await c.heartbeat();
+      expect(calls.presence.at(-1)).toMatchObject({ visibleSessionIds: [] });
+      expect(cleared).toEqual(["a"]);
+    } finally { c.stop(); delete shell.__pipayaForeground; }
+  });
+
+  test("a delayed preview retry cannot replay a focused read after Android pauses", async () => {
+    const c = new NotificationClient(), { api } = fakeApi();
+    const reports: { focused: boolean; activeSessionId?: string; visibleSessionIds: string[] }[] = [];
+    const shell = window as Window & { __pipayaForeground?: boolean };
+    state.visible = "visible"; state.focus = true;
+    api.notificationPresence = async (_: string, p: typeof reports[number]) => {
+      reports.push(p);
+      if (reports.length === 1) {
+        shell.__pipayaForeground = false;
+        throw new ApiError(400, "invalid_request", "legacy");
+      }
+    };
+    c.init(() => ["a"], () => {}, undefined, () => "a");
+    try {
+      await c.setPreviews(true);
+      c.connect(api); await c.heartbeat();
+      expect(reports[0]).toMatchObject({ focused: true, activeSessionId: "a" });
+      expect(reports[1]).toMatchObject({ focused: false, visibleSessionIds: [] });
+      expect(reports[1]).not.toHaveProperty("activeSessionId");
+    } finally { c.stop(); delete shell.__pipayaForeground; }
+  });
+
   test("reports never overtake each other: a slow older one cannot land after a newer one", async () => {
     const c = new NotificationClient(); const sent: boolean[] = []; let release!: () => void;
     const api = { notificationPresence: async (_id: string, p: { focused: boolean }) => { sent.push(p.focused); if (sent.length === 1) await new Promise<void>((r) => { release = r; }); }, notificationStatus: async () => ({ pushConfigured: false, providers: [] }) } as any;

@@ -7,7 +7,7 @@ import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
 import { cliFaults, settingsProblems, type CliFault, type SettingsProblem } from "./settings-problems";
 import { emptyLinkData, reportedRunStart, type LinkData } from "./server-link-model";
-import { LONG_AWAY_MS } from "./store/wake";
+import { LONG_AWAY_MS, nativeBackground } from "./store/wake";
 import { fingerprint, readListCache, readShape, toCache, writeListCache } from "./list-cache";
 import type { Server } from "./store-model";
 import { accountNamedModels, launchChoices, launchProfileOf, type LaunchProfile } from "./session-launch";
@@ -526,7 +526,7 @@ export class ServerLink {
 	}
 
 	private mobileHidden(): boolean {
-		return !!this.hooks.mobile && typeof document !== "undefined" && document.hidden === true;
+		return !!this.hooks.mobile && (nativeBackground() || (typeof document !== "undefined" && document.hidden === true));
 	}
 
 	private streamDropped(stable: boolean, reopening?: { opened: boolean; fastRetry: boolean }): void {
