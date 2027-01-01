@@ -2,6 +2,8 @@
 	import { t } from "../../lib/i18n";
 	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
+	import SettingRow from "../ui/SettingRow.svelte";
+	import Switch from "../ui/Switch.svelte";
 	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 
 	/**
@@ -17,8 +19,12 @@
 	const cancel = () => app.sessionCloseConfirm?.cancel();
 	const ok = () => app.sessionCloseConfirm?.confirm();
 
-	const icon = $derived<"clock" | "alert">(shown?.hold === "scheduled" ? "clock" : "alert");
+	const family = $derived(!!shown?.targets.length);
+	const selected = $derived(shown?.includeChildren ? shown.targets : shown?.targets.slice(0, 1) ?? []);
+	const stopsWork = $derived(selected.some(({ info }) => info?.hold === "working" || info?.hold === "asking"));
+	const icon = $derived<"clock" | "alert">(shown?.hold === "scheduled" && !stopsWork ? "clock" : "alert");
 	const title = $derived.by(() => {
+		if (family) return t("대화를 닫을까요?");
 		switch (shown?.hold) {
 			case "asking": return t("답을 기다리는 대화를 닫을까요?");
 			case "scheduled": return t("예약 작업이 있는 대화를 닫을까요?");
@@ -28,6 +34,7 @@
 		}
 	});
 	const description = $derived.by(() => {
+		if (family) return t("기록은 삭제되지 않으며 닫은 대화에서 다시 열 수 있습니다.");
 		const name = shown ? sessionTitle(shown.title) : "";
 		const n = shown?.scheduledCount ?? 0;
 		switch (shown?.hold) {
@@ -44,6 +51,7 @@
 		}
 	});
 	const confirmLabel = $derived(
+		family ? (stopsWork ? t("중단하고 {n}개 닫기", { n: selected.length }) : t("{n}개 닫기", { n: selected.length })) :
 		shown?.hold === "pinned" || shown?.hold === "scheduled"
 			? t("닫기")
 			: shown?.hold === "pinned-terminal"
@@ -63,5 +71,39 @@
 			{ label: t("계속 두기"), variant: "primary", onclick: cancel },
 			{ label: confirmLabel, variant: "ghost", destructive: true, onclick: ok },
 		]}
-	/>
+	>
+		{#if family && shown}
+			{@const label = t("하위 대화 {n}개 함께 닫기", { n: shown.targets.length - 1 })}
+			<div class="scope">
+				<SettingRow {label}>
+					<Switch {label} checked={shown.includeChildren} onchange={(on) => { if (shown) shown.includeChildren = on; }} />
+				</SettingRow>
+				<ul aria-live="polite" aria-label={t("닫을 대화 {n}개", { n: selected.length })}>
+					{#each selected as target, i (target.id)}
+						{@const info = target.info}
+						<li class:child={i > 0}>
+							<span>{target.title}</span>
+							{#if info}
+								<small>{[
+									info.hold === "working" ? t("작업 중단") : info.hold === "asking" ? t("답변 대기 중단") : "",
+									info.pinned ? t("고정 해제") : "",
+									info.scheduledCount ? t("예약 {n}개 건너뜀", { n: info.scheduledCount }) : "",
+								].filter(Boolean).join(" · ")}</small>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
+	</ConfirmDialog>
 {/if}
+
+<style>
+	.scope { align-self: stretch; margin-top: 8px; text-align: start; }
+	ul { max-height: min(calc(var(--dvh) * 0.32), 240px); overflow: auto; list-style: none; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border); }
+	li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding: 4px 0; font-size: var(--fs-sm); line-height: 20px; overflow-wrap: anywhere; }
+	li span { flex: 1 1 128px; min-width: 0; }
+	li:not(.child) { font-weight: 600; }
+	.child { padding-inline-start: 16px; color: var(--text-dim); }
+	small { color: var(--warn); font-size: var(--fs-xs); font-weight: 400; }
+</style>
