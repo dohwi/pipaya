@@ -38,6 +38,12 @@ Notes:
 - Connection links: a canary app shows `pipaya-canary://` links, and either app accepts both schemes when a link is pasted or scanned.
 - Canary runs are accepted only from `dev` and are signed with the release keys.
 
+## Release notes
+
+Prepend user-facing highlights to `client/release-notes.json` with a unique, permanent `id` and short `ko` and `en` descriptions. Keep older entries in place. Release validation compares IDs with the previous **same-channel** tag (`canary` or `latest`) and bundles up to eight new highlights. A Stable promotion therefore includes changes already seen on Canary. The first release with the file gives a short catch-up summary. The comparison covers the published build, not a device-specific history of skipped builds.
+
+Without new highlights, the build uses recent feature, fix, performance and revert subjects from that range as plain text in their original language. Neither commit bodies nor remote markup are rendered. The comparison link pins both commits, not the rolling tag. Rebuilding the same commit reports that the code is unchanged.
+
 ## Branch flow
 
 1. Feature branch from `origin/dev` → PR into `dev` (CI must pass) → squash merge.

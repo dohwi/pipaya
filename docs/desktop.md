@@ -27,6 +27,8 @@ Paths are relative to `client/`.
 
 Checking on launch and showing a new-version dialog are separate device preferences. If the desktop check finishes in the background, the dialog waits until the main window is both visible and focused. This keeps the dialog from taking focus in a hidden or minimized webview. Silent or dismissed offers stay in Advanced settings. Only a completed check can report that the app is up to date. Installation requires confirmation even when the offer was opened from settings. If installation fails, checking again fetches a fresh offer without installing it. If only relaunch fails, the app asks for a manual restart instead of offering another installation.
 
+After an upgrade, the Windows, macOS and Android main window shows the installed build’s notes once, independently of checking for newer versions. It waits for focus and for other dialogs to close. Each channel remembers the highest version shown on this device. A fresh install silently records its first version; a saved server identifies an existing installation upgrading from before this feature. The notes are bundled, so they need neither a connection nor the wiki. **All changes** opens the exact GitHub comparison in a browser.
+
 ## Starting the server
 
 The page calls the `local_server` command. When the app starts hidden at login, the native side calls it.
