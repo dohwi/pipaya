@@ -84,6 +84,23 @@ async function sessionWith(tokens: number): Promise<string> {
 }
 const requestsAfter = (n: number) => upstream.requests.slice(n).map((r) => ({ summary: isSummary(r.body), tokens: Math.ceil(JSON.stringify(r.body.messages).length / 4) }));
 
+test("a warm pool that started concurrently is trimmed when launches settle, not during setup", () => {
+	const manager = app.sessions as any;
+	const original = manager.live;
+	manager.live = new Map();
+	try {
+		for (let i = 0; i < 6; i++) manager.live.set(`warm-${i}`, {
+			lastActive: i, agent: { hasQueuedMessages: () => false }, unsubscribe() {},
+			acp: { warmed: true, preparing: i > 2 },
+		});
+		manager.trimWarmAcp();
+		expect(manager.live.size).toBe(6);
+		for (const live of manager.live.values()) live.acp.preparing = false;
+		manager.trimWarmAcp();
+		expect([...manager.live.keys()]).toEqual(["warm-2", "warm-3", "warm-4", "warm-5"]);
+	} finally { manager.live = original; }
+});
+
 test("surplus idle sessions expire oldest first; recent, queued and busy agents retain ownership", () => {
 	const manager = app.sessions as any;
 	const now = Date.now(), ids: string[] = [];

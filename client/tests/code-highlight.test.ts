@@ -121,14 +121,14 @@ describe("highlight cache", () => {
 		const before = { ...highlightCacheStats };
 		const code = bigTs("waiting");
 		const done = ready();
-		// python is not loaded yet: the block waits, and is drawn again in colour once the grammar is there
-		expect(highlightCode(code, "python3")).toBe("wait");
-		expect(highlightCode(code, "py")).toBe("wait");
+		// Leave the Python cold-start path to markdown-code.test.ts in a shared worker.
+		expect(highlightCode(code, "kt")).toBe("wait");
+		expect(highlightCode(code, "kts")).toBe("wait");
 		expect(highlightCacheStats.hits).toBe(before.hits);
 		expect(highlightCacheStats.misses).toBe(before.misses);
 		await done;
 		// once the grammar is there the same block is coloured, drawn again rather than served from a cached wait
-		const coloured = highlightCode(code, "python");
+		const coloured = highlightCode(code, "kotlin");
 		expect(coloured).not.toBeNull();
 		expect(coloured).not.toBe("wait");
 	});

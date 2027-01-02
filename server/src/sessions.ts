@@ -3402,16 +3402,21 @@ export class SessionManager {
 		if (live.acp.warmed) return true;
 		this.trimWarmAcp(id);
 		const acp = live.acp;
-		void acp.warm().then(() => { this.acpWarmFailedAt.delete(id); }, () => {
+		void acp.warm().then(() => {
+			this.acpWarmFailedAt.delete(id);
+			// Concurrent launches weren't evictable while choosing their model. Recheck
+			// after each settles, without protecting a slower, older launch over a new one.
+			if (!this.closing && this.live.get(id)?.acp === acp) this.trimWarmAcp();
+		}, () => {
 			if (this.live.get(id)?.acp === acp) this.acpWarmFailedAt.set(id, Date.now());
 		});
 		return true;
 	}
 
 	/** Keeps at most ACP_WARM_MAX idle CLI processes (each holds a few hundred MB) by stopping the least recently used. */
-	private trimWarmAcp(keep: string): void {
+	private trimWarmAcp(keep?: string): void {
 		const idle = [...this.live].filter(([id, l]) => id !== keep && l.acp?.warmed && this.evictable(id, l));
-		const over = idle.length - (ACP_WARM_MAX - 1);
+		const over = idle.length + (keep === undefined ? 0 : 1) - ACP_WARM_MAX;
 		if (over <= 0) return;
 		idle.sort(([, a], [, b]) => a.lastActive - b.lastActive);
 		for (const [id] of idle.slice(0, over)) this.dispose(id);
