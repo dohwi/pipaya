@@ -35,6 +35,7 @@
 		layer = 1,
 		elevated = false,
 		sheet = true,
+		keepCentred = false,
 		roomy = false,
 		full = false,
 		safeArea = false,
@@ -78,6 +79,8 @@
 		elevated?: boolean;
 		/** false: stays a centred card on phones instead of becoming a bottom sheet */
 		sheet?: boolean;
+		/** Re-centre on every size change for status cards that replace their contents between steps. */
+		keepCentred?: boolean;
 		/** Keep a usable work area for lists and substantial forms, even with few results. */
 		roomy?: boolean;
 		/** on phones the sheet takes the whole screen (a switcher that is a screen of its own, like the tab overview) */
@@ -151,14 +154,14 @@
 	 * `ResizeObserver` reports the border-box size without the enter animation's transform (getBoundingClientRect has it).
 	 * A phone's bottom sheet is pinned to the bottom edge by CSS and only needs its sideways centring.
 	 *
-	 * Only the first size (and a window resize) centres. While the panel grows or shrinks (a collapse animation reports a new height every
-	 * frame) its top edge stays put, so the header and rows do not drift by half the change each frame (the content grows downward);
-	 * it only moves up when the bottom would leave the window.
+	 * Status cards (keepCentred) centre on every size change. Other panels normally centre only on the first size and window
+	 * resize. Their top edge stays put while a row expands or collapses, so the header and rows do not drift each frame.
+	 * The panel only moves up when the bottom would leave the window.
 	 *
 	 * Content that arrives late (a list fetched after opening) makes the panel grow from its small first size. During the first LOAD_MS
-	 * after opening, every size change re-centres at once (no transition), so the panel is already in the middle of its final size
+	 * after opening, a height change of at least 40px re-centres at once (no transition), so the panel is already in the middle of its final size
 	 * while it is still fading in. A delayed ease to the middle made it float up a second time after it had appeared.
-	 * Later size changes (the user expanding a row) never move it.
+	 * After that, only keepCentred panels re-centre automatically when their content changes.
 	 */
 	const LOAD_MS = 1500;
 	function whole(node: HTMLElement) {
@@ -195,7 +198,7 @@
 			const oldH = size ? size[1] : 0;
 			size = [box.inlineSize, box.blockSize];
 			const grewSignificantly = !first && performance.now() - opened < LOAD_MS && Math.abs(size[1] - oldH) >= 40;
-			place(first || grewSignificantly);
+			place(keepCentred || first || grewSignificantly);
 		});
 		// window resizes arrive many times per frame: place once per frame
 		const onResize = () => size && schedule(node, () => place(true));
