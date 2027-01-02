@@ -10,6 +10,7 @@
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 
+	const formatId = $props.id();
 	let trigger: HTMLButtonElement;
 	let panel = $state<HTMLDivElement>();
 	let open = $state(false);
@@ -141,10 +142,13 @@
 			<label>
 				<span class="preview" style:background={color}></span>
 				<input class="field" aria-label={t("색상 코드")} placeholder="#RRGGBB" value={draft} spellcheck="false" autocomplete="off"
-					aria-invalid={!valid} oninput={(e) => edit(e.currentTarget.value)} />
+					aria-invalid={!valid} aria-describedby={formatId} oninput={(e) => edit(e.currentTarget.value)} />
 			</label>
 			<Button size="sm" variant="primary" disabled={!valid} onclick={apply}>{t("적용")}</Button>
 		</div>
+		<p id={formatId} role="status" class="format" class:invalid={!valid}>
+			{valid ? t("6자리 색상 코드 (예: #2A6FDE)") : t("0–9, A–F로 6자리를 입력하세요.")}
+		</p>
 	</div>
 {/if}
 
@@ -223,7 +227,11 @@
 	.preview { position: absolute; left: 12px; top: calc(50% - 8px); width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border); }
 	.field { padding-left: 36px; height: var(--control-h-sm); font: var(--fs-md)/20px var(--mono); }
 	.field[aria-invalid="true"] { border-color: var(--danger); }
-	@media (max-width: 640px) { .custom-accent { width: 32px; } }
-	@media (pointer: coarse), (max-width: 640px) { .custom-accent { height: 44px; } }
+	.format { margin: 8px 0 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; }
+	.format.invalid { color: var(--danger); }
+	@media (pointer: coarse), (max-width: 640px) {
+		.custom-accent { height: 44px; }
+		.actions .field, .actions :global(.btn.sm) { height: 44px; }
+	}
 	@media (pointer: coarse) { .field { font-size: var(--fs-lg); } .hue { height: 44px; } .hue::before { inset-block: 16px; } }
 </style>

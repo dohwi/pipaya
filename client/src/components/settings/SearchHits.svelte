@@ -33,6 +33,9 @@
 		text-align: left;
 		border-radius: 0;
 	}
+	@media (pointer: coarse) {
+		.hits button { min-height: 44px; }
+	}
 	.hits li:first-child button {
 		border-top: 0;
 	}

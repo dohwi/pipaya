@@ -628,6 +628,8 @@ export const en: Record<string, string> = {
 	"채도": "Saturation",
 	"명도": "Brightness",
 	"색상 코드": "Hex color",
+	"6자리 색상 코드 (예: #2A6FDE)": "6-digit hex color (e.g. #2A6FDE)",
+	"0–9, A–F로 6자리를 입력하세요.": "Enter 6 digits using 0–9 or A–F.",
 	"색상 직접 선택": "Choose a custom color",
 	"블루": "Blue",
 	"틸": "Teal",

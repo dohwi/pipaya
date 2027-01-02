@@ -476,7 +476,9 @@
 			{#if !viewport.phone}{@render search()}{/if}
 		{/snippet}
 	</ModalHeader>
-	{#if viewport.phone && !detailPhone}{@render search()}{/if}
+	{#if viewport.phone && !detailPhone}
+		<div class="phone-search">{@render search()}</div>
+	{/if}
 
 	<div class="layout" class:strip bind:clientWidth={layoutWidth} class:phone={viewport.phone} class:single={detailPhone || !!words.length} bind:this={layout}>
 		{#if !detailPhone && !words.length}
@@ -627,11 +629,22 @@
 	}
 	.scope + .searchbar { width: min(440px, var(--vw) / 2, max(76px, var(--vw) - 336px)); }
 	@media (max-width: 600px) {
+		/* Match the scrollport, including classic scrollbar space, before results arrive. */
+		.phone-search {
+			flex: none;
+			overflow: hidden;
+			scrollbar-gutter: stable;
+			padding-block: 4px;
+			margin-block: -4px; /* keep the focus bleed inside the original header spacing */
+		}
 		.scope { max-width: calc(var(--vw) * 0.32); margin-right: 0; }
 		.searchbar {
 			width: auto;
 			margin: 0 var(--dlg-px) var(--dlg-foot-t);
 		}
+	}
+	@media (pointer: coarse) {
+		.phone-search :global(input) { min-height: 44px; }
 	}
 	.srvbar {
 		display: flex;

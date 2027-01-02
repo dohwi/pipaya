@@ -4,12 +4,14 @@
 	 * is, so when an action fails (an extension that cannot start) the switch simply stays where it was.
 	 */
 	let {
+		id,
 		checked,
 		disabled = false,
 		label,
 		describedby,
 		onchange,
 	}: {
+		id?: string;
 		checked: boolean;
 		disabled?: boolean;
 		label: string;
@@ -20,6 +22,7 @@
 
 <button
 	type="button"
+	{id}
 	role="switch"
 	class="sw tap"
 	aria-checked={checked}
