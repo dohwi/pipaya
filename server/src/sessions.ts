@@ -62,7 +62,8 @@ import type { MessageNote } from "./extensions/types.ts";
 import { IMAGE_TOOL, imageTool, type ImageModelSettings } from "./image-generation.ts";
 import { fitImagesInContext, imageKeys, omitImages, omittableImageKeys } from "./image-guard.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "./tool-images.ts";
-import { BUILTIN_LOAD, canLoadBuiltin, loadedBuiltins, nativeLoadout } from "./builtin-load.ts";
+import { canLoadBuiltin, nativeLoadout } from "./builtin-load.ts";
+import { BUILTIN_LOAD, loadedBuiltins } from "./builtin-receipts.ts";
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, limitOf, loadSubagents, StallWatch, SUBAGENT_NAME, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
@@ -1384,9 +1385,9 @@ export class SessionManager {
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
 		const renderedMcpGuides = this.currentMcpGuides(id, snapshot ? snapshot : base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
-		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id, record.provider);
+		const { readFiles, historyBytes, builtins } = this.store.contextHistory(id, record.cwd, opts.includeBreakdown !== false);
+		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id, record.provider, live ? undefined : builtins);
 		const policy = this.questionGuidance(id, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
-		const { readFiles, historyBytes } = this.store.contextHistory(id, record.cwd, opts.includeBreakdown !== false);
 		const breakdown = historyBytes !== undefined
 			? buildContextBreakdown({
 					systemPrompt: sysPrompt + policy,
@@ -4555,7 +4556,7 @@ export class SessionManager {
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
 	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>, history?: AgentMessage[]) {
 		const ctx = this.toolContext(id, readTracker, cwd);
-		const { plan, defs } = this.nativeTools(names, id, history);
+		const { plan, defs } = this.nativeTools(names, id, history && loadedBuiltins(history));
 		const enabled = enabledTools(plan);
 		if (enabled.includes("read") && defs.read === TOOL_DEFS.read) ctx.fileTarget = (args, path) => this.fileTargets.set(args, path);
 		return buildTools(enabled, cwd, [], ctx, defs);
@@ -4655,19 +4656,16 @@ export class SessionManager {
 		});
 	}
 
-	private nativeTools(names: string[], id: string, history = this.live.get(id)?.agent.state.messages) {
+	private nativeTools(names: string[], id: string, active = loadedBuiltins(this.live.get(id)?.agent.state.messages ?? [])) {
 		const choices = this.toolChoices(id);
-		// A cold context preview needs only the loader receipts, not the entire transcript.
-		const messages = history ?? (id === "preview" ? [] : this.store.toolResults(id, BUILTIN_LOAD, this.store.latestCompaction(id)?.uptoSeq).map(m => m.message));
-		const active = loadedBuiltins(messages);
 		for (const name of choices.pinned) active.add(name);
 		return nativeLoadout(this.toolPlan(names, id, choices), this.sessionToolDefs(id, names), active);
 	}
 
-	private toolSpecs(names: string[], cwd: string, sessionId: string, provider?: string): ContextTool[] {
+	private toolSpecs(names: string[], cwd: string, sessionId: string, provider?: string, builtins?: Set<string>): ContextTool[] {
 		const { plan, defs } = isAcpProvider(provider)
 			? { plan: this.toolPlan(names, sessionId), defs: this.sessionToolDefs(sessionId, names) }
-			: this.nativeTools(names, sessionId);
+			: this.nativeTools(names, sessionId, builtins);
 		return describeTools(plan, defs, cwd, { ...this.toolContext("preview", undefined, cwd), peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer") });
 	}
 

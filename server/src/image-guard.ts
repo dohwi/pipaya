@@ -12,8 +12,16 @@ const CACHE_MAX = 200;
 const CACHE_BYTES = 32 * 1024 * 1024;
 let cacheBytes = 0;
 
-const fingerprint = (data: string, limits: ResizeLimits) =>
-	`${limits.maxWidth}x${limits.maxHeight}:${limits.maxBytes}:${limits.jpegQuality}:${data.length}:${Bun.hash(data)}`;
+// Live transcripts reuse image blocks. Only memoize the hash, not validation or
+// converted bytes: data can be replaced in place, and model limits can change.
+const hashes = new WeakMap<Block, { data: string; hash: ReturnType<typeof Bun.hash> }>();
+function imageHash(block: Block, data: string) {
+	const cached = hashes.get(block);
+	if (cached?.data === data) return cached.hash;
+	const hash = Bun.hash(data);
+	hashes.set(block, { data, hash });
+	return hash;
+}
 
 const placeholder = (why: string): Block => ({ type: "text", text: `[image omitted: ${why}]` });
 
@@ -35,7 +43,7 @@ async function fit(block: Block, limits: ResizeLimits, signal?: AbortSignal): Pr
 	if (typeof data !== "string" || !data) return placeholder("missing image data");
 	if (signal?.aborted) return block;
 
-	const key = fingerprint(data, limits);
+	const key = `${limits.maxWidth}x${limits.maxHeight}:${limits.maxBytes}:${limits.jpegQuality}:${data.length}:${imageHash(block, data)}`;
 	if (cache.has(key)) {
 		const hit = cache.get(key) ?? null;
 		cache.delete(key);
@@ -73,9 +81,10 @@ export const OMITTED_IMAGE_NOTE = "[image omitted: an earlier picture was left o
  * after compaction, a goal-note copy …): role, timestamp, tool call, the picture's position and a hash of its bytes,
  * never object identity. Two different pictures sent in the same millisecond with the same size still differ.
  */
-function imageKey(m: AgentMessage, ordinal: number, data: unknown): string {
+function imageKey(m: AgentMessage, ordinal: number, block: Block): string {
+	const data = block.data;
 	const r = m as { role?: unknown; timestamp?: unknown; toolCallId?: unknown };
-	const bytes = typeof data === "string" ? `${data.length}:${Bun.hash(data).toString(36)}` : "0";
+	const bytes = typeof data === "string" ? `${data.length}:${imageHash(block, data).toString(36)}` : "0";
 	return `${String(r.role ?? "")}@${String(r.timestamp ?? "")}#${String(r.toolCallId ?? "")}:${ordinal}:${bytes}`;
 }
 
@@ -86,7 +95,7 @@ export function imageKeys(messages: readonly AgentMessage[]): string[] {
 		const content = (m as { content?: unknown }).content;
 		if (!Array.isArray(content)) continue;
 		let ordinal = 0;
-		for (const c of content as Block[]) if (c?.type === "image") keys.push(imageKey(m, ordinal++, c.data));
+		for (const c of content as Block[]) if (c?.type === "image") keys.push(imageKey(m, ordinal++, c));
 	}
 	return keys;
 }
@@ -128,7 +137,7 @@ export function omittableImageKeys(messages: readonly AgentMessage[], omitted: R
 		let ordinal = 0;
 		for (const c of content as Block[]) {
 			if (c?.type !== "image") continue;
-			const key = imageKey(m, ordinal++, c.data);
+			const key = imageKey(m, ordinal++, c);
 			if (!omitted.has(key)) keys.push(key);
 		}
 	});
@@ -152,7 +161,7 @@ export function omitImages(messages: AgentMessage[], omitted: ReadonlySet<string
 		let touched = false;
 		const next = (content as Block[]).map((c) => {
 			if (c?.type !== "image") return c;
-			if (!omitted.has(imageKey(m, ordinal++, c.data))) return c;
+			if (!omitted.has(imageKey(m, ordinal++, c))) return c;
 			touched = true;
 			return { type: "text", text: OMITTED_IMAGE_NOTE } as Block;
 		});

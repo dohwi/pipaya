@@ -214,6 +214,24 @@ describe("rare batched cache-safe tool-result pruning", () => {
 		expect(state.lastModelCallAt).toBe(0);
 	});
 
+	test("hot cleared blocks reflect in-place text and spill changes, not mutations of earlier outputs", () => {
+		const details = { spillPath: "/old.txt" };
+		const original = makeToolResult("a", "a".repeat(30_000), details) as Extract<AgentMessage, { role: "toolResult" }>;
+		const state = createContextPruneState();
+		const run = () => pruneOldToolResults([original], { state, keepRecentTurns: 0 });
+		const first = run();
+		const block = (first.messages[0] as typeof original).content[0] as { text: string };
+		expect(block.text).toContain("/old.txt");
+		block.text = "modified by hook";
+		expect(JSON.stringify(run().messages)).toContain("saved to /old.txt");
+		details.spillPath = "/new.txt";
+		expect(JSON.stringify(run().messages)).toContain("saved to /new.txt");
+		(original.content[0] as { text: string }).text = "가".repeat(30_000);
+		expect(run().clearedBytes - first.clearedBytes).toBe(60_000);
+		(original.content[0] as { text: string }).text = "short";
+		expect(run().messages[0]).toBe(original);
+	});
+
 	test("duplicate toolCallId (call_0 across 8 turns) never clears the latest protected toolResult; cold-start triggers 24 KiB idle pass", () => {
 		const state = createContextPruneState();
 		const msgs: AgentMessage[] = [{ role: "user", content: "start", timestamp: 1 }];

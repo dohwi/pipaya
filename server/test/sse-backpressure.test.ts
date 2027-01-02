@@ -190,6 +190,26 @@ test("streams send first output immediately, coalesce tiny bursts and flush befo
 	db.close();
 });
 
+test("tool argument bursts keep the first fragment immediate, ordered and lossless across blocks", () => {
+	const db = openDb(":memory:");
+	const bus = new EventBus(db);
+	const frames: string[] = [];
+	let raw = 0;
+	const off = bus.subscribeStream(frame => frames.push((frame.data as any).event.delta ?? "end"));
+	const detach = bus.subscribe(() => raw++);
+	const send = (delta: string, contentIndex = 1) => bus.publish("chat", "message_update", { event: { type: "toolcall_delta", contentIndex, delta } }, { ephemeral: true });
+	try {
+		send('{"command":"');
+		expect(frames).toEqual(['{"command":"']);
+		for (let i = 0; i < 4096; i++) send("가b");
+		expect(frames[1]).toBe("가b".repeat(4096));
+		send("c"); send('"}'); send("{", 2); send('"a"', 2); send(":1}", 2);
+		bus.publish("chat", "message_update", { event: { type: "toolcall_end", contentIndex: 2 } }, { ephemeral: true });
+		expect(frames.slice(2)).toEqual(['c"}', "{", '"a":1}', "end"]);
+		expect(raw).toBe(4103);
+	} finally { off(); detach(); db.close(); }
+});
+
 test("SSE shares encoding across matching listeners, not across ephemeral frames or filters", () => {
 	const db = openDb(":memory:");
 	const bus = new EventBus(db);

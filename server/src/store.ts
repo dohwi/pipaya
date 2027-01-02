@@ -4,6 +4,7 @@ import { parseJson } from "./json-column.ts";
 import type { Database, Statement } from "bun:sqlite";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { aggregateReadFiles, measureHistoryBytes, type ContextSnapshot, type ReadFileTrace } from "./context.ts";
+import { BUILTIN_LOAD, collectBuiltinReceipt } from "./builtin-receipts.ts";
 import { summaryMessage } from "./compaction.ts";
 import type { RunOrigin } from "./session-types.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./shared/thinking.ts";
@@ -228,7 +229,7 @@ export class SessionStore {
 	private readonly usageCache = new Map<string, { revision: number; version: number; through: number; totals: UsageTotals }>();
 	private readonly detailCache = new Map<string, { revision: number; version: number; usage: UsageTotals; tokens?: number | null }>();
 	// At most 32 x 64 KiB of serialized read paths/ranges, not transcript text, file contents or prompts.
-	private readonly historyCache = new Map<string, { revision: number; version: number; through: number; cwd: string; files: string; bytes?: number }>();
+	private readonly historyCache = new Map<string, { revision: number; version: number; through: number; cwd: string; files: string; builtins: string[]; bytes?: number }>();
 	private stmtUsageMain: Statement;
 	private stmtUsageSummaries: Statement;
 	private stmtUsageSubagents: Statement;
@@ -1104,9 +1105,9 @@ export class SessionStore {
 		return { updated, more: next !== undefined };
 	}
 
-	/** One snapshot and one pass: reads are historical, bytes only cover the summary and its active suffix.
+	/** One pass: reads are historical, loader receipts are active only after the cut, and bytes include the summary.
 	 * Keep only bounded metadata. A cache hit never reuses a mutable array exposed to the caller. */
-	contextHistory(id: string, cwd: string, breakdown: boolean): { readFiles: ReadFileTrace[]; historyBytes?: number } {
+	contextHistory(id: string, cwd: string, breakdown: boolean): { readFiles: ReadFileTrace[]; historyBytes?: number; builtins: Set<string> } {
 		const committed = !this.db.inTransaction;
 		return this.db.transaction(() => {
 			const version = this.dataVersion(), revision = this.historyRevision(id);
@@ -1114,19 +1115,22 @@ export class SessionStore {
 			const prefix = cached?.revision === revision && cached.version === version && cached.cwd === cwd && (!breakdown || cached.bytes !== undefined) ? cached : undefined;
 			const through = this.nextSeq(id) - 1;
 			const files: ReadFileTrace[] = prefix ? JSON.parse(prefix.files) : [];
-			if (prefix?.through === through) return { readFiles: files, historyBytes: breakdown ? prefix.bytes : undefined };
+			const builtins = new Set(prefix?.builtins);
+			if (prefix?.through === through) return { readFiles: files, historyBytes: breakdown ? prefix.bytes : undefined, builtins };
 
 			const measure = breakdown || prefix?.bytes !== undefined;
-			const compacted = measure ? this.latestCompaction(id) : undefined;
-			const upto = measure ? compacted?.uptoSeq ?? -1 : through;
-			let bytes = prefix?.bytes ?? (compacted?.summary ? measureHistoryBytes([summaryMessage(compacted.summary)]) : 0);
+			const compacted = this.latestCompaction(id);
+			const boundary = compacted?.uptoSeq ?? -1;
+			const upto = measure ? boundary : through;
+			let bytes = prefix?.bytes ?? (measure && compacted?.summary ? measureHistoryBytes([summaryMessage(compacted.summary)]) : 0);
 			const rows = this.db.query(`SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after
-				AND (seq > $upto OR (role = 'toolResult' AND json_extract(data, '$.toolName') = 'read')) ORDER BY seq`)
-				.iterate({ sid: id, after: prefix?.through ?? -1, upto });
+				AND (seq > $upto OR (role = 'toolResult' AND json_extract(data, '$.toolName') IN ('read', $loader))) ORDER BY seq`)
+				.iterate({ sid: id, after: prefix?.through ?? -1, upto, loader: BUILTIN_LOAD });
 			function* reads() {
 				for (const row of rows) {
 					const stored = toStored(row as MessageRow);
 					if (stored.seq > upto) bytes += measureHistoryBytes([stored.message]);
+					if (stored.seq > boundary) collectBuiltinReceipt(builtins, stored.message);
 					if (stored.role === "toolResult") yield stored;
 				}
 			}
@@ -1136,10 +1140,10 @@ export class SessionStore {
 				const encoded = JSON.stringify(readFiles);
 				if (Buffer.byteLength(encoded) <= 64 * 1024) {
 					if (this.historyCache.size >= 32) this.historyCache.delete(this.historyCache.keys().next().value!);
-					this.historyCache.set(id, { revision, version, through, cwd, files: encoded, bytes: measure ? bytes : undefined });
+					this.historyCache.set(id, { revision, version, through, cwd, files: encoded, builtins: [...builtins], bytes: measure ? bytes : undefined });
 				}
 			}
-			return { readFiles, historyBytes: breakdown ? bytes : undefined };
+			return { readFiles, historyBytes: breakdown ? bytes : undefined, builtins };
 		})();
 	}
 
