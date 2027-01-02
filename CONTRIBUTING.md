@@ -20,6 +20,7 @@ Use **English or Korean**. For setup and usage questions, try the [docs](https:/
 - **Security issue?** [Report privately](SECURITY.md). Never post a public issue, PR or reproduction. Remove credentials, pairing codes and private data from all examples, logs and screenshots.
 - Search [issues](https://github.com/dohwi/pipaya/issues) and [open PRs](https://github.com/dohwi/pipaya/pulls) first. Small fixes and docs can go straight to a PR. For a new feature, dependency, public API or breaking change, discuss the problem, proposed behavior and alternatives in an issue before coding. Explain why an extension would not suffice.
 - Keep one independently testable, reversible change per PR. Leave unrelated formatting, lockfile churn, generated builds and release bumps out. Review every line, including AI-generated code; submit only work you have the right to contribute.
+- If people will notice the change, add a [release note](docs/canary.md#release-notes) in the same PR. Prepend an entry to `client/release-notes.json` with a permanent, unique `id` and a short `ko` and `en` line on what changes for the user. Write both languages as you open the PR, not from commit titles, and keep the older entries.
 
 [Support](SUPPORT.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [How decisions are made](GOVERNANCE.md)
 
@@ -129,6 +130,7 @@ Group work with a GitHub milestone named after the version, not with a long-live
 - **보안 문제는 [비공개로 제보](SECURITY.md#한국어)하세요.** 이슈, PR, 재현 코드를 공개하지 마세요. 예시, 로그, 스크린샷에서는 인증 정보와 페어링 코드, 개인 데이터를 지우세요.
 - [이슈](https://github.com/dohwi/pipaya/issues)와 [진행 중인 PR](https://github.com/dohwi/pipaya/pulls)을 먼저 검색하세요. 작은 수정과 문서 개선은 바로 PR을 열어도 됩니다. 새 기능·의존성·공개 API를 추가하거나 호환성을 깨는 경우에는 구현 전에 이슈에서 문제와 기대 동작, 대안을 논의하고 확장으로 해결하기 어려운 이유를 설명하세요.
 - PR 하나에는 독립적으로 테스트하고 되돌릴 수 있는 변경 하나만 담으세요. 무관한 포맷 변경과 잠금 파일 변경, 빌드 결과물, 릴리스 버전 변경은 제외합니다. AI가 작성한 코드도 직접 검토하고 기여할 권리가 있는 내용만 제출하세요.
+- 사용자가 알아차릴 변경이라면 같은 PR에 [릴리스 노트](docs/canary.md#release-notes)를 더하세요. `client/release-notes.json` 맨 앞에 영구적인 고유 `id`와 사용자에게 달라지는 점을 적은 짧은 `ko`·`en` 문장을 넣습니다. 커밋 제목을 옮겨 적지 말고 PR을 열 때 두 언어를 함께 쓰며, 이전 항목은 그대로 둡니다.
 
 [문의](SUPPORT.md) · [행동 강령](CODE_OF_CONDUCT.md#한국어) · [운영 원칙](GOVERNANCE.md#한국어)
 

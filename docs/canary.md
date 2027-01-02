@@ -42,7 +42,9 @@ Notes:
 
 Prepend user-facing highlights to `client/release-notes.json` with a unique, permanent `id` and short `ko` and `en` descriptions. Keep older entries in place. Release validation compares IDs with the previous **same-channel** tag (`canary` or `latest`) and bundles up to eight new highlights. A Stable promotion therefore includes changes already seen on Canary. The first release with the file gives a short catch-up summary. The comparison covers the published build, not a device-specific history of skipped builds.
 
-Without new highlights, the build uses recent feature, fix, performance and revert subjects from that range as plain text in their original language. Neither commit bodies nor remote markup are rendered. The comparison link pins both commits, not the rolling tag. Rebuilding the same commit reports that the code is unchanged.
+Write both languages when making the change. If a build has no new entries, the generator uses fixed Korean and English summaries by change type and area, combining duplicates. It never includes raw commit text. Without a recognized change the dialog links to the comparison; rebuilding the same commit reports that the code is unchanged.
+
+The client selects a language locally, without a translation service or wiki request. Each channel’s `latest.json` also carries the same `releaseNotes` snapshot alongside `version` for reuse by the wiki. Its `base` and `sha` pin the comparison; `highlights` contains the paired `ko` and `en` texts. Rolling manifests are not a historical archive.
 
 ## Branch flow
 

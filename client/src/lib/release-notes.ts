@@ -17,8 +17,7 @@ interface Highlight { ko: string; en: string }
 export interface ReleaseNotes {
 	base: string;
 	sha: string;
-	highlights?: Highlight[];
-	subjects?: string[];
+	highlights: Highlight[];
 }
 
 /** Only a release build has a snapshot. A missing build input must not break startup. */
@@ -27,8 +26,8 @@ export function readReleaseNotes(raw: string | undefined): ReleaseNotes | null {
 	try {
 		const notes: ReleaseNotes = JSON.parse(raw);
 		if (![notes.base, notes.sha].every(value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value))) return null;
-		if (notes.highlights && !notes.highlights.every(item => typeof item.ko === "string" && typeof item.en === "string")) return null;
-		if (notes.subjects && !notes.subjects.every(item => typeof item === "string")) return null;
+		if (!Array.isArray(notes.highlights) || !notes.highlights.every(item =>
+			typeof item?.ko === "string" && item.ko.trim() && typeof item.en === "string" && item.en.trim())) return null;
 		return notes;
 	} catch {
 		return null;

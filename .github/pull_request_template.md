@@ -11,6 +11,7 @@
 - [ ] Covered the changed behavior or explained how to verify it manually
 - [ ] Ran the applicable checks in [CONTRIBUTING](https://github.com/dohwi/pipaya/blob/dev/CONTRIBUTING.md#checks)
 - [ ] Updated affected docs and translations, or confirmed none are affected
+- [ ] Added a [release note](https://github.com/dohwi/pipaya/blob/dev/docs/canary.md#release-notes) for user-visible changes, or confirmed none is needed
 
 <!-- UI: desktop and mobile before/after, both themes and languages, smoke test.
 Performance: same input and environment, work counts and latency before/after.
