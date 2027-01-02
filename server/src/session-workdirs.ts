@@ -74,6 +74,19 @@ export class SessionWorkdirs {
 		if (workDirOf(rec) !== expected || this.destination(rec, rec.activeDir ?? null) !== (rec.activeDir ?? null)) throw conflict("the CLI working folder changed; reopen the session");
 	}
 
+	/** Candidate upload roots are session-owned, never paths from a message. Only consult
+	 * history after a temporary move, and don't follow a permanent home change backwards. */
+	*uploadDirs(id: string): Generator<string> {
+		const record = this.deps.getSession(id);
+		const current = workDirOf(record);
+		if (this.deps.allowedDir(current)) yield current;
+		if (record.cwd !== current && this.deps.allowedDir(record.cwd)) yield record.cwd;
+		for (const change of this.deps.store.workdirChanges(id).reverse()) {
+			if (change.home) break;
+			if (this.deps.allowedDir(change.from)) yield change.from;
+		}
+	}
+
 	/** A fresh transcript in a linked worktree still needs the initial location hint. */
 	noteInitialDir(rec: SessionRecord): void {
 		if (rec.activeDir) this.pendingNotes.set(rec.id, movedNote(rec.cwd, rec.cwd, rec.activeDir, "user", this.deps.allowedMeta));

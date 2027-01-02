@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { type App, buildApp } from "../src/app.ts";
@@ -13,6 +13,7 @@ import { ffmpeg, fixture } from "./support/video.ts";
 
 const astra = "gpt-6.3-astra";
 const sampleCheck = "Sample check";
+const moveCheck = "Move with media";
 const limitCheck = "Read until limit";
 const model = { provider: "cliproxy", api: "openai-completions", id: astra, baseUrl: "https://example.invalid/v1" };
 const wav: Upload = { name: "말소리.WAV", media: "audio", mediaTarget: mediaCapabilities(model).mediaTarget, data: Buffer.from(SILENCE_WAV).toString("base64") };
@@ -54,11 +55,18 @@ const upstream = Bun.serve({
 		paths.push(new URL(request.url).pathname);
 		calls.push(body);
 		if (body.messages) return new Response('data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+		if (parts(body).some((x: any) => x.text === moveCheck)) {
+			const moves = body.input.filter((i: any) => i.type === "function_call_output").length;
+			if (moves >= 2) return reply();
+			return reply({ type: "function_call", name: "workdir", id: `fc_move${moves}`, call_id: `move${moves}`, status: "completed",
+				arguments: JSON.stringify(moves ? { action: "back" } : { action: "move", path: "other" }) });
+		}
 		const limit = parts(body).some((x: any) => x.text === limitCheck);
 		if (limit || parts(body).some((x: any) => x.text === sampleCheck)) {
 			if (body.input.some((i: any) => i.type === "function_call_output" && i.call_id === "ordinary")) return reply();
 			const reads = body.input.filter((i: any) => i.type === "video_read_call_output" || i.type === "function_call_output");
 			if (limit ? !body.tools.some((t: any) => t.type === "video_read" || t.name === "pipaya_read_video") : reads.length) {
+				if (!limit) return reply({ type: "function_call", name: "workdir", id: "fc_move", call_id: "ordinary", status: "completed", arguments: '{"action":"move","path":"other"}' });
 				return reply({ type: "function_call", name: "ls", id: "fc_ls", call_id: "ordinary", status: "completed", arguments: '{"path":"."}' });
 			}
 		}
@@ -80,7 +88,7 @@ const upstream = Bun.serve({
 	},
 });
 
-async function api(method: "GET" | "PUT" | "POST", url: string, payload?: object, status = 200) {
+async function api(method: "GET" | "PUT" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
 	const r = await app.server.inject({ method, url, headers: { authorization: "Bearer test-token", "content-type": "application/json" }, payload: payload && JSON.stringify(payload) });
 	expect(r.statusCode).toBe(status);
 	return r.json();
@@ -97,8 +105,9 @@ beforeAll(async () => {
 });
 afterAll(async () => { upstream.stop(true); await app.close(); rmSync(dir, { recursive: true, force: true }); });
 
-async function send(provider: string, files: Upload[], text = "Tell me about #file1") {
+async function send(provider: string, files: Upload[], text = "Tell me about #file1", workDir?: string) {
 	const { id } = await api("POST", "/sessions", { provider, model: astra, cwd: dir }, 201);
+	if (workDir) await api("PATCH", `/sessions/${id}`, { workDir });
 	calls.length = paths.length = 0;
 	const { models } = await api("GET", `/models?provider=${provider}`);
 	const mediaTarget = models.find((m: any) => m.id === astra).mediaTarget;
@@ -138,13 +147,25 @@ test("rejects a mismatch, changed target or overwritten upload, without interpre
 	expect(() => mediaNote([{ ...wav, name: "x.mp3" }], model, dir)).toThrow("Unsupported audio");
 	expect(() => mediaNote([wav], { ...model, id: "other" }, dir)).toThrow("does not accept media");
 	const note = mediaNote([wav], model, dir);
-	expect(() => verifyDestination(note, { ...model, baseUrl: "https://other.invalid/v1" }, dir)).toThrow("destination changed");
+	expect(() => verifyDestination(note, { ...model, baseUrl: "https://other.invalid/v1" }, () => [dir])).toThrow("destination changed");
+	expect(() => verifyDestination(note, model, () => [join(dir, "other")])).toThrow("destination changed");
 	const ref = note.pipayaMedia!.refs[0]!;
 	ref.path = ".pipaya/uploads/aa014f-file.wav";
 	mkdirSync(join(dir, ".pipaya/uploads"), { recursive: true });
 	writeFileSync(join(dir, ref.path), Buffer.alloc(ref.size));
 	await expect(mediaBytes(dir, ref)).rejects.toThrow("missing or changed");
 	await expect(mediaBytes(dir, { ...ref, path: "../escape" })).rejects.toThrow("missing or changed");
+});
+
+test.skipIf(process.platform === "win32")("a redirected upload directory cannot supply media, even with matching bytes", async () => {
+	const base = mkdtempSync(join(dir, "redirect-"));
+	const ref = mediaNote([wav], model, base).pipayaMedia!.refs[0]!;
+	ref.path = ".pipaya/uploads/aa014f-file.wav";
+	mkdirSync(join(base, ".pipaya"));
+	mkdirSync(join(base, "target"));
+	writeFileSync(join(base, "target/aa014f-file.wav"), Buffer.from(wav.data, "base64"));
+	symlinkSync(join(base, "target"), join(base, ".pipaya/uploads"));
+	await expect(mediaBytes(base, ref)).rejects.toThrow("missing or changed");
 });
 
 for (const provider of ["cliproxy", "direct"]) test(`${provider}: audio_url reaches Responses exactly once, not the transcript or next prompt`, async () => {
@@ -158,6 +179,16 @@ for (const provider of ["cliproxy", "direct"]) test(`${provider}: audio_url reac
 	await app.sessions.idle();
 	expect(paths[1]).toBe(provider === "cliproxy" ? "/v1/chat/completions" : "/v1/responses");
 	expect(JSON.stringify(calls[1])).not.toContain(wav.data);
+});
+
+for (const temporary of [false, true]) test(`workdir move and back preserve audio uploaded in ${temporary ? "a temporary folder" : "the home folder"}`, async () => {
+	const start = temporary ? join(dir, "initial") : dir;
+	mkdirSync(join(start, "other"), { recursive: true });
+	const { id, messages } = await send("cliproxy", [wav], moveCheck, temporary ? start : undefined);
+	expect(messages.at(-1)?.stopReason).toBe("stop");
+	expect((await api("GET", `/sessions/${id}`)).workdirChanges.slice(-2).map((c: any) => c.to)).toEqual([join(start, "other"), dir]);
+	expect(calls).toHaveLength(3);
+	for (const body of calls) expect(parts(body).filter((p: any) => p.type === "input_audio")).toEqual([{ type: "input_audio", audio_url: `data:audio/wav;base64,${wav.data}` }]);
 });
 
 const integration = videoDecoderAvailable() ? test : test.skip;
@@ -255,7 +286,8 @@ integration("video_read: replay metadata, AV samples, unknown ID diagnostic, the
 	expect(anchoredContextTokens(messages)).toBe(11);
 });
 
-for (const provider of ["cliproxy", "direct"]) integration(`${provider}: an ordinary tool turn keeps video samples only for the current exchange`, async () => {
+for (const provider of ["cliproxy", "direct"]) integration(`${provider}: a workdir move keeps video samples only for the current exchange`, async () => {
+	mkdirSync(join(dir, "other"), { recursive: true });
 	const { id, messages } = await send(provider, [{ name: "clip.mp4", data: fixture(true).toString("base64"), media: "video" }], sampleCheck);
 	expect(messages.at(-1)?.stopReason).toBe("stop");
 	expect(messages.some((m: any) => m.role === "toolResult" && !m.isError)).toBe(true);
