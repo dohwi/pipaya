@@ -119,7 +119,17 @@ def check_selection(page):
             const r = s => row.querySelector(s).getBoundingClientRect();
             const lead = r('.lead'), scale = lead.width / 16;
             const mark = document.querySelector('.side .list > .slide-ind').getBoundingClientRect();
-            return Math.abs(mark.left - lead.left + 8 * scale) < 1 && Math.abs(mark.right - row.getBoundingClientRect().right) < 1
+            const tips = document.querySelectorAll('.side .trunk ~ .fold > .item > .selection');
+            for (const tip of tips) {
+                const branch = getComputedStyle(tip, '::before');
+                const active = tip.parentElement === row;
+                const width = parseFloat(branch.width);
+                if (!Number.isFinite(width) || Math.abs(width - (active ? 4 : 8)) > 0.1) return false;
+                const axis = tip.getBoundingClientRect().left + parseFloat(branch.left) * scale;
+                if (active && Math.abs(mark.left - axis - (width + 2) * scale) >= 1) return false;
+            }
+            return tips.length > 1 && Array.from(tips).includes(row.querySelector('.selection'))
+                && Math.abs(mark.left - lead.left + 6 * scale) < 1 && Math.abs(mark.right - row.getBoundingClientRect().right) < 1
                 && Math.abs(mark.top - r('.open').top) < 1 && Math.abs(mark.height - r('.open').height) < 1;
         }""", timeout=3000)
     fits()

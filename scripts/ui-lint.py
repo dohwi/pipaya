@@ -296,6 +296,8 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Start folder guides under the folder icon, not the chevron"))
                 if not re.search(r"\.fold > \.item > \.selection::before\)\s*\{[^{}]*bottom:\s*50%;[^{}]*width:\s*8px;[^{}]*border-bottom-left-radius:", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Curve each direct tab branch to its row centre, 4px before the icon"))
+                if not re.search(r"\.fold > \.item\.active > \.selection::before\)\s*\{[^{}]*width:\s*4px;", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Retract only the selected folder branch to 4px, clear of the fill"))
                 # Project headers expose the same creation action as folder rows, even with one child.
                 if not re.search(r"\.dir\b[^{}]*\[data-hovered\][^{}]*\.dirnew\b[^{}]*\{[^{}]*opacity:\s*1\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Reveal folder and project actions on header hover"))

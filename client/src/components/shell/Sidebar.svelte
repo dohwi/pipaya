@@ -1101,13 +1101,16 @@
 		height: calc(var(--mid) - 12px);
 		border-left: 1px solid var(--folder-line);
 	}
-	/* The tab's selection starts 4px right of the folder icon axis. Use it
-	   as an anchor so drag markers keep both of the row's pseudo-elements. */
+	/* Only direct tabs have a folder elbow. Start their fill 6px after the
+	   guide (6px before the icon), leaving 2px clear of the selected tip. */
+	:global(:where(.side) .trunk ~ .fold > .item > .selection) {
+		left: 33px;
+	}
 	:global(:where(.side) .trunk ~ .fold > .item > .selection::before),
 	:global(:where(.side) .trunk ~ .fold > .item > .selection::after) {
 		position: absolute;
 		z-index: 1;
-		left: -4px;
+		left: -6px;
 		border-left: 1px solid var(--folder-line);
 	}
 	:global(:where(.side) .trunk ~ .fold > .item > .selection::before) {
@@ -1117,6 +1120,11 @@
 		width: 8px;
 		border-bottom: 1px solid var(--folder-line);
 		border-bottom-left-radius: var(--radius-xs);
+		transition: width var(--motion-normal) var(--ease), border-bottom-left-radius var(--motion-normal) var(--ease);
+	}
+	:global(:where(.side) .trunk ~ .fold > .item.active > .selection::before) {
+		width: 4px;
+		border-bottom-left-radius: 2px;
 	}
 	:global(:where(.side) .trunk ~ .fold > .item:not(:last-child) > .selection::after),
 	:global(:where(.side) .trunk.through ~ .fold > .item:last-child > .selection::after) {
