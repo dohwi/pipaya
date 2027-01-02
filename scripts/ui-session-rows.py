@@ -352,6 +352,22 @@ with sync_playwright() as pw:
             const line = g.closest('.dirblock, .projblock').querySelector(':scope > .trunk');
             return !g.nextElementSibling && !line.getClientRects().length;
         }"""), 'tail overlaps split rail'
+        # A separate bracket or peer fold takes over the guide column. The preceding
+        # tab must end at its elbow, even when it isn't the folder's last child.
+        page.evaluate("""() => {
+            const link = demo.links.demo;
+            demo.sidebar.pinnedTabs = {demo: []};
+            demo.sidebar.tabOrder = {demo: ['first', 'second', 'split']};
+            link.data.sessions.push(...['first', 'second'].map(id => ({...link.data.sessions[0], id, name:id})));
+        }""")
+        tips = page.locator('.side .trunk ~ .fold > .item > .selection')
+        def continuations():
+            return tips.evaluate_all("els => els.map(e => getComputedStyle(e, '::after').content !== 'none')")
+        expect(page.locator('.side .item + .item + .grp.railed')).to_have_count(1)
+        assert continuations() == [True, False], 'dangling line before split'
+        page.evaluate('demo.links.demo.data.groups = []')
+        expect(page.locator('.side .item + .item + .grp:not(.railed)')).to_have_count(1)
+        assert continuations() == [True, False, False], 'dangling line before peer fold'
         # Inline checkouts render their tabs directly under the project. A moved chat
         # must still be revealed, even when another chat is selected.
         if viewport == 1440:
