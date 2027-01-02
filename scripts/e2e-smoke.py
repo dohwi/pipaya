@@ -1190,13 +1190,23 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             confirm = page.get_by_role("alertdialog")
             expect(confirm.get_by_role("button", name="취소")).to_be_focused()
             wipe = confirm.get_by_role("switch", name="설정값도 함께 삭제")
-            confirm.evaluate("e => Promise.allSettled(e.getAnimations().map(a => a.finished))")
+            def settled_controls(action):
+                # A parent entry transition can still scale both controls after the dialog receives focus.
+                confirm.evaluate("""async e => {
+                    await document.fonts.ready;
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                    const animations = e.getAnimations({subtree:true});
+                    for (let p = e.parentElement; p; p = p.parentElement) animations.push(...p.getAnimations());
+                    await Promise.allSettled(animations.filter(a => a.effect?.getComputedTiming().endTime < Infinity).map(a => a.finished));
+                }""")
+                return wipe.bounding_box(), action.bounding_box()
             delete = confirm.get_by_role("button", name="삭제", exact=True)
-            before = (wipe.bounding_box(), delete.bounding_box())
+            before = settled_controls(delete)
             wipe.press("Space")
             expect(wipe).to_be_checked()
             both = confirm.get_by_role("button", name="확장과 설정값 삭제", exact=True)
-            assert (wipe.bounding_box(), both.bounding_box()) == before
+            after = settled_controls(both)
+            assert after == before, f"extension removal controls moved: {before} -> {after}"
             wipe.press("Space")
             expect(wipe).not_to_be_checked()
             delete.click()
