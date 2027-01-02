@@ -2677,7 +2677,7 @@ export class SessionManager {
 		}
 		const attached = input.files?.length ? mediaNote(input.files, this.registry.models.getModel(fresh.provider, fresh.model), uploadDir) : undefined;
 		if (input.files && attached) {
-			const saved = await saveUploads(uploadDir, input.files);
+			const saved = await saveUploads(uploadDir, input.files, attached.pipayaMedia?.refs);
 			for (const ref of attached.pipayaMedia?.refs ?? []) {
 				const file = saved[ref.n - 1]!;
 				ref.path = file.path;

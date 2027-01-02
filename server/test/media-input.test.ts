@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { type App, buildApp } from "../src/app.ts";
 import { anchoredContextTokens } from "../src/compaction.ts";
 import { mediaBytes, mediaCapabilities, mediaNote, type Upload, verifyDestination } from "../src/media-input.ts";
 import { SILENCE_WAV } from "../src/routes/voice-routes.ts";
+import { saveUploads } from "../src/uploads.ts";
 import { VideoBudget } from "../src/media-stream.ts";
 import { videoDecoderAvailable } from "../src/video-decoder.ts";
 import { ECHO_MODEL, echoProviderBody } from "./support/openai-upstream.ts";
@@ -155,6 +156,29 @@ test("rejects a mismatch, changed target or overwritten upload, without interpre
 	writeFileSync(join(dir, ref.path), Buffer.alloc(ref.size));
 	await expect(mediaBytes(dir, ref)).rejects.toThrow("missing or changed");
 	await expect(mediaBytes(dir, { ...ref, path: "../escape" })).rejects.toThrow("missing or changed");
+});
+
+test.skipIf(process.platform === "win32")("an internal upload link works only at its original destination", async () => {
+	const base = mkdtempSync(join(dir, "linked-"));
+	const link = join(base, ".pipaya/uploads");
+	mkdirSync(join(base, ".pipaya"));
+	for (const name of ["one", "two"]) mkdirSync(join(base, name));
+	symlinkSync(join(base, "one"), link);
+	const ref = mediaNote([wav], model, base).pipayaMedia!.refs[0]!;
+	ref.path = (await saveUploads(base, [wav], [ref]))[0]!.path;
+	const bytes = Buffer.from(wav.data, "base64");
+	expect(await mediaBytes(base, ref)).toEqual(bytes);
+	const other = mkdtempSync(join(dir, "other-"));
+	mkdirSync(join(other, ".pipaya"));
+	symlinkSync(join(base, "one"), join(other, ".pipaya/uploads"));
+	await expect(mediaBytes(other, ref)).rejects.toThrow("missing or changed");
+	rmSync(link);
+	symlinkSync(join(base, "two"), link);
+	writeFileSync(join(base, "two", basename(ref.path)), bytes);
+	await expect(mediaBytes(base, ref)).rejects.toThrow("missing or changed");
+	rmSync(link);
+	symlinkSync(dir, link);
+	await expect(saveUploads(base, [wav], [ref])).rejects.toThrow("Invalid media upload directory");
 });
 
 test.skipIf(process.platform === "win32")("a redirected upload directory cannot supply media, even with matching bytes", async () => {

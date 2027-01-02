@@ -2,8 +2,9 @@ import type { Api, Context, Model, TextContent } from "@earendil-works/pi-ai";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { sniffAudio } from "./audio-file.ts";
+import { isInside } from "./tools.ts";
 import { badRequest, HttpError } from "./errors.ts";
 import { webmKind } from "./shared/webm.ts";
 import { videoContainer, videoDecoderAvailable } from "./video-decoder.ts";
@@ -38,6 +39,7 @@ export interface MediaRef {
 	path: string;
 	size: number;
 	digest: string;
+	uploadRoot?: string;
 }
 interface MediaNote extends TextContent {
 	// Created by the server on the file-note block, never parsed out of prompt text or supplied file paths.
@@ -130,9 +132,11 @@ export async function mediaBytes(cwd: string, ref: MediaRef, signal?: AbortSigna
 	try {
 		if (!/^\.pipaya\/uploads\/[a-f0-9]{6}-[\p{L}\p{N}._-]+$/u.test(ref.path) || !(ref.size > 0 && ref.size <= MAX_VIDEO_BYTES)) throw new Error();
 		const path = resolve(cwd, ref.path);
-		// A previously used worktree may have replaced either upload parent with a symlink.
-		if (await realpath(path) !== resolve(await realpath(cwd), ref.path)) throw new Error();
-		const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+		// Bind new references to the actual upload directory. Legacy notes require the literal location.
+		const root = await realpath(dirname(path));
+		if (!isInside(await realpath(cwd), root)) throw new Error();
+		if (ref.uploadRoot ? hash(root) !== ref.uploadRoot : root !== resolve(await realpath(cwd), dirname(ref.path))) throw new Error();
+		const file = await open(resolve(root, basename(ref.path)), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
 		try {
 			const stat = await file.stat();
 			if (!stat.isFile() || stat.size !== ref.size) throw new Error();
