@@ -17,34 +17,39 @@
 		oncancel: () => void;
 	} = $props();
 
+	const wipeId = $props.id();
 	let wipe = $state(false);
+	const keepText = $derived(t("설정값은 남겨 두고, 같은 확장을 다시 설치하면 이어서 씁니다."));
+	const wipeText = $derived(t("확장과 설정값을 함께 삭제합니다. 되돌릴 수 없습니다."));
+	const remove = $derived(t("삭제"));
+	const removeAll = $derived(t("확장과 설정값 삭제"));
 </script>
 
 <ConfirmDialog
 	id="rm"
-	icon="trash"
-	tone="danger"
+	paired
 	{busy}
 	title={t("‘{name}’을 삭제할까요?", { name })}
 	description={!keepable ? t("이 항목을 삭제합니다. 되돌릴 수 없습니다.")
-		: wipe ? t("확장과 설정값을 함께 삭제합니다. 되돌릴 수 없습니다.")
-		: t("설정값은 남겨 두고, 같은 확장을 다시 설치하면 이어서 씁니다.")}
+		: wipe ? wipeText : keepText}
+	reserveDescription={keepable ? (wipe ? keepText : wipeText) : undefined}
 	{oncancel}
 	actions={[
-		{ label: keepable && wipe ? t("확장과 설정값 삭제") : t("삭제"), variant: "danger", onclick: () => (keepable && !wipe ? onkeep() : onwipe()) },
 		{ label: t("취소"), variant: "ghost", focus: true, onclick: oncancel },
+		{ label: keepable && wipe ? removeAll : remove, reserveLabel: keepable ? (wipe ? remove : removeAll) : undefined,
+			variant: "danger", onclick: () => (keepable && !wipe ? onkeep() : onwipe()) },
 	]}
 >
 	{#if keepable}
 		<!-- the visible name beside the switch; a click on it flips the switch too, as the checkbox label did -->
 		<div class="wipe-row">
-			<Switch checked={wipe} label={t("설정값도 함께 삭제")} disabled={busy} onchange={(on) => (wipe = on)} />
-			<button type="button" class="wipe-name" tabindex={-1} aria-hidden="true" disabled={busy} onclick={() => (wipe = !wipe)}>{t("설정값도 함께 삭제")}</button>
+			<label for={wipeId}>{t("설정값도 함께 삭제")}</label>
+			<Switch id={wipeId} checked={wipe} label={t("설정값도 함께 삭제")} disabled={busy} onchange={(on) => (wipe = on)} />
 		</div>
 	{/if}
 </ConfirmDialog>
 
 <style>
-	.wipe-row { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 8px; }
-	.wipe-name { font-size: var(--fs-sm); line-height: 20px; color: var(--text-dim); }
+	.wipe-row { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: 8px; margin-top: 8px; }
+	.wipe-row label { display: flex; align-items: center; cursor: pointer; font-size: var(--fs-md); line-height: 20px; color: var(--text); text-align: start; min-height: 44px; }
 </style>

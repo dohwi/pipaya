@@ -1468,6 +1468,12 @@
 		flex: none;
 		margin-right: -8px; /* 16px glyph on the filter's right edge */
 	}
+	@media (pointer: coarse) {
+		/* Contiguous targets; keep the outer glyphs on the filter’s 12px edges. */
+		.head :global(.iconbtn.sm) { width: 40px; height: 44px; }
+		.head > :global(.iconbtn.foldbtn) { margin-left: -12px; } /* center 16px glyph on the filter inset */
+		.hact { gap: 0; margin-right: -12px; } /* mirror the fold button */
+	}
 	.head :global(.iconbtn:focus-visible),
 	.trow:focus-visible {
 		outline-offset: -2px; /* inside the scrolling list and header */

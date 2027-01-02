@@ -513,6 +513,8 @@
 		border-style: dashed;
 		cursor: default;
 	}
+	/* Align the last 16px glyph with the divider, keeping both 32px targets and fixed keys on the same grid. */
+	li > :is(.reset, .step, .slot):last-child { margin-right: -8px; }
 	/* stands in for the two 32px reset buttons and the 8px gap between them, so a fixed key (F2) lines up with the others */
 	.slot {
 		flex: none;
@@ -639,6 +641,7 @@
 	}
 	/* touch: the 44px hit box fills the 8px gap edge to edge (height stays 44px) without covering a neighbour */
 	@media (pointer: coarse) {
+		.key { min-height: 44px; }
 		.step.tap::after,
 		.reset.tap::after {
 			width: calc(100% + 8px);

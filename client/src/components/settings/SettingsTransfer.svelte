@@ -356,7 +356,8 @@
 	{/if}
 </div>
 
-<input bind:this={fileInput} type="file" accept=".json,application/json" class="sr-only" onchange={onPickFile} />
+<!-- hidden, not .sr-only: a 1px box left a second, invisible tab stop after the button that opens it -->
+<input hidden type="file" accept=".json,application/json" bind:this={fileInput} onchange={onPickFile} />
 
 {#if stableModalOpen}
 	<Modal
@@ -579,6 +580,9 @@
 		gap: 12px;
 	}
 	.btn-row > :global(.btn) { flex: 1 1 128px; }
+	@media (pointer: coarse) {
+		.btn-row > :global(.btn.sm) { min-height: 44px; }
+	}
 	.btn-row {
 		display: flex;
 		flex-wrap: wrap;

@@ -439,6 +439,10 @@ def main():
             hits.append((str(f.relative_to(ROOT)), "sheet", "Keep status cards centered as their steps change height"))
         if f.name == "ConfirmDialog.svelte" and not re.search(r"\bsheet\s*=\s*false\b", text):
             hits.append((str(f.relative_to(ROOT)), "sheet", "Keep confirmations centered by default"))
+        if f.name == "ConfirmDialog.svelte":
+            for spacer in re.findall(r'<span\b[^>]*class="spacer"[^>]*>', text):
+                if 'aria-hidden="true"' not in spacer:
+                    hits.append((str(f.relative_to(ROOT)), "dialog", "Hide alternate sizing text from the accessible name"))
         if f.name == "PickerModal.svelte" and not re.search(r"<Modal\s+[^>]*\broomy\b", text):
             hits.append((str(f.relative_to(ROOT)), "sheet", "Use the shared roomy sheet for searchable lists"))
         if f.name == "PickerModal.svelte":

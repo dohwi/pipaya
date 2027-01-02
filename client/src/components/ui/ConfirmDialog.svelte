@@ -7,7 +7,7 @@
 
 	/**
 	 * The one "are you sure?" dialog: a round mark, a title, one line of explanation, optional extra content, and the
-	 * answers stacked full width (the most likely one first, the way out last). Every confirmation in the app goes through it,
+	 * answers stacked full width unless `paired` puts the safe action first in a two-button row. Every confirmation in the app goes through it,
 	 * so they all look, focus and stack the same. Use `ConfirmButton` instead for a plain delete on a row.
 	 *
 	 *  tone     warn (default, amber), danger (red, for deleting) or neutral (grey, for a plain question)
@@ -17,6 +17,8 @@
 	 */
 	export type ConfirmAction = {
 		label: string;
+		/** Alternate label occupying the same space when a switch changes the action. */
+		reserveLabel?: string;
 		onclick: () => void;
 		variant?: "primary" | "danger" | "default" | "ghost";
 		/** red text on a ghost button, for "close without saving" */
@@ -27,6 +29,8 @@
 	let {
 		title,
 		description,
+		reserveDescription,
+		paired = false,
 		icon = "alert",
 		tone = "warn",
 		actions,
@@ -40,6 +44,9 @@
 	}: {
 		title: string;
 		description?: string;
+		reserveDescription?: string;
+		/** Two actions only, safe action first in DOM and keyboard order. */
+		paired?: boolean;
 		icon?: IconName;
 		tone?: "warn" | "danger" | "neutral";
 		actions: ConfirmAction[];
@@ -52,23 +59,33 @@
 		id?: string;
 		children?: Snippet;
 	} = $props();
+	const pair = $derived(paired && actions.length === 2 && !sheet);
 </script>
 
 <Modal onclose={() => !busy && oncancel()} dismissible={!busy} role="alertdialog" labelledby="{id}-title" describedby={description ? `${id}-desc` : undefined} width="s" {layer} {portal} {sheet}>
-	<div class="cd" class:sheet use:sheetPull={{ onclose: () => !busy && oncancel(), disabled: !sheet || busy }}>
-		<span class="mark {tone}"><Icon name={icon} /></span>
+	<div class="cd" class:pair class:sheet use:sheetPull={{ onclose: () => !busy && oncancel(), disabled: !sheet || busy }}>
+		{#if !pair}<span class="mark {tone}"><Icon name={icon} /></span>{/if}
 		<h3 id="{id}-title">{title}</h3>
-		{#if description}<p id="{id}-desc">{description}</p>{/if}
+		{#if description}
+			<p id="{id}-desc" class:reserve={!!reserveDescription}>
+				<span>{description}</span>
+				{#if reserveDescription}<span class="spacer" aria-hidden="true">{reserveDescription}</span>{/if}
+			</p>
+		{/if}
 		{@render children?.()}
-		<div class="btns">
-			{#each actions as a (a.label)}
+		<div class="btns" aria-live={pair ? "polite" : undefined}>
+			{#each actions as a, i (pair ? i : a.label)}
 				<Button
 					variant={a.variant === "default" ? undefined : a.variant}
 					class={a.destructive ? "danger-text" : undefined}
 					disabled={busy}
 					focus={a.focus ?? a.variant === "primary"}
 					onclick={a.onclick}
-				>{a.label}</Button>
+				>
+					{#if a.reserveLabel}
+						<span class="reserve"><span>{a.label}</span><span class="spacer" aria-hidden="true">{a.reserveLabel}</span></span>
+					{:else}{a.label}{/if}
+				</Button>
 			{/each}
 		</div>
 	</div>
@@ -88,4 +105,42 @@
 	p { margin: 0; color: var(--text-dim); font-size: var(--fs-sm); line-height: 20px; word-break: keep-all; overflow-wrap: anywhere; }
 	.btns { display: flex; flex-direction: column; gap: 8px; align-self: stretch; margin-top: 16px; }
 	.btns :global(.btn) { width: 100%; }
+	/* Keep a changing label's maximum footprint without a second accessible name. */
+	.reserve { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
+	.reserve > span { grid-area: 1 / 1; }
+	.spacer { visibility: hidden; }
+	.pair { align-items: stretch; text-align: start; padding-block: 24px; }
+	.pair p { font-size: var(--fs-md); text-wrap: pretty; }
+	.pair .btns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.pair .btns :global(.btn) {
+		min-width: 0;
+		min-height: var(--control-h);
+		height: auto;
+		padding: 8px;
+		font-size: var(--fs-md);
+		line-height: 20px;
+		white-space: normal;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+		text-wrap: balance;
+	}
+	@media (pointer: coarse) {
+		.pair .btns :global(.btn) { min-height: 44px; }
+	}
+	.pair .btns :global(.btn:enabled) {
+		background: var(--bg-active);
+		border-color: transparent;
+		color: var(--text);
+	}
+	.pair .btns :global(.btn:enabled:is(.danger-text, .danger)) {
+		background: var(--danger-soft);
+		color: color-mix(in srgb, var(--danger) 80%, var(--text));
+	}
+	@media (hover: hover) {
+		.pair .btns :global(.btn:enabled:hover) { border-color: var(--border-strong); }
+	}
+	@media (max-height: 480px) {
+		.pair { padding-block: 12px; }
+		.pair .btns { margin-top: 4px; }
+	}
 </style>

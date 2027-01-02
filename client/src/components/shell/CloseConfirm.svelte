@@ -24,6 +24,7 @@
 {#if app.closeConfirm}
 	<ConfirmDialog
 		id="close-confirm"
+		paired
 		portal={false}
 		busy={stopping}
 		title={t("작업을 종료하고 닫을까요?")}

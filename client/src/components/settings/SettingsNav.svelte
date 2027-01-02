@@ -557,6 +557,10 @@
 			padding-right: 12px;
 		}
 	}
+	/* Only the tabs grow. The fold and link buttons have their own centered hit areas. */
+	@media (pointer: coarse) {
+		.navwrap:not(.strip) .nav button[role="tab"] { min-height: 40px; }
+	}
 	/* phone: the list of sections, one tall row each (its own page opens on a tap), on the dialog's 16px gutter: the 12px of the row's padding + 4 here */
 	@media (max-width: 600px) {
 		.nav.phone {
