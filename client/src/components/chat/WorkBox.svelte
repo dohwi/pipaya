@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { untrack } from "svelte";
+	import { workFold } from "../../lib/work-fold";
 	import ToolMark from "./ToolMark.svelte";
 	import ToolStack from "./ToolStack.svelte";
 	import { delegateModelName, delegateModelRef, modelRefName } from "../../lib/model-name";
@@ -99,8 +101,48 @@
 	 * box at once; a box opened or folded by hand keeps that until the setting changes again.
 	 */
 	let open = $state(app.prefs.expandWork);
+	let manual = $state(false);
 	$effect.pre(() => {
 		open = app.prefs.expandWork;
+		manual = false;
+	});
+	function toggle() {
+		manual = true;
+		open = !open;
+	}
+
+	// A screenful of rows, or Ctrl+O across the transcript: don't measure and animate
+	// every box's height. Keep the normal slide for short, individually toggled boxes.
+	const slide = () => workFold(manual, steps.length).slide;
+	const stepsIn = (node: Element) => slide() ? collapseIn(node) : { duration: 0 };
+	const stepsOut = (node: Element) => slide() ? collapseOut(node) : { duration: 0 };
+
+	// Decide only on insertion: finishing a call or crossing the size threshold
+	// must not replace an already open result. Once visible, keep it until folded.
+	let mounted = $state<boolean[]>([]);
+	function defer(index: number) {
+		return typeof IntersectionObserver !== "undefined" && index >= workFold(manual, steps.length).eager && settled(runs[index]);
+	}
+	let observer: IntersectionObserver | undefined;
+	function deferCard(node: HTMLElement, index: number) {
+		observer ??= new IntersectionObserver((entries) => {
+			for (const entry of entries) {
+				if (!entry.isIntersecting || !entry.target.isConnected) continue;
+				mounted[Number((entry.target as HTMLElement).dataset.step)] = true;
+			}
+		}, { root: node.closest('[data-part="messages"]'), rootMargin: "480px 0px" });
+		const io = observer;
+		node.dataset.step = String(index);
+		io.observe(node);
+		return { destroy: () => io.unobserve(node) };
+	}
+	$effect(() => {
+		if (!open) return;
+		return () => {
+			observer?.disconnect();
+			observer = undefined;
+			mounted = [];
+		};
 	});
 
 	/** The step the "now" line names. Between two steps it stays on the tool that just finished instead of going blank. */
@@ -204,7 +246,7 @@
 
 <div class="work" data-fold class:live={active} class:warn={awaitingIdx >= 0}>
 	{#if steps.length}
-		<button class="sumrow" data-fold-toggle onclick={() => (open = !open)} aria-expanded={open} aria-controls={uid}>
+		<button class="sumrow" data-fold-toggle onclick={toggle} aria-expanded={open} aria-controls={uid}>
 			{@render row()}
 		</button>
 	{:else}
@@ -224,7 +266,7 @@
 	{/if}
 
 	{#if open}
-		<div class="steps" id={uid} style:--name-w="{nameCh}ch" in:collapseIn out:collapseOut>
+		<div class="steps" id={uid} style:--name-w="{nameCh}ch" in:stepsIn out:stepsOut>
 			{#each steps as s, i (i)}
 				{#if s.kind === "think"}
 					{@const thoughtText = s.text.trim()}
@@ -233,7 +275,12 @@
 						{#if thoughtText}<div class="tbody" use:followThought><Markdown text={thoughtText} streaming={!s.done} /></div>{/if}
 					</div>
 				{:else if s.id}
-					<ToolCard id={s.id} name={s.name} args={s.args} externalQuestion={i === awaitingIdx} />
+					{@const lazy = untrack(() => defer(i))}
+					{#if lazy && !mounted[i] && i !== awaitingIdx}
+						<div class="pending-card" use:deferCard={i}></div>
+					{:else}
+						<ToolCard id={s.id} name={s.name} args={s.args} externalQuestion={i === awaitingIdx} />
+					{/if}
 					{#if i === awaitingIdx && question}
 						<div class="inline-slot" bind:this={inlineSlot}></div>
 					{/if}
@@ -247,7 +294,7 @@
 	{:else if active && shownPeek.lines.length}
 		<!-- A mouse shortcut to the same steps the summary line above opens (hidden from assistive tech on purpose). -->
 		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-		<div class="peek mono {shownPeek.kind}" data-fold-toggle onclick={() => (open = true)} aria-hidden="true" in:collapseIn out:collapseOut>
+		<div class="peek mono {shownPeek.kind}" data-fold-toggle onclick={toggle} aria-hidden="true" in:collapseIn out:collapseOut>
 			<div class="pin" class:clip={peekH !== null && peekH > PEEK_LINES * LINE_H} style:height={peekWin === null ? undefined : `${peekWin}px`} style:max-height="{PEEK_LINES * LINE_H}px">
 				<div class="inner" bind:clientHeight={peekH}>
 					{#each shownPeek.lines as l, i (i)}
@@ -491,6 +538,9 @@
 		gap: 4px;
 		margin-top: 4px;
 		margin-bottom: 8px;
+	}
+	.pending-card {
+		height: 28px; /* ToolCard .head: 4 + 20 + 4 */
 	}
 	.steps > :global(:first-child) {
 		margin-top: 0;

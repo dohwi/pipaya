@@ -183,6 +183,7 @@ In a tiled group, `AppStore.splitLayout` omits sessions in separate windows on t
 | App state and actions | `lib/store.svelte.ts`, `lib/store/` |
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
+| Expanding work history | `WorkBox.svelte` skips height animation for large boxes and bulk toggles. Completed tool rows reserve their exact header height until near the message viewport, then stay mounted until folded. Running calls and questions render immediately. |
 | Session context menu | `Pane.svelte` shares `memberMenu` between the split title bar and chat background. Mark empty layout surfaces with `data-pane-space`: `delegatePressMenu` checks the direct hit only, so text selection, controls and nested menus keep their gestures. |
 | Linked results | Replies link to live files, not per-message versions. `lib/media-urls.ts` keeps validated blob URLs and ETags. Workspace changes and turn completion invalidate the session, including in detached chats. In-flight reads follow the new revision before publishing. Visible chat images, gallery tiles, `Lightbox` and `FilePreview` recheck without replacing unchanged content. |
 | File previews | `FilePreview` and `WorkspaceFilePane` share `PdfPreview`. Desktop browsers with a PDF viewer keep native search and selection. WebViews, mobile and browsers without one lazily render a single page from the existing blob using PDF.js. The worker and its font and decoder resources ship with the client; no document is sent to an external viewer. |
