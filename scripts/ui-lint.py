@@ -435,6 +435,8 @@ def main():
             scope = re.search(r'<Select\s+[^>]*\boptions=\{serverOptions\}', text)
             if scope and not all(re.search(rf'\b{prop}\b', scope[0]) for prop in ("centered", "centerMenu")):
                 hits.append((str(f.relative_to(ROOT)), "picker", "Center the settings server selector and its menu together"))
+        if f.name == "StatusCard.svelte" and not re.search(r"<Modal\s+(?=[^>]*\bsheet=\{false\})(?=[^>]*\bkeepCentred(?=[\s>]))", text):
+            hits.append((str(f.relative_to(ROOT)), "sheet", "Keep status cards centered as their steps change height"))
         if f.name == "ConfirmDialog.svelte" and not re.search(r"\bsheet\s*=\s*false\b", text):
             hits.append((str(f.relative_to(ROOT)), "sheet", "Keep confirmations centered by default"))
         if f.name == "PickerModal.svelte" and not re.search(r"<Modal\s+[^>]*\broomy\b", text):

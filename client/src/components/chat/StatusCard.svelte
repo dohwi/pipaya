@@ -31,7 +31,7 @@
 	} = $props();
 </script>
 
-<Modal {onclose} {dismissible} {label} live="polite" width="xs" gutter="32px" layer={4} sheet={false}>
+<Modal {onclose} {dismissible} {label} live="polite" width="xs" gutter="32px" layer={4} sheet={false} keepCentred>
 	<div class="card">
 		<div class="mark {tone}" class:round={roundMark}>{@render mark()}</div>
 		<h2>{title}</h2>
