@@ -98,6 +98,8 @@ export class EdgeResizeController {
 
   down = (e: PointerEvent) => {
     if (e.button && e.button !== 0) return;
+    // Pointer capture alone still lets WebKit start a text selection from the grip.
+    e.preventDefault();
     (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
     this.startX = e.clientX;
     this.startCollapsed = this.target.isCollapsed();

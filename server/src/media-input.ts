@@ -1,9 +1,10 @@
 import type { Api, Context, Model, TextContent } from "@earendil-works/pi-ai";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { resolve } from "node:path";
+import { open, realpath } from "node:fs/promises";
+import { basename, dirname, resolve } from "node:path";
 import { sniffAudio } from "./audio-file.ts";
+import { isInside } from "./tools.ts";
 import { badRequest, HttpError } from "./errors.ts";
 import { webmKind } from "./shared/webm.ts";
 import { videoContainer, videoDecoderAvailable } from "./video-decoder.ts";
@@ -38,6 +39,7 @@ export interface MediaRef {
 	path: string;
 	size: number;
 	digest: string;
+	uploadRoot?: string;
 }
 interface MediaNote extends TextContent {
 	// Created by the server on the file-note block, never parsed out of prompt text or supplied file paths.
@@ -82,16 +84,20 @@ export function mediaNote(files: Upload[], model: Target | undefined, cwd: strin
 	return note;
 }
 
-export function verifyDestination(note: MediaNote, model: Target | undefined, cwd: string) {
+export type MediaDirs = () => Iterable<string>;
+export type LocatedMedia = MediaRef & { cwd: string };
+
+export function verifyDestination(note: MediaNote, model: Target | undefined, dirs: MediaDirs): string {
 	const media = note.pipayaMedia;
-	if (media && (!model || media.target !== targetId(model) || media.directory !== hash(resolve(cwd)))) {
-		throw badRequest("Media destination changed. Reattach the file in the selected session.");
+	if (media && model && media.target === targetId(model)) {
+		for (const dir of dirs()) if (media.directory === hash(resolve(dir))) return dir;
 	}
+	throw badRequest("Media destination changed. Reattach the file in the selected session.");
 }
 
 /** Rehydrate only the current exchange (including tool turns and steers), never every recording in a long chat. */
-export function currentMedia(context: Context, model: Target, cwd: string): MediaRef[][] {
-	const groups: MediaRef[][] = [];
+export function currentMedia(context: Context, model: Target, dirs: MediaDirs): LocatedMedia[][] {
+	const groups: LocatedMedia[][] = [];
 	let size = 0, audio = 0;
 	for (let i = context.messages.length - 1; i >= 0; i--) {
 		const message = context.messages[i]!;
@@ -100,19 +106,19 @@ export function currentMedia(context: Context, model: Target, cwd: string): Medi
 			if (message.role === "user" && typeof message.content === "string") groups.push([]);
 			continue;
 		}
-		const refs: MediaRef[] = [];
+		const refs: LocatedMedia[] = [];
 		for (const block of message.content) {
 			if (block.type !== "text") continue;
 			const media = (block as MediaNote).pipayaMedia;
 			if (!media) continue;
 			// A fallback model or a session switched while queued gets the file note, not the bytes.
 			if (media.target !== targetId(model)) continue;
-			verifyDestination(block, model, cwd);
+			const cwd = verifyDestination(block, model, dirs);
 			for (const ref of media.refs) {
 				size += ref.size;
 				if (ref.kind === "audio") audio += ref.size;
 				if (size > MAX_MEDIA_BYTES || audio > MAX_AUDIO_BYTES) throw badRequest("Media in this turn exceeds 100 MiB or 32 MiB of audio. Send the clips separately.");
-				refs.push(ref);
+				refs.push({ ...ref, cwd });
 			}
 		}
 		groups.push(refs);
@@ -125,7 +131,12 @@ export async function mediaBytes(cwd: string, ref: MediaRef, signal?: AbortSigna
 	signal?.throwIfAborted();
 	try {
 		if (!/^\.pipaya\/uploads\/[a-f0-9]{6}-[\p{L}\p{N}._-]+$/u.test(ref.path) || !(ref.size > 0 && ref.size <= MAX_VIDEO_BYTES)) throw new Error();
-		const file = await open(resolve(cwd, ref.path), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+		const path = resolve(cwd, ref.path);
+		// Bind new references to the actual upload directory. Legacy notes require the literal location.
+		const root = await realpath(dirname(path));
+		if (!isInside(await realpath(cwd), root)) throw new Error();
+		if (ref.uploadRoot ? hash(root) !== ref.uploadRoot : root !== resolve(await realpath(cwd), dirname(ref.path))) throw new Error();
+		const file = await open(resolve(root, basename(ref.path)), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
 		try {
 			const stat = await file.stat();
 			if (!stat.isFile() || stat.size !== ref.size) throw new Error();

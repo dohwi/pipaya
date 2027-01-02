@@ -1,10 +1,10 @@
 /** Files and images a user attaches: how they are named, limited, saved in the working directory and described to the model. */
-import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, extname } from "node:path";
 import { badRequest, HttpError } from "./errors.ts";
 import { HINT_OPEN } from "./peers.ts";
-import { safePath } from "./tools.ts";
+import { isInside, safePath } from "./tools.ts";
 
 /** Where files the user attaches land, relative to the session's working directory. */
 export const UPLOAD_DIR = ".pipaya/uploads";
@@ -32,7 +32,7 @@ export function safeName(raw: string): string {
 export interface SavedFile { path: string; name: string; size: number; mimeType: string }
 
 /** Write the files a user attached into the session's working directory and say where they went. */
-export async function saveUploads(cwd: string, files: { name: string; data: string }[]): Promise<SavedFile[]> {
+export async function saveUploads(cwd: string, files: { name: string; data: string }[], mediaRefs?: { n: number; uploadRoot?: string }[]): Promise<SavedFile[]> {
 	const decoded = files.map((f) => ({ name: safeName(f.name), bytes: Buffer.from(f.data, "base64") }));
 	let total = 0;
 	for (const f of decoded) {
@@ -45,8 +45,15 @@ export async function saveUploads(cwd: string, files: { name: string; data: stri
 		const path = `${UPLOAD_DIR}/${randomUUID().slice(0, 6)}-${f.name}`;
 		let abs: string;
 		try { abs = safePath(cwd, path); } catch (e) { throw badRequest((e as Error).message); }
+		const media = mediaRefs?.find(ref => ref.n === out.length + 1);
+		if (media && !isInside(cwd, abs)) throw badRequest("Invalid media upload directory");
 		await mkdir(dirname(abs), { recursive: true });
-		await writeFile(abs, f.bytes);
+		if (media) {
+			const root = await realpath(dirname(abs));
+			if (!isInside(await realpath(cwd), root)) throw badRequest("Invalid media upload directory");
+			media.uploadRoot = createHash("sha256").update(root).digest("hex");
+			await writeFile(safePath(root, basename(abs)), f.bytes, { flag: "wx" });
+		} else await writeFile(abs, f.bytes);
 		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path) });
 	}
 	return out;

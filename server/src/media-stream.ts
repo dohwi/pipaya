@@ -1,6 +1,6 @@
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { accumulateUsage } from "./compaction.ts";
-import { currentMedia, isCliProxy, mediaBytes, mediaCapabilities, type MediaRef, usesResponsesForMedia } from "./media-input.ts";
+import { currentMedia, isCliProxy, mediaBytes, mediaCapabilities, type LocatedMedia, type MediaDirs, type MediaRef, usesResponsesForMedia } from "./media-input.ts";
 import { videoMetadata, videoSegment } from "./video-decoder.ts";
 
 type Item = Record<string, unknown>;
@@ -73,12 +73,12 @@ export class VideoBudget {
 class MediaRequest {
 	private replay: Item[] = [];
 	private seen = new Set<string>();
-	private readonly videos = new Map<string, MediaRef>();
+	private readonly videos = new Map<string, LocatedMedia>();
 	private output: Item[] = [];
 	private readonly videoParts = new Map<string, { reference: Item; prior: Item[] }>();
 	private readonly audio = new Map<string, string>();
 
-	constructor(private budget: VideoBudget, private groups: MediaRef[][], private cwd: string, private bridge: boolean, private signal?: AbortSignal) {
+	constructor(private budget: VideoBudget, private groups: LocatedMedia[][], private bridge: boolean, private signal?: AbortSignal) {
 		for (const ref of groups.flat()) if (ref.kind === "video") this.videos.set(ref.id, ref);
 	}
 
@@ -97,14 +97,14 @@ class MediaRequest {
 				content.push({ type: "input_text", text: `#file${ref.n} (${ref.kind}):` });
 				if (ref.kind === "audio") {
 					if (!this.audio.has(ref.id)) {
-						const bytes = await mediaBytes(this.cwd, ref, this.signal);
+						const bytes = await mediaBytes(ref.cwd, ref, this.signal);
 						this.audio.set(ref.id, `data:${ref.mime};base64,${bytes.toString("base64")}`);
 					}
 					content.push({ type: "input_audio", audio_url: this.audio.get(ref.id) });
 				} else {
 					let video = this.videoParts.get(ref.id);
 					if (!video) {
-						const meta = await this.budget.inspect(ref, await mediaBytes(this.cwd, ref, this.signal), this.signal);
+						const meta = await this.budget.inspect(ref, await mediaBytes(ref.cwd, ref, this.signal), this.signal);
 						// Snapshot prior tool turns once. Reads in this request are already in replay.
 						const prior = this.budget.samples(ref);
 						const hint = prior.length ? "only for additional samples of" : "to inspect";
@@ -165,7 +165,7 @@ class MediaRequest {
 			const read = this.bridge || item.type === "video_read_call";
 			let output: string | Awaited<ReturnType<typeof videoMetadata | typeof videoSegment>> = "Unknown video_id. Use an attached video reference.";
 			if (ref) {
-				const bytes = await mediaBytes(this.cwd, ref, this.signal);
+				const bytes = await mediaBytes(ref.cwd, ref, this.signal);
 				try {
 					if (this.bridge) {
 						const meta = await this.budget.inspect(ref, bytes, this.signal);
@@ -197,14 +197,14 @@ class MediaRequest {
 
 type Stream = AssistantMessageEventStream;
 type Dispatch<T> = (model: Model<Api>, options: SimpleStreamOptions, followUp: boolean) => Promise<T>;
-export function streamWithMedia(budget: VideoBudget | undefined, model: Model<Api>, ctx: Context, opts: SimpleStreamOptions, cwd: string, dispatch: Dispatch<Stream>): Promise<Stream>;
-export function streamWithMedia(budget: VideoBudget | undefined, model: Model<Api>, ctx: Context, opts: SimpleStreamOptions, cwd: string, dispatch: Dispatch<Stream | undefined>): Promise<Stream | undefined>;
-export async function streamWithMedia(budget: VideoBudget | undefined, model: Model<Api>, ctx: Context, opts: SimpleStreamOptions, cwd: string, dispatch: Dispatch<Stream | undefined>): Promise<Stream | undefined> {
-	const groups = mediaCapabilities(model).audioInput ? currentMedia(ctx, model, cwd) : [];
+export function streamWithMedia(budget: VideoBudget | undefined, model: Model<Api>, ctx: Context, opts: SimpleStreamOptions, dirs: MediaDirs, dispatch: Dispatch<Stream>): Promise<Stream>;
+export function streamWithMedia(budget: VideoBudget | undefined, model: Model<Api>, ctx: Context, opts: SimpleStreamOptions, dirs: MediaDirs, dispatch: Dispatch<Stream | undefined>): Promise<Stream | undefined>;
+export async function streamWithMedia(budget: VideoBudget | undefined, model: Model<Api>, ctx: Context, opts: SimpleStreamOptions, dirs: MediaDirs, dispatch: Dispatch<Stream | undefined>): Promise<Stream | undefined> {
+	const groups = mediaCapabilities(model).audioInput ? currentMedia(ctx, model, dirs) : [];
 	if (!groups.length) return dispatch(model, opts, false);
 	// Responses may otherwise normalize omitted strict flags and require optional tool fields (e.g. peer.server).
 	const target = usesResponsesForMedia(model) ? { ...model, api: "openai-responses", compat: { supportsStrictMode: true } } : model;
-	const request = new MediaRequest(budget ?? new VideoBudget(), groups, cwd, isCliProxy(model.provider), opts.signal);
+	const request = new MediaRequest(budget ?? new VideoBudget(), groups, isCliProxy(model.provider), opts.signal);
 	const options: SimpleStreamOptions = {
 		...opts, transport: "sse",
 		onPayload: async (payload, m) => request.inject((await opts.onPayload?.(payload, m)) ?? payload),

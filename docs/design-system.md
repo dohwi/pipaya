@@ -155,6 +155,9 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   Both show `PartFailed`, whose `shape` keeps the failed part's own box (side panel, rail, header, tab strip, composer, status line, or the free area of a pane), so nothing around it moves.
   A dialog has no box in the page: it closes and an ordinary error toast says so (`lib/part-failure.ts`), never a strip of its own. While that toast is up, Esc puts it away before it stops the agent. One that takes no `onclose` needs `ondismiss` on its `Lazy`.
 - Composer attachments: `ComposerStrip` (the sideways-scrolling row, 16px / 12px narrow gutters) and `RemoveBadge` (the 22px "x" hanging over an item's corner), shared by the image thumbnails and the file chips. At heights up to 480px both strips share a row above the editor. Fit images inside 48px previews (36px at heights up to 360px) and keep the action bar outside the scrolling draft. Collapse the empty greeting, not the folder selector.
+- `FileChip` is shared by drafts and sent bubbles. Do not inherit prose wrapping for metadata. Keep the suffix intact and ellipsize the stem first. Budget a 20px name and 16px detail line in the 48px card (16px each in the 36px landscape draft). Check the text rectangles, not just the button. Preserve the full name for assistive technology.
+- Keep backup options on the group’s content rails. In narrow search results align keycaps at the end and retain the shortcut context for unassigned keys. Mobile numeric inputs use the same 16px minimum as editable selectors.
+- Align tree selection and rename highlights with their own nesting level. For a long close confirmation, show edge fades and make the list keyboard-scrollable only when it overflows.
 - `.sr-only` (`app.css`): text for a screen reader only.
 - Check by measuring: every item in a row must have the same top, height and icon/text centre (`getBoundingClientRect`), at 1440, 820 and 390.
 

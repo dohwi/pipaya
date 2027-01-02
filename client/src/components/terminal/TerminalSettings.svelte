@@ -63,4 +63,14 @@
 <style>
 	.fields { display: flex; flex-direction: column; gap: 12px; }
 	.fields > :global(.btn) { align-self: flex-end; }
+	/* The three scalar values share a column. Keep the native numeric semantics and arrow keys. */
+	.fields :global(.numfield) {
+		text-align: center;
+		appearance: textfield;
+	}
+	.fields :global(.numfield::-webkit-inner-spin-button),
+	.fields :global(.numfield::-webkit-outer-spin-button) { appearance: none; margin: 0; }
+	@media (max-width: 640px), (pointer: coarse) {
+		.fields :global(.edit input) { font-size: var(--fs-lg); }
+	}
 </style>
