@@ -81,6 +81,29 @@ CHECK = """rows => {
     return errors;
 }"""
 
+def check_scrollbar(page):
+    nav = page.locator('.side nav.list')
+    nav.evaluate('el => el.scrollTop = 0')
+    thumb = nav.locator('.scroll-thumb')
+    expect(thumb).to_be_visible()
+    box = nav.bounding_box()
+    head = nav.locator('.srvhead').first.bounding_box()
+    assert abs(head['x'] + head['width'] - box['x'] - box['width']) < 1, 'gap at the scrollbar'
+    assert nav.evaluate('el => el.scrollWidth === el.clientWidth && el.scrollHeight > el.clientHeight')
+    bar = thumb.bounding_box()
+    x = bar['x'] + bar['width'] / 2
+    page.mouse.move(x, bar['y'] + bar['height'] / 2)
+    page.mouse.down()
+    page.mouse.move(x, box['y'] + box['height'] - 1, steps=4)
+    page.mouse.up()
+    assert nav.evaluate('el => el.scrollHeight - el.clientHeight - el.scrollTop < 2'), 'thumb cannot reach end'
+    assert nav.bounding_box() == box, 'drag resized the sidebar'
+    page.mouse.wheel(0, -200)
+    page.wait_for_function('el => el.scrollHeight - el.clientHeight - el.scrollTop > 100', arg=nav.element_handle())
+    nav.evaluate('el => el.scrollTop = 0')
+    page.mouse.move(700, 50)
+
+
 def check_selection(page):
     # The selection starts after the guide and includes the menu column even while hidden.
     page.evaluate("""() => {
@@ -206,7 +229,8 @@ def check_guide(page):
 
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch()
+    # Playwright normally hides classic scrollbars, masking gaps beside full-width sticky headers.
+    browser = pw.chromium.launch(ignore_default_args=['--hide-scrollbars'])
     for viewport in (1440, 820, 390, 320):
         page = browser.new_page(viewport={'width': viewport, 'height': 900}, has_touch=viewport < 900)
         page.goto(f'http://127.0.0.1:{PORT}', wait_until='networkidle')
@@ -302,7 +326,7 @@ with sync_playwright() as pw:
             inline = page.locator('.projblock .single-tabs .item')
             inline.nth(41).wait_for(timeout=4000)
             target = inline.last
-            page.locator('.side .list').first.evaluate('el => el.scrollTop = 0')
+            check_scrollbar(page)
             assert target.bounding_box()['y'] > 900
             page.evaluate("id => demo.revealMovedRow('demo', id)", target.get_attribute('data-sidebar-tab'))
             expect(target).to_be_in_viewport(ratio=0.95)

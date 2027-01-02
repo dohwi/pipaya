@@ -29,6 +29,7 @@
 	import { tilde } from "../../lib/format";
 	import { copyText } from "../../lib/clipboard";
 	import { verticalFade } from "../../lib/edge-fade";
+	import { released } from "../../lib/pointer";
 	import { chooseGroup } from "../../lib/group-picker";
 	import { chooseGroupLayout } from "../../lib/layout-picker";
 	import { chooseWorkdir, worktreeOpener } from "../../lib/workdir-picker";
@@ -657,7 +658,35 @@
 		menuScrollTop = listEl?.scrollTop ?? 0;
 		menuAnchor = el ? { el, top: el.getBoundingClientRect().top } : null;
 	};
+	// The thumb lives inside the scroller so wheel, keyboard and touch still use native scrolling.
+	let listHeight = $state(0);
+	let treeHeight = $state(0);
+	let scrollTop = $state(0);
+	const range = $derived(treeHeight - listHeight);
+	const thumbHeight = $derived(Math.max(24, listHeight * listHeight / treeHeight));
+	const travel = $derived(listHeight - thumbHeight);
+	const thumbTop = $derived(Math.max(0, Math.min(1, scrollTop / range)) * travel);
+	let grab = 0;
+	function dragThumb(e: PointerEvent & { currentTarget: HTMLElement }) {
+		const track = e.currentTarget;
+		if (e.type === "pointerdown") {
+			if (e.button !== 0 || e.pointerType === "touch") return;
+			e.preventDefault();
+			track.setPointerCapture(e.pointerId);
+		} else if (e.pointerType === "touch" || !track.hasPointerCapture(e.pointerId) || released(e)) return;
+		const rect = track.getBoundingClientRect();
+		const y = (e.clientY - rect.top) * listHeight / rect.height;
+		if (e.type === "pointerdown") {
+			if (y >= thumbTop && y <= thumbTop + thumbHeight) {
+				grab = y - thumbTop;
+				return;
+			}
+			grab = thumbHeight / 2;
+		}
+		if (listEl && travel > 0) listEl.scrollTop = (y - grab) * range / travel;
+	}
 	const onListScroll = () => {
+		scrollTop = listEl?.scrollTop ?? 0;
 		if (!menuId) return;
 		if (menuAnchor && menuAnchor.el.isConnected && Math.abs(menuAnchor.el.getBoundingClientRect().top - menuAnchor.top) <= 2) return;
 		if (!menuAnchor && listEl && Math.abs(listEl.scrollTop - menuScrollTop) <= 2) return;
@@ -923,10 +952,19 @@
 	<ExtensionMount slot="sidebar.top" />
 
 	<div class="listwrap vfade">
-	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: SLIDE_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
-		{#each nodes as n (n.server.id)}
-			<ServerBlock {n} single={nodes.length < 2} />
-		{/each}
+	<nav class="list" bind:this={listEl} bind:clientHeight={listHeight} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: SLIDE_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
+		{#if range > 0 && travel > 0}
+			<div class="scroll-anchor" aria-hidden="true">
+				<div class="scroll-track" style:height="{listHeight}px" onpointerdown={dragThumb} onpointermove={dragThumb}>
+					<div class="scroll-thumb" style:height="{thumbHeight}px" style:top="{thumbTop}px"></div>
+				</div>
+			</div>
+		{/if}
+		<div class="tree" bind:offsetHeight={treeHeight}>
+			{#each nodes as n (n.server.id)}
+				<ServerBlock {n} single={nodes.length < 2} />
+			{/each}
+		</div>
 	</nav>
 	</div>
 
@@ -1046,7 +1084,6 @@
 		min-height: 0;
 		overflow-x: hidden;
 		overflow-y: auto;
-		padding-bottom: 16px;
 		scroll-padding-block: calc(var(--server-head-h) + 8px) 8px;
 		overscroll-behavior: contain;
 	}
@@ -1485,21 +1522,32 @@
 		}
 	}
 
-	/* persistent side panel: the scrollbar thumb shows only while hovered or focused (no layout shift) */
-	@media (hover: hover) and (pointer: fine) {
-		.list {
-			scrollbar-color: transparent transparent;
+	.tree { padding-bottom: 16px; }
+	.scroll-anchor { display: none; }
+	/* Classic scrollbars reserve an unpaintable strip beside every sticky header. Overlay the
+	   thumb in the action gutter, just inside the sidebar resize grip. Touch keeps its OS bar. */
+	@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+		.list { scrollbar-width: none; }
+		.list::-webkit-scrollbar { display: none; }
+		.scroll-anchor {
+			display: block;
+			position: sticky;
+			top: 0;
+			height: 0;
+			z-index: 6;
 		}
-		.list:hover,
-		.list:focus-within {
-			scrollbar-color: var(--border-strong) transparent;
+		.scroll-track {
+			position: absolute;
+			right: 4px;
+			width: 10px;
+			user-select: none;
 		}
-		.list::-webkit-scrollbar-thumb {
-			background: transparent;
+		.scroll-thumb {
+			position: absolute;
+			inset-inline: 2px;
+			border-radius: var(--radius-sm);
 		}
-		.list:hover::-webkit-scrollbar-thumb,
-		.list:focus-within::-webkit-scrollbar-thumb {
-			background: var(--border-strong);
-		}
+		.list:is(:hover, :focus-within) .scroll-thumb { background: var(--border-strong); }
+		.scroll-track:is(:hover, :active) .scroll-thumb { background: var(--text-faint); }
 	}
 </style>
