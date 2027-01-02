@@ -594,12 +594,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(dialog).to_have_count(1)
                 remove = dialog.get_by_role("switch", name="원래 대화 삭제")
                 expect(remove).not_to_be_checked()
+                expect(dialog).to_have_count(1)
                 remove.click()
                 expect(dialog.get_by_role("button", name="분기하고 원래 대화 삭제")).to_be_visible()
                 dialog.get_by_role("button", name="취소").click()
                 expect(dialog).to_have_count(0)
                 button.click()
                 expect(remove).not_to_be_checked()
+                expect(dialog).to_have_count(1)
                 assert not held, "a fork was submitted before confirmation"
                 with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/fork")):
                     dialog.get_by_role("button", name="분기하기", exact=True).click()

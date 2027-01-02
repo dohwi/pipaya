@@ -727,7 +727,7 @@
 <ExtensionApproval />
 <ExtensionDialog />
 {#if app.ui.forkConfirm}
-	{#key app.ui.forkConfirm}<ForkConfirm fork={app.ui.forkConfirm} />{/key}
+	{#key app.ui.forkConfirm.apply}<ForkConfirm fork={app.ui.forkConfirm} />{/key}
 {/if}
 {#if app.ui.homeChange}
 	{@const change = app.ui.homeChange}
