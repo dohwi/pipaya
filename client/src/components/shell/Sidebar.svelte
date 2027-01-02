@@ -1126,7 +1126,8 @@
 		width: 4px;
 		border-bottom-left-radius: 2px;
 	}
-	:global(:where(.side) .trunk ~ .fold > .item:not(:last-child) > .selection::after),
+	/* A split bracket or peer fold starts its own tree. End this run at the elbow. */
+	:global(:where(.side) .trunk ~ .fold > .item:has(+ .item) > .selection::after),
 	:global(:where(.side) .trunk.through ~ .fold > .item:last-child > .selection::after) {
 		content: "";
 		top: calc(50% - 5px);
