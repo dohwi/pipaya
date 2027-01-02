@@ -236,7 +236,7 @@ async function fork(arg: string) {
 	if (!msgs.length) return void app.toast(t("아직 분기할 메시지가 없습니다"), "error", s.id);
 	if (arg.trim() === "last") {
 		const last = [...msgs].reverse().find((i) => i.kind === "assistant");
-		return void (last ? app.fork(s.id, last.seq!) : app.fork(s.id));
+		return app.requestFork(s.id, last?.seq ?? undefined);
 	}
 	const textOf = (i: Msg): string =>
 		i.kind === "user" ? i.text : i.blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(" ") || t("(도구 호출)");
@@ -251,7 +251,7 @@ async function fork(arg: string) {
 		title: t("어느 메시지까지 복사해 분기할까요?"),
 		empty: msg("분기할 메시지가 없습니다"),
 		items: rows,
-		onpick: (it) => void app.fork(s.id, Number(it.id)),
+		onpick: (it) => app.requestFork(s.id, Number(it.id)),
 	};
 }
 

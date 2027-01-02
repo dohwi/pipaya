@@ -8,11 +8,12 @@ import Type from "typebox";
 import type { CompactionSettings } from "../compaction.ts";
 import type { Configuration } from "../configuration.ts";
 import type { SqliteCredentialStore } from "../credential-store.ts";
-import { badRequest, HttpError, notFound } from "../errors.ts";
+import { badRequest, conflict, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
 import { clientPromptKey, ownerPromptKey, type SessionManager } from "../sessions.ts";
+import type { SessionMedia } from "../session-media.ts";
 import { SessionRequests } from "../session-requests.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
@@ -21,6 +22,7 @@ import type { UnreadTracker } from "../unread.ts";
 
 export interface SessionRoutesDeps {
 	sessions: SessionManager;
+	sessionMedia: SessionMedia;
 	store: SessionStore;
 	unread: UnreadTracker;
 	questions: QuestionManager;
@@ -154,7 +156,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 		handler: async (req) => {
 			const record = sessions.get(req.params.id);
-			return { ...record, ...detail(record, req.query.view === "chat") };
+			return { ...record, ...detail(record, req.query.view === "chat"),
+				...(req.query.view ? {} : { forkSource: { revision: store.historyRevision(record.id), tail: store.nextSeq(record.id) - 1 } }),
+			};
 		},
 	});
 	app.post("/sessions/:id/compact", {
@@ -354,6 +358,19 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions/:id/clear", {
 		schema: { params: S.IdParams, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
 		handler: async (req, reply) => reply.status(201).send(await sessions.clearedSession(req.params.id)),
+	});
+	// A separate endpoint is intentional: old servers must never interpret this as unrestricted deletion.
+	app.post("/sessions/:id/delete-after-fork", {
+		schema: {
+			params: S.IdParams,
+			body: Type.Object({ forkId: Type.String({ minLength: 1, maxLength: 128 }), atSeq: Type.Integer({ minimum: 0 }), revision: Type.Integer({ minimum: 0 }) }),
+			response: { 204: Type.Null(), ...S.errors(400, 401, 403, 404, 409) },
+		},
+		handler: async ({ params, body }, reply) => {
+			if (!await deps.sessionMedia.forkReady(params.id, body.forkId)) throw conflict("fork snapshots not ready");
+			sessions.deleteForkSource(params.id, body);
+			return reply.status(204).send();
+		},
 	});
 	app.post("/sessions/:id/fork", {
 		schema: { params: S.IdParams, body: S.ForkBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },

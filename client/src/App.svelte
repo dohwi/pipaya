@@ -62,6 +62,7 @@
 	import ExtensionFloating from "./components/extensions/ExtensionFloating.svelte";
 	import ConfirmDialog from "./components/ui/ConfirmDialog.svelte";
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
+	import ForkConfirm from "./components/shell/ForkConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
 	import { guardWindowClose } from "./lib/window-close";
 	import { createTrayStatus, setTrayVisible } from "./lib/tray";
@@ -725,6 +726,9 @@
 {#if app.servers.length}<ExtensionFloating />{/if}
 <ExtensionApproval />
 <ExtensionDialog />
+{#if app.ui.forkConfirm}
+	{#key app.ui.forkConfirm}<ForkConfirm fork={app.ui.forkConfirm} />{/key}
+{/if}
 {#if app.ui.homeChange}
 	{@const change = app.ui.homeChange}
 	{@const cancel = () => (app.ui.homeChange = null)}

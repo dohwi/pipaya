@@ -777,6 +777,85 @@ function launching() {
 	return { ctx, link, api, made, opened };
 }
 
+test("fork confirmation preserves the selected turn, rejects stale clicks and only applies once", () => {
+	const { ctx } = launching();
+	const posts: (number | undefined)[] = [];
+	Object.assign(ctx, { fork: (_: string, seq?: number) => posts.push(seq) });
+	ctx.requestFork("source", 0);
+	const first = ctx.ui.forkConfirm!;
+	ctx.requestFork("source", 3);
+	expect(ctx.ui.forkConfirm).toBe(first);
+	expect(posts).toEqual([]);
+	first.apply();
+	first.apply();
+	expect(posts).toEqual([0]);
+	ctx.requestFork("source");
+	const canceled = ctx.ui.forkConfirm!;
+	ctx.ui.forkConfirm = null;
+	canceled.apply();
+	ctx.requestFork("source", 2);
+	ctx.sessions.length = 0;
+	ctx.ui.forkConfirm!.apply();
+	expect(ctx.ui.forkConfirm).toBeNull();
+	expect(posts).toEqual([0]);
+});
+
+test("rewriting the first message waits for confirmation before opening a draft", () => {
+	const { ctx } = launching();
+	let drafts = 0;
+	Object.assign(ctx, { newChat: () => drafts++ });
+	ctx.requestFork("source", 0, "original");
+	expect(ctx.ui.forkConfirm?.rewrite).toBe(true);
+	expect(ctx.ui.forkConfirm?.canDelete).toBe(false);
+	expect(drafts).toBe(0);
+	expect(ctx.prefill).toBeNull();
+	ctx.ui.forkConfirm!.apply();
+	expect(drafts).toBe(1);
+	expect(ctx.prefill).toBe("original");
+});
+
+test("only explicit deletion after opening a complete branch submits a guarded request", async () => {
+	for (const scenario of ["keep", "delete", "rewrite", "legacy", "changed", "rewound", "failed", "load-error", "away", "conflict"]) {
+		const { ctx, api, made } = launching();
+		const sequence: string[] = [];
+		const edits = scenario === "rewrite";
+		const source = { historyTail: 3, historyEdits: 0, ready: true, queued: [] };
+		Object.assign(ctx.chats, { source });
+		Object.assign(api, {
+			getSession: async () => ({ forkSource: scenario === "legacy" ? undefined : { tail: 3, revision: 9 } }),
+			forkSession: async (_: string, seq: number) => {
+				sequence.push(`fork:${seq}`);
+				if (scenario === "failed") throw Error("offline");
+				if (scenario === "away") ctx.activeId = "other";
+				return { ...made, parentId: "source" };
+			},
+			deleteForkSource: async (...args: unknown[]) => {
+				sequence.push(args.join(":"));
+				if (scenario === "conflict") throw new ApiError(409, "conflict", "changed");
+			},
+		});
+		Object.assign(ctx, { openSession: async (id: string) => {
+			ctx.activeId = id;
+			sequence.push(`open:${id}`);
+			if (scenario === "changed") source.historyTail++;
+			Object.assign(ctx.chats, { made: { ready: scenario !== "load-error", historyTail: 1 } });
+		} });
+		ctx.requestFork("source", edits ? 2 : 1, edits ? "rewrite" : undefined);
+		expect(ctx.ui.forkConfirm?.canDelete).toBe(false);
+		await Promise.resolve();
+		expect(ctx.ui.forkConfirm?.canDelete).toBe(scenario !== "legacy");
+		if (scenario === "rewound") source.historyEdits++;
+		if (scenario === "keep") ctx.ui.forkConfirm!.apply();
+		else ctx.ui.forkConfirm!.apply(true);
+		await Bun.sleep(0);
+		const expected = ["fork:1"];
+		if (!["failed", "away"].includes(scenario)) expected.push("open:made");
+		if (["delete", "rewrite", "conflict"].includes(scenario)) expected.push("source:made:1:9");
+		expect(sequence).toEqual(expected);
+		if (edits) expect(ctx.prefill).toBe("rewrite");
+	}
+});
+
 test("repeated fork, rewrite and shortcut triggers share the source guard through opening, then release it", async () => {
 	const { ctx, api, made, opened } = launching();
 	const reply = gate<Session>(), save = gate<boolean>();

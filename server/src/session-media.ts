@@ -274,6 +274,19 @@ export class SessionMedia {
 		return match ? join(dir, match) : null;
 	}
 
+	/** The event-driven copy can still be running when the branch opens. Never discard the only archived copy. */
+	async forkReady(fromId: string, toId: string): Promise<boolean> {
+		const src = this.sessionDir(fromId), dst = this.sessionDir(toId);
+		if (!src || !dst) return false;
+		const pending = () => [...this.inflight.keys()].some(key => key.startsWith(`${fromId}\0`));
+		if (pending()) return false;
+		let files: string[];
+		try { files = await readdir(src); }
+		catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" && !pending(); }
+		const copied = new Set(await readdir(dst).catch(() => []));
+		return !pending() && files.every(name => name.startsWith(".") || name.endsWith(".tmp") || copied.has(name));
+	}
+
 	/** Copy (hardlink when possible) a session's snapshots to a forked session. */
 	async fork(fromId: string, toId: string): Promise<void> {
 		const srcDir = this.sessionDir(fromId);
@@ -296,7 +309,14 @@ export class SessionMedia {
 			try {
 				await link(src, dst);
 			} catch {
-				await copyFile(src, dst).catch(() => {});
+				// forkReady must not mistake a partially written fallback copy for a finished snapshot.
+				const tmp = join(dstDir, `.${randomUUID()}.tmp`);
+				try {
+					await copyFile(src, tmp);
+					await rename(tmp, dst);
+				} catch {
+					await unlink(tmp).catch(() => {});
+				}
 			}
 		}
 		if (!this.stillLive(toId, startGen)) {

@@ -152,7 +152,9 @@ describe("SessionMedia unit", () => {
 		const media = new SessionMedia(root, (id) => alive.has(id), { minResizeBytes: 1024 * 1024 });
 
 		await media.captureFromText("parent", [work], "![](chart.png)");
+		expect(await media.forkReady("parent", "child")).toBe(false);
 		await media.fork("parent", "child");
+		expect(await media.forkReady("parent", "child")).toBe(true);
 		alive.delete("parent");
 		await media.delete("parent");
 

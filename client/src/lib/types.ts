@@ -611,6 +611,7 @@ export interface AcpState {
 export interface RecoveryHead { id: number; count: number }
 
 export interface SessionDetail extends Session {
+	forkSource?: { revision: number; tail: number };
 	workdirChanges?: WorkdirChange[];
 	settingsChanges?: SettingsChange[];
 	/** Only for view=chat. Older servers omit this, so callers fall back to individual reads. */

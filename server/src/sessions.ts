@@ -2153,6 +2153,19 @@ export class SessionManager {
 		return true;
 	}
 
+	/** Only remove an unchanged, idle original after the client has opened its persisted copy. */
+	deleteForkSource(id: string, { forkId, atSeq, revision }: { forkId: string; atSeq: number; revision: number }): void {
+		const source = this.get(id), fork = this.get(forkId);
+		// Tool output paths in copied messages still point at the original session.
+		const spill = this.spillDir(id);
+		if (spill && existsSync(spill)) throw conflict("source has local tool output");
+		if (source.closed || source.scheduled || this.adminBusy(id) || this.scheduler?.list(id).length || this.queueDrafts.head(id) ||
+			this.inbox.has(id) || this.store.historyRevision(id) !== revision) throw conflict("source changed or is in use");
+		if (forkId === id || fork.closed || fork.parentId !== id || this.store.nextSeq(forkId) !== atSeq + 1 ||
+			this.store.historyRevision(forkId) !== 1 || !this.store.matchesFork(id, forkId, atSeq)) throw conflict("fork changed or is incomplete");
+		this.delete(id);
+	}
+
 	delete(id: string): void {
 		this.get(id);
 		if (this.rewinding.has(id)) throw conflict("cannot delete while the session is rewinding");

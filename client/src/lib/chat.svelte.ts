@@ -1280,6 +1280,7 @@ export class ChatState {
 	}
 
 	private applyTruncate(fromSeq: number): void {
+		this.historyEdits++;
 		this.settingsChanges = this.settingsChanges.filter(change => change.seq <= fromSeq);
 		this.workdirChanges = this.workdirChanges.filter(change => change.seq <= fromSeq);
 		this.returnToLatest();

@@ -93,6 +93,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/sessions/:id/acp/warm" ||
 	path === "/sessions/:id/clear" ||
 	path === "/sessions/:id/copy-settings" ||
+	path === "/sessions/:id/delete-after-fork" ||
 	path === "/sessions/:id/queue/change" ||
 	/^\/sessions\/[^/]+\/queue\/drafts\//.test(path) ||
 	path === "/sessions/:id/questions/:toolCallId" ||
