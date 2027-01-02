@@ -202,6 +202,9 @@ jobs:
 
   # Keep this PR-only check distinct from successful push and manual runs on the same SHA.
   promotion:
+    permissions:
+      contents: read
+      actions: read
     name: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && 'promotion-gate' || 'not-a-promotion' }}
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-24.04
@@ -211,20 +214,44 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const { head } = context.payload.pull_request;
-            if (head.ref !== 'dev') return; // Version bump or hotfix: no Canary promotion.
-            const { data: ref } = await github.rest.git.getRef({ ...context.repo, ref: 'tags/canary' });
-            const { data: release } = await github.rest.repos.getReleaseByTag({ ...context.repo, tag: 'canary' });
-            const age = Date.now() - Date.parse(release.updated_at);
-            if (head.repo.full_name !== context.payload.repository.full_name || head.sha !== ref.object.sha ||
-                !release.prerelease || release.draft || !(release.body || '').split(/\r?\n/).includes(`Commit: ${head.sha}`) ||
-                !(age >= 24 * 3600_000)) throw Error('The PR head is not a verified 24-hour Canary candidate.');
-            // The PR check runs against GitHub's synthetic merge. A squash changes the
-            // commit id, not the tree. Reject untested base changes or a stale merge ref.
-            const get = async commit_sha => (await github.rest.git.getCommit({ ...context.repo, commit_sha })).data;
-            const tip = async branch => (await github.rest.git.getRef({ ...context.repo, ref: `heads/${branch}` })).data.object.sha;
-            const [tested, merge, dev, main] = await Promise.all([get(head.sha), get(context.sha), tip('dev'), tip('main')]);
-            if (dev !== head.sha || main !== context.payload.pull_request.base.sha ||
-                merge.parents.length !== 2 || merge.parents[0].sha !== main ||
+            const { head, base } = context.payload.pull_request;
+            const pinned = head.ref.startsWith('rc/');
+            if (head.ref !== 'dev' && !pinned) return; // Version bump or hotfix.
+            const repo = context.payload.repository.full_name;
+            const day = 24 * 3600_000;
+            const invalid = () => { throw Error('The PR head is not a verified 24-hour Canary candidate.'); };
+            if (head.repo?.full_name !== repo) invalid();
+            const { git, repos, actions } = github.rest;
+            const tip = async ref => (await git.getRef({ ...context.repo, ref })).data.object.sha;
+            if (pinned) {
+              // rc/v1.0.0-canary.565-run.53323150077 names an exact release, not the rolling feed.
+              const match = /^rc\/v\d+\.\d+\.\d+-canary\.([1-9]\d*)-run\.([1-9]\d*)$/.exec(head.ref);
+              if (!match) invalid();
+              const [, build, id] = match;
+              const { data: run } = await actions.getWorkflowRun({ ...context.repo, run_id: id });
+              if (String(run.id) !== id || String(run.run_number) !== build || run.head_sha !== head.sha ||
+                  run.head_repository?.full_name !== repo || run.head_branch !== 'dev' || run.event !== 'workflow_dispatch' ||
+                  run.path !== '.github/workflows/client-release.yml' || run.status !== 'completed' || run.conclusion !== 'success' ||
+                  !(Date.now() - Date.parse(run.updated_at) >= day)) invalid();
+              const { data: jobs } = await actions.listJobsForWorkflowRun({ ...context.repo, run_id: id, filter: 'latest', per_page: 100 });
+              const published = jobs.jobs.filter(j => j.name === 'publish');
+              if (published.length !== 1 || published[0].head_sha !== head.sha || published[0].conclusion !== 'success' ||
+                  !(Date.now() - Date.parse(published[0].completed_at) >= day)) invalid();
+              const pin = head.ref.slice(0, head.ref.lastIndexOf('-run.'));
+              if (await tip(`tags/${pin}`) !== head.sha) invalid();
+              const { data: config } = await repos.getContent({ ...context.repo, ref: head.sha, path: 'client/src-tauri/tauri.conf.json' });
+              const version = JSON.parse(Buffer.from(config.content, 'base64').toString('utf8')).version;
+              if (!/^\d+\.\d+\.\d+$/.test(version) || await tip(`tags/server-build/${version}-canary.${build}`) !== head.sha) invalid();
+              const { data: history } = await repos.compareCommitsWithBasehead({ ...context.repo, basehead: `${head.sha}...${await tip('heads/dev')}`, per_page: 1 });
+              if (!['ahead', 'identical'].includes(history.status)) invalid();
+            } else {
+              const { data: release } = await repos.getReleaseByTag({ ...context.repo, tag: 'canary' });
+              if (head.sha !== await tip('tags/canary') || !release.prerelease || release.draft ||
+                  !(release.body || '').split(/\r?\n/).includes(`Commit: ${head.sha}`) ||
+                  !(Date.now() - Date.parse(release.updated_at) >= day)) invalid();
+            }
+            const get = async commit_sha => (await git.getCommit({ ...context.repo, commit_sha })).data;
+            const [tested, merge, source, main] = await Promise.all([get(head.sha), get(context.sha), tip(`heads/${head.ref}`), tip('heads/main')]);
+            if (source !== head.sha || main !== base.sha || merge.parents.length !== 2 || merge.parents[0].sha !== main ||
                 merge.parents[1].sha !== head.sha || !tested.tree.sha || tested.tree.sha !== merge.tree.sha)
               throw Error('Promotion would include files outside the tested Canary tree. Update dev and retest.');
