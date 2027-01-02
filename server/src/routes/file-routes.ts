@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import Type from "typebox";
 import { badRequest, HttpError, notFound } from "../errors.ts";
-import { previewImage } from "../image-resize.ts";
+import { etagMatches, previewCache, PREVIEW_MIN_BYTES } from "../preview-cache.ts";
 import { errors } from "../schemas.ts";
 import { safePath } from "../tools.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
@@ -31,12 +31,7 @@ export function parseByteRange(header: string | undefined, size: number): { star
 	return { start, end };
 }
 
-/** Images larger than this are downscaled when requested with `?max=` for fast inline preview. */
-const PREVIEW_MIN_BYTES = 100 * 1024;
 const PREVIEW_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/bmp"]);
-const PREVIEW_CACHE_MAX_ENTRIES = 80;
-const PREVIEW_CACHE_MAX_BYTES = 24 * 1024 * 1024;
-const PREVIEW_CACHE_MAX_RAW_FALLBACK_BYTES = 4 * 1024 * 1024;
 // Always revalidate with ETag (`If-None-Match` -> 304) so overwriting a file at the same path never serves a stale preview.
 const FILE_CACHE_CONTROL = "private, no-cache";
 
@@ -46,70 +41,6 @@ export const FileQuery = Type.Object({
 	path: Type.String({ minLength: 1, description: "Relative to the session's working directory, or absolute" }),
 	max: Type.Optional(Type.Integer({ minimum: 64, maximum: 4096, description: "Optional max dimension in pixels for raster image previews" })),
 });
-
-type CachedPreview = { bytes: Buffer; mimeType: string };
-
-class PreviewCache {
-	private readonly entries = new Map<string, CachedPreview>();
-	private readonly inflight = new Map<string, Promise<CachedPreview>>();
-	private totalBytes = 0;
-
-	private touch(key: string, val: CachedPreview): CachedPreview {
-		this.entries.delete(key);
-		this.entries.set(key, val);
-		return val;
-	}
-
-	private put(key: string, val: CachedPreview): void {
-		const existing = this.entries.get(key);
-		if (existing) {
-			this.totalBytes -= existing.bytes.byteLength;
-			this.entries.delete(key);
-		}
-		if (val.bytes.byteLength > PREVIEW_CACHE_MAX_BYTES) return;
-		this.entries.set(key, val);
-		this.totalBytes += val.bytes.byteLength;
-		while (this.entries.size > PREVIEW_CACHE_MAX_ENTRIES || this.totalBytes > PREVIEW_CACHE_MAX_BYTES) {
-			const oldest = this.entries.keys().next().value;
-			if (oldest === undefined) break;
-			const dropped = this.entries.get(oldest)!;
-			this.entries.delete(oldest);
-			this.totalBytes -= dropped.bytes.byteLength;
-		}
-	}
-
-	async getOrBuild(key: string, abs: string, origMime: string, maxDim: number): Promise<CachedPreview> {
-		const hit = this.entries.get(key);
-		if (hit) return this.touch(key, hit);
-		const pending = this.inflight.get(key);
-		if (pending) return pending;
-		const work = (async (): Promise<CachedPreview> => {
-			const raw = await readFile(abs);
-			const resized = await previewImage(raw, maxDim);
-			if (resized) {
-				const val: CachedPreview = { bytes: Buffer.from(resized.bytes), mimeType: resized.mimeType };
-				this.put(key, val);
-				return val;
-			}
-			const val: CachedPreview = { bytes: raw, mimeType: origMime };
-			// Large raw fallbacks stay uncached in memory so a single unshrinkable file does not evict smaller previews.
-			if (raw.byteLength <= PREVIEW_CACHE_MAX_RAW_FALLBACK_BYTES) this.put(key, val);
-			return val;
-		})().finally(() => {
-			this.inflight.delete(key);
-		});
-		this.inflight.set(key, work);
-		return work;
-	}
-}
-
-const previewCache = new PreviewCache();
-
-function etagMatches(header: string | string[] | undefined, etag: string): boolean {
-	if (!header) return false;
-	const raw = Array.isArray(header) ? header.join(",") : header;
-	return raw.split(",").some((part) => part.trim() === etag || part.trim() === `W/${etag}` || part.trim() === "*");
-}
 
 /**
  * Read a file back for previews. Paths resolve against the session's working directory but are not confined to it
@@ -174,7 +105,7 @@ export function registerFileRoutes(
 			}
 
 			if (usePreview) {
-				const body = await previewCache.getOrBuild(`${abs}\0${fileVersion}\0${maxDim}`, abs, origMime, maxDim);
+				const body = await previewCache.getOrBuild(`${abs}\0${fileVersion}`, () => readFile(abs), origMime, maxDim);
 				return reply
 					.header("content-type", body.mimeType)
 					.header("etag", etag)

@@ -203,6 +203,28 @@ describe("fast session messages, events and cached file previews", () => {
 		expect(slim.find((m) => m.role === "toolResult").message.content.some((c: any) => c.type === "image")).toBe(false);
 	});
 
+	test("attached thumbnails share work by content and size, never by a reused message number", async () => {
+		const id = (await call("POST", "/sessions", { cwd: ws })).json.id as string;
+		const store = app.sessions["store"];
+		const image = (raw: Buffer) => ({ role: "user" as const, timestamp: 1, content: [{ type: "image" as const, mimeType: "image/png", data: raw.toString("base64") }] });
+		const first = noisePng(640, 320);
+		store.appendMessage(id, 0, image(first));
+		const path = `/sessions/${id}/messages/0/images/0`;
+		const tile = (max: number, etag?: string) => call("GET", `${path}?max=${max}`, undefined, etag ? { "if-none-match": etag } : {});
+		const [a, b] = await Promise.all([tile(160), tile(160)]);
+		expect(a.status).toBe(200);
+		expect(sniffImage(a.body)).toMatchObject({ width: 160, height: 80 });
+		expect(b.body.equals(a.body)).toBe(true);
+		const etag = String(a.headers.etag);
+		expect((await tile(160, etag)).status).toBe(304);
+		expect(sniffImage((await tile(320, etag)).body)).toMatchObject({ width: 320, height: 160 });
+		expect((await call("GET", path)).body.equals(first)).toBe(true);
+		store.replaceMessage(id, 0, image(noisePng(320, 640)));
+		expect(sniffImage((await tile(160, etag)).body)).toMatchObject({ width: 80, height: 160 });
+		store.deleteLastMessage(id);
+		expect((await tile(160, etag)).status).toBe(404);
+	});
+
 	test("file route serves ETag/304 and downscaled preview with ?max= while keeping small/svg files unchanged", async () => {
 		const id = (await call("POST", "/sessions", { cwd: ws })).json.id as string;
 		const big = noisePng(600, 600, 255);
