@@ -232,6 +232,23 @@ describe("rare batched cache-safe tool-result pruning", () => {
 		expect(run().messages[0]).toBe(original);
 	});
 
+	test("a mixed batch clears old and new large blocks once, preserving protected turns and UTF-8 savings", () => {
+		const state = createContextPruneState();
+		const old = makeToolResult("old", "x".repeat(26_000), {}, 1);
+		const fresh = makeToolResult("new", "한".repeat(30_000), {}, 2);
+		const recent = makeToolResult("recent", "x".repeat(90_000), {}, 3);
+		pruneOldToolResults([old], { keepRecentTurns: 0, state, now: 100 });
+		const history = [old, fresh, makeAssistantTurn("recent"), recent];
+		const result = pruneOldToolResults(history, { keepRecentTurns: 1, state, now: 101 });
+		expect(result.prunedIds).toEqual(["new@2"]);
+		expect(result.triggered).toBe(true);
+		expect(result.messages[3]).toBe(recent);
+		const expected = pruneOldToolResults(history, { keepRecentTurns: 1 });
+		expect(result.messages).toEqual(expected.messages);
+		expect(result.clearedBytes).toBe(expected.clearedBytes);
+		expect(pruneOldToolResults(history, { keepRecentTurns: 1, state, now: 102 }).triggered).toBe(false);
+	});
+
 	test("duplicate toolCallId (call_0 across 8 turns) never clears the latest protected toolResult; cold-start triggers 24 KiB idle pass", () => {
 		const state = createContextPruneState();
 		const msgs: AgentMessage[] = [{ role: "user", content: "start", timestamp: 1 }];

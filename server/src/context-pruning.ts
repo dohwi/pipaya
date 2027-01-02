@@ -64,12 +64,12 @@ export function collapseRepeatedReads(messages: AgentMessage[]): AgentMessage[] 
 		if (m.role !== "toolResult" || m.toolName !== "read") continue;
 		const { path, from, to } = (m.details ?? {}) as { path?: string; from?: number; to?: number };
 		if (!path || typeof path !== "string" || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)) continue;
-		const key = JSON.stringify([path, from, to]);
 		const block = m.content?.[0];
 		if (m.isError || m.content?.length !== 1 || block?.type !== "text" || typeof block.text !== "string" || block.text.length < DEFAULT_PRUNE_MIN_CHARS) {
-			last.delete(key);
+			if (last.size) last.delete(JSON.stringify([path, from, to]));
 			continue;
 		}
+		const key = JSON.stringify([path, from, to]);
 		if (last.get(key) !== block.text) {
 			last.set(key, block.text);
 			continue;
@@ -131,18 +131,17 @@ function prunableTextBytes(message: AgentMessage, minChars: number): number {
 
 function replaceLargeTextBlocks(message: AgentMessage, minChars: number): { message: AgentMessage; savedBytes: number } {
 	if (message.role !== "toolResult" || !Array.isArray(message.content)) return { message, savedBytes: 0 };
-	let changed = false;
+	let content: typeof message.content | undefined;
 	let savedBytes = 0;
-	const content = message.content.map((block) => {
-		if (block && block.type === "text" && typeof block.text === "string" && block.text.length >= minChars) {
-			changed = true;
-			const { replacement, saved } = clearedText(block, message.details);
-			savedBytes += saved;
-			return { ...block, text: replacement };
-		}
-		return block;
-	});
-	return changed ? { message: { ...message, content } as AgentMessage, savedBytes } : { message, savedBytes: 0 };
+	for (let i = 0; i < message.content.length; i++) {
+		const block = message.content[i];
+		if (block?.type !== "text" || typeof block.text !== "string" || !(block.text.length >= minChars)) continue;
+		const { replacement, saved } = clearedText(block, message.details);
+		savedBytes += saved;
+		content ??= message.content.slice();
+		content[i] = { ...block, text: replacement };
+	}
+	return content ? { message: { ...message, content }, savedBytes } : { message, savedBytes };
 }
 
 /**
@@ -176,24 +175,41 @@ export function pruneOldToolResults(messages: AgentMessage[], opts: PruneOptions
 	const cutoff = recentTurnCutoff(messages, keepRecentTurns);
 	const state = opts.state;
 
-	let triggered = false;
 	const newlyPruned: string[] = [];
+	let out: AgentMessage[] | undefined;
+	let clearedBytes = 0;
+	const apply = (i: number, m: AgentMessage) => {
+		const res = replaceLargeTextBlocks(m, minChars);
+		if (res.message === m) return;
+		out ??= messages.slice();
+		out[i] = res.message;
+		clearedBytes += res.savedBytes;
+		if (!state) newlyPruned.push(messagePruneKey(m));
+	};
 
-	if (state) {
-		let newlyPrunableBytes = 0;
-		const candidateKeys: string[] = [];
-		for (let i = 0; i < cutoff; i++) {
-			const m = messages[i];
-			if (!m || m.role !== "toolResult") continue;
-			const key = messagePruneKey(m);
-			if (state.clearedToolCallIds.has(key)) continue;
-			const bytes = prunableTextBytes(m, minChars);
-			if (bytes > 0) {
-				newlyPrunableBytes += bytes;
-				candidateKeys.push(key);
-			}
+	// Apply previously cleared entries as we discover them. Only the new batch
+	// needs to wait for the threshold; don't rescan or re-key the whole transcript.
+	let newlyPrunableBytes = 0;
+	const candidates: { index: number; key: string }[] = [];
+	for (let i = 0; i < cutoff; i++) {
+		const m = messages[i];
+		if (m?.role !== "toolResult") continue;
+		if (!state) {
+			apply(i, m);
+			continue;
 		}
-
+		const key = messagePruneKey(m);
+		if (state.clearedToolCallIds.has(key)) {
+			apply(i, m);
+			continue;
+		}
+		const bytes = prunableTextBytes(m, minChars);
+		if (bytes > 0) {
+			newlyPrunableBytes += bytes;
+			candidates.push({ index: i, key });
+		}
+	}
+	if (state) {
 		const batchThreshold = Math.max(
 			DEFAULT_PRUNE_BATCH_MIN_BYTES,
 			Math.floor((opts.contextWindow ?? 0) * DEFAULT_PRUNE_WINDOW_FRACTION * 4),
@@ -201,52 +217,17 @@ export function pruneOldToolResults(messages: AgentMessage[], opts: PruneOptions
 		// Treat cold-start / post-eviction (`lastModelCallAt === 0`) as idle since prompt cache is cold.
 		const isIdle = state.lastModelCallAt === 0 || now - state.lastModelCallAt >= DEFAULT_PRUNE_IDLE_MS;
 		const shouldTrigger =
-			candidateKeys.length > 0 &&
+			candidates.length > 0 &&
 			(newlyPrunableBytes >= batchThreshold || (isIdle && newlyPrunableBytes >= DEFAULT_PRUNE_IDLE_MIN_BYTES));
 
 		if (shouldTrigger) {
-			triggered = true;
-			for (const key of candidateKeys) {
+			for (const { index, key } of candidates) {
 				state.clearedToolCallIds.add(key);
 				newlyPruned.push(key);
+				apply(index, messages[index]!);
 			}
 		}
 		state.lastModelCallAt = now;
-
-		if (state.clearedToolCallIds.size === 0 || cutoff <= 0) {
-			return { messages, prunedIds: [], clearedBytes: 0, triggered: false };
-		}
-
-		let anyChanged = false;
-		let clearedBytes = 0;
-		const out = messages.map((m, i) => {
-			// Never prune messages inside the protected recent-turn window (`i >= cutoff`).
-			if (i >= cutoff || !m || m.role !== "toolResult") return m;
-			const key = messagePruneKey(m);
-			if (!state.clearedToolCallIds.has(key)) return m;
-			const res = replaceLargeTextBlocks(m, minChars);
-			if (res.message !== m) {
-				anyChanged = true;
-				clearedBytes += res.savedBytes;
-			}
-			return res.message;
-		});
-		return { messages: anyChanged ? out : messages, prunedIds: newlyPruned, clearedBytes, triggered };
 	}
-
-	// Stateless mode: prune all eligible old tool results immediately.
-	if (cutoff <= 0) return { messages, prunedIds: [], clearedBytes: 0, triggered: false };
-	let anyChanged = false;
-	let clearedBytes = 0;
-	const out = messages.map((m, i) => {
-		if (i >= cutoff || !m || m.role !== "toolResult") return m;
-		const res = replaceLargeTextBlocks(m, minChars);
-		if (res.message !== m) {
-			anyChanged = true;
-			clearedBytes += res.savedBytes;
-			newlyPruned.push(messagePruneKey(m));
-		}
-		return res.message;
-	});
-	return { messages: anyChanged ? out : messages, prunedIds: newlyPruned, clearedBytes, triggered: anyChanged };
+	return { messages: out ?? messages, prunedIds: newlyPruned, clearedBytes, triggered: newlyPruned.length > 0 };
 }

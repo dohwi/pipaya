@@ -265,6 +265,76 @@ describe("stored context and read traces", () => {
 			]);
 		} finally { db.close(); f.cleanup(); }
 	});
+
+	test("MCP receipts: loaded tools follow the last reset; detail strings are field-major and start after the cut", () => {
+		const f = fixture();
+		const db = openDb(join(f.root, "mcp-receipts.db"));
+		try {
+			const store = new SessionStore(db), id = "mcp";
+			store.create(record(id, f.cwd));
+			const receipt = (seq: number, toolName: string, details: Extract<AgentMessage, { role: "toolResult" }>["details"]) =>
+				store.appendMessage(id, seq, { role: "toolResult", toolName, toolCallId: `call-${seq}`, isError: false, content: [{ type: "text", text: "body" }], details, timestamp: seq });
+			receipt(0, "mcp_search", { loaded: ["alpha"] });
+			receipt(1, "mcp_search", { loaded: ["beta"] });
+			expect(store.loadedToolNames(id, "mcp_search")).toEqual(["alpha", "beta"]);
+			receipt(2, "mcp_search", { reset: true, loaded: ["gamma", "", "delta"] });
+			receipt(3, "mcp_search", { reset: true, loaded: ["epsilon", ""] });
+			receipt(4, "mcp_search", { loaded: ["zeta", 2, "epsilon"] });
+			expect(store.loadedToolNames(id, "mcp_search")).toEqual(["epsilon", "zeta", "epsilon"]);
+			expect(store.loadedToolNames(id, "mcp_other")).toEqual([]);
+			receipt(5, "mcp_skill", { guided: ["s1", "s1"], instructed: ["g1", ""] });
+			receipt(6, "mcp_search", { guided: ["s2"], instructed: "not a list" });
+			receipt(7, "read", { guided: ["ignored"] });
+			const tools = ["mcp_search", "mcp_skill"], fields = ["guided", "instructed"];
+			expect(store.toolResultDetailStrings(id, tools, fields, 0)).toEqual(["s1", "s1", "s2", "g1"]);
+			expect(store.toolResultDetailStrings(id, tools, ["bad-field"], 0)).toEqual([]);
+			expect(store.toolResultDetailStrings(id, tools, fields, 6)).toEqual([]); // nothing after the compaction cut
+			expect(store.toolResultDetailStrings(id, ["read"], fields, 0)).toEqual(["ignored"]);
+			expect(store.toolResultDetailStrings(id, tools, ["guided", "guided"], 5)).toEqual(["s2", "s2"]);
+			receipt(8, "mcp_search", { reset: true });
+			expect(store.loadedToolNames(id, "mcp_search")).toEqual([]);
+			receipt(9, "mcp_search", { loaded: ["a", "b", "a", "c"] });
+			expect(store.loadedToolNames(id, "mcp_search")).toEqual(["a", "b", "a", "c"]);
+		} finally { db.close(); f.cleanup(); }
+	});
+
+	test("contextHistory keeps read traces across large previews and a legacy row without one", () => {
+		const f = fixture();
+		const db = openDb(join(f.root, "previews.db"));
+		try {
+			const store = new SessionStore(db), id = "reads";
+			store.create(record(id, f.cwd));
+			const text = (n: number) => [{ type: "text" as const, text: "x".repeat(n) }];
+			store.appendMessage(id, 0, { role: "user", content: "go", timestamp: 0 });
+			store.appendMessage(id, 1, { ...readResult("", 0, 0, 1), toolName: "bash", details: { exitCode: 0 }, content: text(5000) });
+			// Written by an older build: a heavy read result with no projected preview at all.
+			db.query("INSERT INTO messages (session_id, seq, role, data, created_at) VALUES (?, 2, 'toolResult', ?, 2)")
+				.run(id, JSON.stringify({ role: "toolResult", toolName: "read", toolCallId: "legacy", content: text(5000), details: { path: "legacy.txt", from: 1, to: 4 }, isError: false, timestamp: 2 }));
+			store.appendMessage(id, 3, readResult("a.txt", 1, 1, 3));
+			store.appendMessage(id, 4, { ...readResult("", 0, 0, 4), toolName: "mcp_files_read", details: { path: "ignored.txt" }, content: text(9000) });
+			store.appendMessage(id, 5, { ...readResult("", 0, 0, 5), toolName: "bash", details: { usage: { totalTokens: 22 } }, content: [{ type: "text", text: "한".repeat(2000) }] });
+			store.replaceMessage(id, 3, { ...readResult("a.txt", 2, 3, 3), content: text(5000) });
+			expect((db.query("SELECT seq FROM tool_previews WHERE session_id = ? ORDER BY seq").all(id) as { seq: number }[]).map((r) => r.seq)).toEqual([1, 3, 5]);
+			// The preview join serves seq 1/3/5 from tool_previews; the legacy row at 2 has none and falls back in JS.
+			const deferred = store.messages(id, { tail: 6, deferToolText: true });
+			expect(deferred.map((m) => m.deferredTextBytes)).toEqual([undefined, 5000, 5000, 5000, undefined, 6000]);
+			expect(JSON.stringify(deferred[4]!.message)).toContain("x".repeat(9000)); // a large MCP result stays whole
+			const history = store.contextHistory(id, f.cwd, false);
+			expect(history.readFiles).toEqual(aggregateReadFiles(f.cwd, store.messages(id)));
+			expect(history.readFiles.map((r) => [r.path, r.reads, r.ranges])).toEqual([
+				[join(f.cwd, "a.txt"), 1, [{ from: 2, to: 3 }]],
+				[join(f.cwd, "legacy.txt"), 1, [{ from: 1, to: 4 }]],
+			]);
+			expect(history.historyBytes).toBeUndefined();
+			const all = store.messages(id);
+			expect(store.contextHistory(id, f.cwd, true).historyBytes).toBe(measureHistoryBytes(all.map(r => r.message)));
+			expect(store.usage(id).totalTokens).toBe(0);
+			expect(store.toolResults(id, "read")).toEqual([all[2]!, all[3]!]);
+			store.addCompaction(id, { uptoSeq: 3, summary: "summary", tokensBefore: 100, usage: null });
+			expect(store.archivedCalls(id, ["call-3", "legacy", "call-5"])).toEqual([all[2]!, all[3]!]);
+			expect(store.contextHistory(id, f.cwd, true).historyBytes).toBe(measureHistoryBytes([summaryMessage("summary"), ...all.slice(4).map(r => r.message)]));
+		} finally { db.close(); f.cleanup(); }
+	});
 });
 
 describe("context API and application", () => {
