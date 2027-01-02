@@ -263,7 +263,8 @@ describe("built-in mcp tool", () => {
 			expect(cfgInfo.tools.toggleable).toContain("mcp");
 
 			const id = (await api("POST", "/sessions", { cwd: root })).json.id as string;
-			expect((await api("GET", `/sessions/${id}/context`)).json.toolSpecs.map((t: any) => t.name)).toContain("mcp");
+			const specs = (await api("GET", `/sessions/${id}/context`)).json.toolSpecs;
+			expect(specs.find((t: any) => t.name === "builtin_load").parameters.properties.names.items.enum).toContain("mcp");
 
 			// Agent calls mcp tool to register echo server
 			const addPayload = JSON.stringify({

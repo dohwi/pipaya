@@ -806,9 +806,9 @@ const readTool: ToolDef = {
 			label: "Read file",
 			description: READ_DESCRIPTION,
 			parameters: Type.Object({
-				path: Type.String({ description: "File path, relative to the working directory" }),
-				offset: Type.Optional(Type.Integer({ minimum: 1, description: "1-indexed line to start from" })),
-				limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines" })),
+				path: Type.String({ description: "Path relative to the working directory" }),
+				offset: Type.Optional(Type.Integer({ minimum: 1, description: "First line (1-based)" })),
+				limit: Type.Optional(Type.Integer({ minimum: 1, description: "Max lines" })),
 			}),
 			async execute(_id, params, signal) {
 				const file = safePath(curCwd(), params.path);
@@ -907,16 +907,16 @@ const readTool: ToolDef = {
 
 const writeTool: ToolDef = {
 	name: "write",
-	description: "Create or overwrite a file. Parent directories are created automatically.",
+	description: "Write or replace a file, creating parent directories.",
 	create(cwd, _roots, ctx = {}) {
 		const tracker = ctx.readTracker ?? new Map<string, ReadTrackEntry>();
 		const curCwd = () => ctx.getCwd?.() ?? cwd;
 		return defineTool({
 			name: "write",
 			label: "Write file",
-			description: "Create or overwrite a file. Parent directories are created automatically.",
+			description: "Write or replace a file, creating parent directories.",
 			parameters: Type.Object({
-				path: Type.String({ description: "File path, relative to the working directory" }),
+				path: Type.String({ description: "Path relative to the working directory" }),
 				content: Type.String(),
 			}),
 			async execute(_id, params, signal) {
@@ -1303,7 +1303,7 @@ function buildEditSnippet(content: string, matchLines: number[]): string {
 		.join("\n...\n");
 }
 
-const EDIT_DESCRIPTION = "Replace oldText with newText, or apply edits[] atomically in order. Optional replaceAll per edit.";
+const EDIT_DESCRIPTION = "Replace oldText with newText or apply edits[] atomically in order; replaceAll per edit.";
 
 const editTool: ToolDef = {
 	name: "edit",
@@ -1316,8 +1316,8 @@ const editTool: ToolDef = {
 			label: "Edit file",
 			description: EDIT_DESCRIPTION,
 			parameters: Type.Object({
-				path: Type.String({ description: "File path, relative to the working directory" }),
-				oldText: Type.Optional(Type.String({ minLength: 1, description: "Text to find; must occur once unless replaceAll is true" })),
+				path: Type.String({ description: "Path relative to the working directory" }),
+				oldText: Type.Optional(Type.String({ minLength: 1, description: "Match once unless replaceAll" })),
 				newText: Type.Optional(Type.String({ description: "Replacement text" })),
 				replaceAll: Type.Optional(Type.Boolean({ description: "Replace all occurrences of oldText" })),
 				edits: Type.Optional(
@@ -1327,7 +1327,7 @@ const editTool: ToolDef = {
 							newText: Type.String(),
 							replaceAll: Type.Optional(Type.Boolean()),
 						}),
-						{ minItems: 1, description: "Applied in order" },
+						{ minItems: 1 },
 					),
 				),
 			}),
@@ -1456,21 +1456,21 @@ const lsTool: ToolDef = {
 
 const grepTool: ToolDef = {
 	name: "grep",
-	description: "Search file contents with a regular expression (ripgrep if available, otherwise grep).",
+	description: "Search file contents by regex (rg, fallback grep).",
 	create(cwd, _roots, ctx = {}) {
 		const curCwd = () => ctx.getCwd?.() ?? cwd;
 		return defineTool({
 			name: "grep",
 			label: "Search files",
-			description: "Search file contents with a regular expression (ripgrep if available, otherwise grep).",
+			description: "Search file contents by regex (rg, fallback grep).",
 			parameters: Type.Object({
 				pattern: Type.String(),
 				path: Type.Optional(Type.String()),
-				glob: Type.Optional(Type.String({ description: "Only search files matching this glob, e.g. *.ts" })),
+				glob: Type.Optional(Type.String({ description: "File glob, e.g. *.ts" })),
 				ignoreCase: Type.Optional(Type.Boolean({ description: "Case-insensitive search (-i)" })),
-				context: Type.Optional(Type.Integer({ minimum: 0, maximum: 10, description: "Lines of context around each match (-C)" })),
-				filesOnly: Type.Optional(Type.Boolean({ description: "Return only matching file paths (-l)" })),
-				fixedStrings: Type.Optional(Type.Boolean({ description: "Treat pattern as a literal string (-F)" })),
+				context: Type.Optional(Type.Integer({ minimum: 0, maximum: 10, description: "Context lines (-C)" })),
+				filesOnly: Type.Optional(Type.Boolean({ description: "Paths only (-l)" })),
+				fixedStrings: Type.Optional(Type.Boolean({ description: "Literal (-F)" })),
 			}),
 			async execute(_id, params, signal) {
 				const base = curCwd();
@@ -1841,17 +1841,17 @@ const bashTool: ToolDef = {
 };
 
 const ASK_USER_DESCRIPTION =
-	"Ask the user a question and wait for the answer. Use it only when a requirement is genuinely ambiguous or a decision is hard to undo; " +
-	"for minor details, make a reasonable assumption and continue. Offer `options` when the choices are known and recommend one; " +
-	"add `descriptions` when a label alone does not say what it means. " +
-	"The user may leave a question to you; then decide ordinary details yourself, but do not infer required consent.\n" +
+	"Ask and wait for significant ambiguity or hard-to-undo decisions; " +
+	"assume minor details. Offer known options, recommend one; " +
+	"describe unclear labels. " +
+	"If deferred to you, decide routine details only; never infer consent.\n" +
 	ADMIN_HELP;
 
 const askOptions = (extra: Record<string, unknown> = {}) => Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 2, maxItems: 8, ...extra }));
-const askRecommended = Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "The option you recommend; must be one of `options`" }));
-const askScale = Type.Optional(Type.Boolean({ description: "The options are short steps of one ordered scale, lowest first (effort, size, 1-5)" }));
-const askMultiple = Type.Optional(Type.Boolean({ description: "The user may pick several options (answered one per line, or joined by ' | ' within `questions`)" }));
-const askDescriptions = Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 8, description: "One short line per option, same order and count as `options`" }));
+const askRecommended = Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "One of `options`" }));
+const askScale = Type.Optional(Type.Boolean({ description: "Ordered scale, lowest first (e.g. 1-5)" }));
+const askMultiple = Type.Optional(Type.Boolean({ description: "Multi-select; answers newline-separated (within questions: ' | ')" }));
+const askDescriptions = Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 8, description: "One line per option, in order" }));
 
 /** Conversational questions only. CLI execution approvals are a separate decision (acp/runtime.ts). */
 export const ASK_USER_TOOL = "ask_user";
@@ -1872,7 +1872,7 @@ const askUserTool: ToolDef = {
 				scale: askScale,
 				multiple: askMultiple,
 				descriptions: askDescriptions,
-				allowFreeText: Type.Optional(Type.Boolean({ description: "Let the user type something other than the options. Default true" })),
+				allowFreeText: Type.Optional(Type.Boolean({ description: "Allow other answers (default true)" })),
 				questions: Type.Optional(
 					Type.Array(
 						Type.Object({
@@ -1884,7 +1884,7 @@ const askUserTool: ToolDef = {
 							descriptions: Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 8 })),
 							allowFreeText: Type.Optional(Type.Boolean()),
 						}),
-						{ minItems: 2, maxItems: 8, description: "Several independent questions at once instead of one by one, each with the same fields as a single question" },
+						{ minItems: 2, maxItems: 8, description: "Batch independent questions; same fields as above" },
 					),
 				),
 			}),
@@ -1936,7 +1936,7 @@ export function modelList(ids: readonly string[], speed?: (provider: string, id:
 }
 
 const speedOption = (scope: string) => Type.Optional(stringEnum(["auto", "default", "flex", "priority", "ultrafast"], {
-	description: `${scope} Omit unless the user explicitly requests a speed for this target. Follows the server owner approval policy. auto = no override sent, default = standard, priority = fast. May cost extra.`,
+	description: `${scope} Only on explicit user speed request for this target; owner approval policy applies. auto=no override, default=standard, priority=fast. May cost extra.`,
 }));
 const toolTier = (tier?: ServiceTier | "auto") => tier === "auto" ? null : tier;
 
@@ -1958,47 +1958,47 @@ const peerTool: ToolDef = {
 			name: "peer",
 			label: "Other sessions",
 			description: [
-				"Coordinate persistent sessions for long work, separate worktrees or takeover. Prefer delegate for one-shot tasks. Report status even after send.",
+				"Persistent work, isolation or takeover; prefer delegate for one-offs. Report status even after send.",
 				...(network ? [REMOTE_PEER_HELP] : []),
-				"send: wake only for action or needed replies. FYIs, progress, broadcasts: wake:false. Never send acknowledgements. Busy: follow_up (default) waits; steer redirects now.",
-				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
+				"send: wake only for action/reply; FYIs, progress, broadcasts wake:false. Never send acknowledgements. Busy: follow_up waits (default), steer redirects now.",
+				"read: recent text, newest last. Local list: other open sessions with status, title, branch and directory.",
 				"list_models: providers, models, speeds and delegate eligibility.",
 				"abort only stuck or misdirected runs; try steer first.",
-				"answer ask_user only if informed and authorized. Leave user decisions to the user.",
-				"create returns @name. No shared history; give full context and one worktree per editor. Local create notifies on completion/questions by default.",
+				"answer ask_user only if informed and authorized; leave user decisions to the user.",
+				"create → @name. No shared history; one worktree per editor. Local completion/question reports default on.",
 				PEER_PROJECT_HINT, PEER_SETTINGS_HINT,
-				"Never close/delete busy sessions. close: hide only finished, merged sessions; report problems instead. resume: reopen. delete: permanently erase only your own idle children.",
+				"Never close/delete busy sessions. close only finished, merged sessions; report problems. resume reopens. delete permanently erases only your idle children.",
 				"cancel_queued: list or retract by text. set also changes purpose or model settings.",
-				"group_*: split panes with a shared tag. One group per session; dissolves below two members.",
+				"group_*: tagged split panes, one group/session; dissolves below two.",
 				"Messages are text-only: to share an image or file, save it on disk and include its absolute path in `message`.",
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: PEER_ACTIONS.filter(a => network || a !== "servers") }),
-				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Full alias from servers, with or without @ (omit for local)" })) } : {}),
-				name: Type.Optional(Type.String({ maxLength: 161, description: "Target handle without @ (send uses to)" })),
+				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Full alias, optional @; omit locally" })) } : {}),
+				name: Type.Optional(Type.String({ maxLength: 161, description: "Target without @; send uses to" })),
 				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag; local groups with / use @group:full/handle" })),
-				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
-				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
-				wake: Type.Optional(Type.Boolean({ description: "send: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
-				notify: Type.Optional(Type.Boolean({ description: "send, create: local run-end report; remotely request a reply from the agent (best effort, no automatic watch)." })),
-				separate: Type.Optional(Type.Boolean({ description: "local create only: true lists the new session in its own sidebar folder instead of under yours; choose it for independent tasks that keep running after this one. The parent link and peer messaging stay the same" })),
-				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
-				detail: Type.Optional(Type.Boolean({ description: "read: include tool arguments, results and errors" })),
-				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: respect options-only; one pick per line. null defers to the agent, not approval" })),
-				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one per question in order; null defers" })),
-				toolCallId: Type.Optional(Type.String({ description: "answer: required remotely; locally defaults to the oldest pending question" })),
-				title: Type.Optional(Type.String({ maxLength: 100, description: "create, set: display title, not @handle" })),
-				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create, set: its role in a few words (shown in @mention hints)" })),
-				cwd: Type.Optional(Type.String({ description: "create: directory (local default: yours); set: permanent absolute home" })),
-				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
-				model: Type.Optional(Type.String({ description: 'create, set: model id with provider; see peer(action="list_models"). Omit on create for default. Fast/cheap for light work, strong for hard or long tasks' })),
+				message: Type.Optional(Type.String({ maxLength: 8000, description: "send/create: include full context" })),
+				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send/cancel_queued" })),
+				wake: Type.Optional(Type.Boolean({ description: "false: next-prompt context only; no run, queue, steer or notify:true" })),
+				notify: Type.Optional(Type.Boolean({ description: "send/create: local run-end report; remote reply request (no automatic watch)" })),
+				separate: Type.Optional(Type.Boolean({ description: "Local create: own sidebar folder; parent link unchanged" })),
+				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: recent messages (default 10)" })),
+				detail: Type.Optional(Type.Boolean({ description: "read: include tool args/results/errors" })),
+				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "Respect options-only; one pick/line. null defers, never approves" })),
+				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "One per question in order; null defers" })),
+				toolCallId: Type.Optional(Type.String({ description: "answer: required remotely; local default oldest pending" })),
+				title: Type.Optional(Type.String({ maxLength: 100, description: "create/set: display title" })),
+				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create/set: short role for @mentions" })),
+				cwd: Type.Optional(Type.String({ description: "create: dir (local default yours); set: absolute home" })),
+				provider: Type.Optional(Type.String({ description: "create/set: model provider" })),
+				model: Type.Optional(Type.String({ description: 'create/set with provider; see peer(action="list_models"). Omit for default. Cheap for light tasks, strong for hard/long ones' })),
 				serviceTier: speedOption("Local create or standalone set on your idle child session only."),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
-				text: Type.Optional(Type.String({ maxLength: 500, description: "cancel_queued: a piece of the message to take back" })),
+				text: Type.Optional(Type.String({ maxLength: 500, description: "cancel_queued: substring" })),
 				newName: Type.Optional(Type.String({ maxLength: 30, description: "rename" })),
-				group: Type.Optional(Type.String({ maxLength: 100, description: "group_add, group_remove, group_dissolve: group name" })),
-				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: handles without @. May include self locally; remote members on destination only, never caller" })),
-				groupName: Type.Optional(Type.String({ maxLength: 100, description: "group_create: the group's name" })),
+				group: Type.Optional(Type.String({ maxLength: 100, description: "group_add/remove/dissolve" })),
+				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "Handles without @; local self OK, remote destination members only, never caller" })),
+				groupName: Type.Optional(Type.String({ maxLength: 100, description: "group_create" })),
 			}, { additionalProperties: false }),
 			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
@@ -2102,7 +2102,7 @@ const peerTool: ToolDef = {
 
 export const DELEGATE_TOOL = "delegate";
 const DELEGATE_DESCRIPTION =
-	"Prefer one-shot subagents for searches, checks, reviews and bounded edits (editing roles only). Shared folder, no chat history. Assign disjoint files; inspect and verify edits. Final text only; no nesting or user questions. Use peer for long or interactive work. " +
+	"Prefer for one-off searches, checks, reviews and bounded edits (editing roles only). Shared folder, no history. Assign disjoint files; inspect and verify edits. Final text only; no nesting/questions. Use peer for long/interactive work. " +
 	"Roles: ~/.agents/subagents or project .agents/subagents. ";
 const DELEGATE_DEFINED_ROLES = "Unknown roles are rejected with the available names.";
 const DELEGATE_FREE_ROLES = "Defined roles have models and tools; any other short name gets read, grep, glob, ls only (no shell).";
@@ -2190,15 +2190,15 @@ const delegateTool: ToolDef = {
 				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Role (e.g. explore), or any short name for read-only" : "Configured role, e.g. explore" }),
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Self-contained goal, paths, symbols, question and answer format" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
-				serviceTier: speedOption("API subagent only; applies to this task alone."),
+				serviceTier: speedOption("API only, this task alone."),
 				thinking: Type.Optional(stringEnum(THINKING_LEVELS, { description: "Default: role level, else session level (same model) or model default" })),
 				more: Type.Optional(Type.Array(Type.Object({
 					role: Type.Optional(Type.String({ minLength: 1, maxLength: 60 })),
 					task: Type.String({ minLength: 1, maxLength: 12000 }),
 					...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })) } : {}),
-					serviceTier: speedOption("API subagent only; not inherited from the first task."),
+					serviceTier: speedOption("API only, not inherited."),
 					thinking: Type.Optional(stringEnum(THINKING_LEVELS)),
-				}), { maxItems: DELEGATE_BATCH - 1, description: `Prefer batching up to ${DELEGATE_BATCH - 1} independent tasks in parallel within session/model limits. Each counts against budget; inherits omitted fields except serviceTier. Results in order.` })),
+				}), { maxItems: DELEGATE_BATCH - 1, description: "Batch independent tasks within parallel limits. Each counts against budget; omitted fields inherit except serviceTier. Ordered results." })),
 			}),
 			async execute(id, p, signal, onUpdate) {
 				if (!ctx?.delegate) throw new Error("delegate is not available in this session");

@@ -918,10 +918,10 @@ export class SessionStore {
 	}
 
 	/** Only the toolResult messages of one tool, filtered in SQL so other messages are never parsed. */
-	toolResults(sessionId: string, toolName: string): StoredMessage[] {
+	toolResults(sessionId: string, toolName: string, afterSeq = -1): StoredMessage[] {
 		return this.db
-			.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND role = 'toolResult' AND json_extract(data, '$.toolName') = $tool ORDER BY seq")
-			.all({ sid: sessionId, tool: toolName })
+			.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after AND role = 'toolResult' AND json_extract(data, '$.toolName') = $tool ORDER BY seq")
+			.all({ sid: sessionId, after: afterSeq, tool: toolName })
 			.map((r) => toStored(r as MessageRow));
 	}
 

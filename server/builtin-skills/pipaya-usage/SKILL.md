@@ -31,6 +31,10 @@ Folder and project icons: put a square PNG at `<folder>/.agents/icon.png` (a rep
 
 Use a direct interactive user turn. A home change follows the server owner approval policy independently of the question tool; a requested title or tab pin alone does not need another question. Never approve on the user's behalf or bypass a disabled/missing tool. Stop on refusal or cancellation. If a CLI cannot reopen its saved conversation in the new home, report it and do not silently replace it.
 
+## On-demand management tools
+
+If an app management tool is not listed, check `builtin_load`. Request only the names you need together, e.g. `{"names":["app_settings","server_settings"]}`, then call them in the next step. Loading does not run or authorize anything. A session switch set explicitly to on keeps that tool ready. After compaction you may need to load it again. Use `mcp_search` for external MCP tools, not for managing servers.
+
 ## Rules
 
 1. **Pick the lightest channel that fits.**
