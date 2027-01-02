@@ -2719,7 +2719,7 @@ export class SessionManager {
 			live = this.ensureLive(fresh);
 		}
 
-		if (attached?.pipayaMedia) verifyDestination(attached, this.registry.models.getModel(fresh.provider, fresh.model), workDirOf(fresh));
+		if (attached?.pipayaMedia) verifyDestination(attached, this.registry.models.getModel(fresh.provider, fresh.model), () => this.workdirOps.uploadDirs(id));
 		this.assertBudget(fresh);
 		const question = input[questionNoticeKey];
 		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
@@ -4160,6 +4160,7 @@ export class SessionManager {
 			return current.provider === provider && current.model === modelId ? current.serviceTier ?? null : null;
 		};
 		const check = () => this.guardDispatch(record.id, live);
+		const mediaDirs = () => this.workdirOps.uploadDirs(record.id);
 		const firstDispatch = Symbol("firstDispatch");
 		type StreamArgs = Parameters<Agent["streamFunction"]>;
 		type StreamOpts = NonNullable<StreamArgs[2]> & { [firstDispatch]?: AssistantMessageEventStream };
@@ -4169,7 +4170,7 @@ export class SessionManager {
 				delete opts[firstDispatch];
 				return first;
 			}
-			return streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), workDirOf(this.get(record.id)),
+			return streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), mediaDirs,
 				(target, options) => streamAtTier(this.registry, target, ctx, options, requestedTier(m.provider, m.id)));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
@@ -4202,7 +4203,7 @@ export class SessionManager {
 				const { isProvisionalInputValid, ...options } = opts ?? {};
 				if (!isProvisionalInputValid) return stream(m, ctx, opts);
 				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
-				const first = await streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), workDirOf(this.get(record.id)),
+				const first = await streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), mediaDirs,
 					(target, opts, followUp) => followUp
 						? streamAtTier(this.registry, target, ctx, opts, requestedTier(m.provider, m.id))
 						: streamAtTier(this.registry, target, ctx, opts, requestedTier(m.provider, m.id), isProvisionalInputValid));

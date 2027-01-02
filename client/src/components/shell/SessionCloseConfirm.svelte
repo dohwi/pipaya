@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { verticalFade } from "../../lib/edge-fade";
 	import { t } from "../../lib/i18n";
 	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
@@ -21,6 +22,8 @@
 
 	const family = $derived(!!shown?.targets.length);
 	const targets = $derived(shown?.targets ?? []);
+	let listHeight = $state(0);
+	let viewportHeight = $state(0);
 	const parent = $derived(targets.slice(0, 1));
 	function closeLabel(rows: typeof targets) {
 		return rows.some(({ info }) => info?.hold === "working" || info?.hold === "asking")
@@ -81,23 +84,30 @@
 				<SettingRow {label}>
 					<Switch {label} checked={shown.includeChildren} onchange={(on) => { if (shown) shown.includeChildren = on; }} />
 				</SettingRow>
-				<ul aria-label={t("닫을 대화 {n}개", { n: shown.includeChildren ? targets.length : 1 })}>
-					{#each shown.targets as target, i (target.id)}
-						{@const info = target.info}
-						{@const kept = i > 0 && !shown.includeChildren}
-						<li class:child={i > 0}>
-							<span>{target.title}</span>
-							<small class:kept>
-								<span aria-hidden={kept} class:hidden={kept}>{info ? [
-									info.hold === "working" ? t("작업 중단") : info.hold === "asking" ? t("답변 대기 중단") : "",
-									info.pinned ? t("고정 해제") : "",
-									info.scheduledCount ? t("예약 {n}개 건너뜀", { n: info.scheduledCount }) : "",
-								].filter(Boolean).join(" · ") : t("닫기")}</span>
-								{#if i > 0}<span aria-hidden={!kept} class:hidden={!kept}>{t("계속 두기")}</span>{/if}
-							</small>
-						</li>
-					{/each}
-				</ul>
+				<div class="vfade">
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard scrolling only when the list overflows) -->
+					<div class="scroll" use:verticalFade bind:clientHeight={viewportHeight} role="region"
+						tabindex={listHeight > viewportHeight + 1 ? 0 : undefined}
+						aria-label={t("닫을 대화 {n}개", { n: shown.includeChildren ? targets.length : 1 })}>
+						<ul bind:offsetHeight={listHeight}>
+							{#each shown.targets as target, i (target.id)}
+								{@const info = target.info}
+								{@const kept = i > 0 && !shown.includeChildren}
+								<li class:child={i > 0}>
+									<span>{target.title}</span>
+									<small class:kept>
+										<span aria-hidden={kept} class:hidden={kept}>{info ? [
+											info.hold === "working" ? t("작업 중단") : info.hold === "asking" ? t("답변 대기 중단") : "",
+											info.pinned ? t("고정 해제") : "",
+											info.scheduledCount ? t("예약 {n}개 건너뜀", { n: info.scheduledCount }) : "",
+										].filter(Boolean).join(" · ") : t("닫기")}</span>
+										{#if i > 0}<span aria-hidden={!kept} class:hidden={!kept}>{t("계속 두기")}</span>{/if}
+									</small>
+								</li>
+							{/each}
+						</ul>
+					</div>
+				</div>
 			</div>
 		{/if}
 	</ConfirmDialog>
@@ -105,7 +115,11 @@
 
 <style>
 	.scope { align-self: stretch; margin-top: 8px; text-align: start; }
-	ul { max-height: min(calc(var(--dvh) * 0.32), 240px); overflow: auto; list-style: none; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border); }
+	.vfade { margin-top: 12px; border-top: 1px solid var(--border); --fade-bg: var(--bg-elev); --fade-h: 24px; }
+	.scroll { max-height: min(calc(var(--dvh) * 0.32), 240px); overflow: auto; }
+	ul { list-style: none; margin: 0; padding: 8px 0 0; }
+	.vfade:has(.scroll:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.scroll:focus-visible { outline: none; }
 	li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding: 4px 0; font-size: var(--fs-sm); line-height: 20px; overflow-wrap: anywhere; }
 	li > span { flex: 1 1 128px; min-width: 0; }
 	li:not(.child) { font-weight: 600; }
@@ -116,6 +130,7 @@
 	.hidden { visibility: hidden; }
 	@media (max-height: 480px) {
 		.scope { margin-top: 0; }
-		ul { margin-top: 8px; max-height: min(calc(var(--dvh) * 0.24), 96px); }
+		.vfade { margin-top: 8px; --fade-h: 16px; }
+		.scroll { max-height: min(calc(var(--dvh) * 0.24), 96px); }
 	}
 </style>

@@ -16,7 +16,7 @@
 			<span class="ext mono">{extOf(name)}</span>
 		{/if}
 		<span class="meta">
-			<span class="nm"><span class="stem">{name.slice(0, name.length - suffix.length)}</span>{suffix}</span>
+			<span class="nm"><span class="stem">{name.slice(0, name.length - suffix.length)}</span>{#if suffix}<span class="suffix">{suffix}</span>{/if}</span>
 			{#if status}
 				<span class="detail"><span class="status">{status}</span>{#if size !== undefined}<span class="sz mono">{sizeLabel(size)}</span>{/if}</span>
 			{:else if size !== undefined}
@@ -63,14 +63,19 @@
 	.open img,
 	.ext {
 		flex: none;
+		/* Reserve 48px for text + the gap. Drop the redundant badge as a unit, never show half of it. */
 		width: 36px;
+		max-width: round(down, max(0px, 100% - 56px), 36px);
 		height: 36px;
 		border-radius: var(--radius-sm);
 		object-fit: cover;
 	}
 	.ext {
-		display: grid;
-		place-items: center;
+		text-align: center;
+		align-content: center;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-size: var(--fs-2xs);
 		color: var(--text-dim);
 		background: var(--bg-hover);
@@ -79,30 +84,35 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
+		/* Sent messages inherit overflow-wrap:anywhere. Never break a suffix or a size. */
+		white-space: nowrap;
+		line-height: 16px;
 	}
 	.nm {
 		display: flex;
 		min-width: 0;
 		font-size: var(--fs-sm);
+		line-height: 20px;
 	}
-	.stem {
+	.stem, .suffix, .sz, .status {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		white-space: nowrap;
+	}
+	.suffix, .sz {
+		flex: none;
+		max-width: 100%;
 	}
 	.detail {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		line-height: 16px;
-		white-space: nowrap;
+		min-width: 0;
 	}
 	.status {
-		overflow: hidden;
-		text-overflow: ellipsis;
 		color: var(--text-dim);
 		font-size: var(--fs-xs);
 	}
+	.detail .sz { max-width: calc(100% - 4px); margin-left: 4px; }
 	.sz {
 		font-size: var(--fs-xs);
 		color: var(--text-faint);

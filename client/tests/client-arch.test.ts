@@ -205,7 +205,11 @@ describe("store/ui-overlay", () => {
 });
 
 describe("shell/sidebar-resize", () => {
-  test("CSS zoom scales the panel delta, not the pointer threshold", () => {
+  function pointerDown(clientX: number, pointerId = 1, button = 0) {
+    return Object.assign(new Event("pointerdown", { cancelable: true }), { clientX, pointerId, button }) as PointerEvent;
+  }
+
+  test("both edges prevent native selection and scale only the panel delta with CSS zoom", () => {
     const before = Object.getOwnPropertyDescriptor(globalThis, "document");
     Object.defineProperty(globalThis, "document", { configurable: true, value: {
       documentElement: {style: {getPropertyValue: (key: string) => key === "--ui-zoom" ? "1.5" : ""}},
@@ -217,7 +221,9 @@ describe("shell/sidebar-resize", () => {
           isCollapsed: () => false, setCollapsed: () => {}, shownWidth: () => width,
           setWidth: w => { width = w; },
         }, { side, minWidth: 200, maxWidth: 420, collapsedWidth: 40 });
-        ctrl.down({clientX: 300} as PointerEvent);
+        const press = pointerDown(300);
+        ctrl.down(press);
+        expect(press.defaultPrevented).toBe(true); // No native text selection on either edge.
         ctrl.move({clientX: 360, buttons: 1, pointerType: "mouse"} as PointerEvent);
         ctrl.up();
         expect(width).toBe(side === "left" ? 340 : 260);
@@ -251,7 +257,7 @@ describe("shell/sidebar-resize", () => {
     expect(collapsed).toBe(false);
 
     // Drag wider without persisting until release
-    ctrl.down({ clientX: 288, pointerId: 1, button: 0, currentTarget: null } as unknown as PointerEvent);
+    ctrl.down(pointerDown(288, 1));
     expect(ctrl.resizing).toBe(true);
     ctrl.move({ clientX: 328, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
     expect(width).toBe(328);
@@ -261,7 +267,7 @@ describe("shell/sidebar-resize", () => {
     expect(persistedW).toBe(328);
 
     // Drag below minWidth (preview), then past fold threshold (snaps immediately), then test hysteresis
-    ctrl.down({ clientX: 328, pointerId: 2, button: 0, currentTarget: null } as unknown as PointerEvent);
+    ctrl.down(pointerDown(328, 2));
     ctrl.move({ clientX: 180, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
     expect(collapsed).toBe(false);
     expect(ctrl.foldingPreview).toBe(true);
@@ -278,7 +284,7 @@ describe("shell/sidebar-resize", () => {
     expect(persistedW).toBe(328);
 
     // Pull out from collapsed rail (starts at RAIL_W = 56) past unfoldAt (170) -> snaps open mid-drag
-    ctrl.down({ clientX: RAIL_W, pointerId: 3, button: 0, currentTarget: null } as unknown as PointerEvent);
+    ctrl.down(pointerDown(RAIL_W, 3));
     ctrl.move({ clientX: 220 - FOLD_PAST + UNFOLD_HYSTERESIS - 10, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
     expect(collapsed).toBe(true);
     ctrl.move({ clientX: 260, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
@@ -289,7 +295,7 @@ describe("shell/sidebar-resize", () => {
     expect(persistedW).toBe(260);
 
     // Plain click (no drag) toggles collapsed without altering width
-    ctrl.down({ clientX: 260, pointerId: 4, button: 0, currentTarget: null } as unknown as PointerEvent);
+    ctrl.down(pointerDown(260, 4));
     ctrl.up();
     expect(collapsed).toBe(true);
     expect(persistedCollapsed).toBe(true);
@@ -326,14 +332,14 @@ describe("shell/sidebar-resize", () => {
     );
 
     // Push right past foldAt (200 - 80 = 120): dx = +250 -> want = 110 -> snaps shut
-    ctrl.down({ clientX: 1000, pointerId: 1, button: 0, currentTarget: null } as unknown as PointerEvent);
+    ctrl.down(pointerDown(1000, 1));
     ctrl.move({ clientX: 1250, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
     expect(collapsed).toBe(true);
     ctrl.up();
     expect(width).toBe(360);
 
     // Pull left from collapsed (0px): dx = -160 -> want = 160 >= unfoldAt (150) -> snaps open
-    ctrl.down({ clientX: 1360, pointerId: 2, button: 0, currentTarget: null } as unknown as PointerEvent);
+    ctrl.down(pointerDown(1360, 2));
     ctrl.move({ clientX: 1200, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
     expect(collapsed).toBe(false);
     expect(width).toBe(200);
@@ -344,7 +350,9 @@ describe("shell/sidebar-resize", () => {
     expect(width).toBe(300);
 
     // Non-primary mouse button is ignored
-    ctrl.down({ clientX: 1060, pointerId: 3, button: 2, currentTarget: null } as unknown as PointerEvent);
+    const secondary = pointerDown(1060, 3, 2);
+    ctrl.down(secondary);
+    expect(secondary.defaultPrevented).toBe(false);
     expect(ctrl.resizing).toBe(false);
   });
 
@@ -380,7 +388,7 @@ describe("shell/sidebar-resize", () => {
         },
       });
 
-      ctrl.down({ clientX: 288, pointerId: 1, button: 0, currentTarget: null } as unknown as PointerEvent);
+      ctrl.down(pointerDown(288, 1));
       ctrl.move({ clientX: 300, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
       ctrl.move({ clientX: 320, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
       ctrl.move({ clientX: 350, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
@@ -402,7 +410,7 @@ describe("shell/sidebar-resize", () => {
       expect(persistedW).toBe(410);
 
       // Aborting via cancel() mid-drag drops the queued rAF write without toggling collapsed or persisting.
-      ctrl.down({ clientX: 410, pointerId: 2, button: 0, currentTarget: null } as unknown as PointerEvent);
+      ctrl.down(pointerDown(410, 2));
       ctrl.move({ clientX: 460, buttons: 1, pointerType: "mouse" } as unknown as PointerEvent);
       expect(queue.size).toBe(1);
       expect(ctrl.resizing).toBe(true);

@@ -209,21 +209,22 @@
 	.hint {
 		margin: 0;
 		line-height: 16px;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+		text-wrap: pretty;
 	}
-	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
+	/* One group, one content rail. Keep the separators inside the existing surface. */
 	.list {
 		display: flex;
 		flex-direction: column;
-		background: var(--item-bg, var(--bg));
-		border-radius: var(--radius-sm);
-		overflow: hidden;
+		border-block: 1px solid var(--border);
 	}
 	.item {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-		padding: 8px 12px;
+		padding: 8px 0;
 	}
 	.item + .item {
 		border-top: 1px solid var(--border);
@@ -235,17 +236,23 @@
 		min-width: 0;
 	}
 	.t {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0 8px;
 		font-size: var(--fs-md);
 		font-weight: 600;
 		line-height: 20px; /* whole-pixel rows: the body's 1.55 made each item 68.08px */
 	}
 	.n {
-		margin-left: 4px;
+		line-height: 16px;
 		font-weight: 400;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 	}
 	.s {
+		word-break: keep-all;
+		overflow-wrap: anywhere;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 		line-height: 16px;
@@ -259,6 +266,9 @@
 		justify-content: flex-end;
 		gap: 8px;
 		flex-wrap: wrap;
+	}
+	@media (pointer: coarse) {
+		.actions > :global(.btn) { min-height: 44px; }
 	}
 	@media (max-width: 640px) {
 		.actions > :global(.btn) {
@@ -275,6 +285,8 @@
 	.note {
 		display: flex;
 		flex: 1 1 280px;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
 		gap: 8px;
 		margin: 0;
 		font-size: var(--fs-xs);
