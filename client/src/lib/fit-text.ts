@@ -281,31 +281,31 @@ function fitTail(node: HTMLElement, input: string | readonly string[], keepLast:
 	};
 }
 
-/**
- * A title too long for its row flows past (hover/focus), looping back to its start, so the whole name can be read.
- * Idle rows keep the plain ellipsis. Only measures; the animation itself is CSS (see `.title:global([data-over])`).
- */
+/** Measure only the original label. The translated track's scrollWidth includes the loop gap and duplicate. */
+export function marqueeDuration(node: HTMLElement, mq: HTMLElement): string {
+	const width = mq.offsetWidth;
+	// One label plus the CSS loop gap at ~40px/s, never frantic for a title that only just overflows.
+	return width > node.clientWidth + 1 ? `${Math.max(6, (width + 32) / 40)}s` : "";
+}
+
+export function setMarquee(node: HTMLElement, duration: string) {
+	node.toggleAttribute("data-over", !!duration);
+	if (duration) node.style.setProperty("--mq-d", duration);
+	else node.style.removeProperty("--mq-d");
+}
+
+/** Idle rows keep the plain ellipsis; CSS loops overflowing titles on hover/focus. */
 export function marquee(node: HTMLElement, _text: string) {
 	let mq: HTMLElement | null = null;
-	let lastOver: boolean | undefined;
 	let lastDuration = "";
-	/** Reads in the frame's read phase, writes in its write phase (lib/frame.ts), so a row that mounts or changes does not force a layout of its own. */
 	const measure = (): (() => void) | void => {
 		if (!mq || !mq.isConnected) mq = node.querySelector<HTMLElement>(".mq");
 		if (!mq) return;
-		// measured idle (inline, clipped): the text overflows its box only when it really does not fit
-		// (or the whole text waits unseen beside a shortened one: the graph's ids, `.cut` + an absolute `.track`)
-		const over = node.scrollWidth > node.clientWidth + 1 || mq.offsetWidth > node.clientWidth + 1;
-		const duration = over ? `${Math.max(6, (mq.offsetWidth + 32) / 40)}s` : "";
-		if (over === lastOver && (!over || duration === lastDuration)) return;
+		const duration = marqueeDuration(node, mq);
+		if (duration === lastDuration) return;
 		return () => {
-			lastOver = over;
 			lastDuration = duration;
-			if (over) {
-				node.dataset.over = "";
-				// ~40px per second, never frantic for a title that only just overflows
-				node.style.setProperty("--mq-d", duration);
-			} else delete node.dataset.over;
+			setMarquee(node, duration);
 		};
 	};
 	const later = () => schedule(node, measure);
