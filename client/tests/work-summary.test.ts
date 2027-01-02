@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { workFold } from "../src/lib/work-fold";
 import { setLang } from "../src/lib/i18n";
 import type { Step } from "../src/lib/types";
 import { joinAnd, workIcon, workKind, workSummary } from "../src/lib/work-summary";
@@ -97,10 +98,16 @@ describe("workSummary (English)", () => {
 });
 
 describe("WorkBox", () => {
+	test("only a short manual fold slides and mounts every card up front", () => {
+		expect(workFold(true, 32)).toEqual({ slide: true, eager: Infinity });
+		expect(workFold(true, 33)).toEqual({ slide: false, eager: 16 });
+		expect(workFold(true, 500)).toEqual(workFold(true, 33));
+		expect(workFold(false, 1)).toEqual({ slide: false, eager: 0 });
+	});
 	const src = readFileSync(new URL("../src/components/chat/WorkBox.svelte", import.meta.url), "utf8");
 	test("opens its steps in place instead of a dialog, and says whether it is open", () => {
 		expect(src).not.toContain("<Modal");
 		expect(src).toMatch(/aria-expanded=\{open\}/);
-		expect(src).toMatch(/class="steps"[^>]*in:collapseIn out:collapseOut/);
+		expect(src).toMatch(/class="steps"[^>]*in:stepsIn out:stepsOut/);
 	});
 });
