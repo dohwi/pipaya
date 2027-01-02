@@ -2013,21 +2013,40 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             # Start after the reloaded session has settled, not the transient new-chat composer.
             expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
+            def check_file_card(chip):
+                # A fitting button can still paint the extension or size above/below its border.
+                expect(chip).to_be_visible()
+                assert chip.evaluate("""button => {
+                    const box = button.getBoundingClientRect();
+                    const row = sel => button.querySelector(sel).getBoundingClientRect();
+                    const suffix = button.querySelector('.suffix');
+                    const stem = button.querySelector('.stem');
+                    const name = row('.nm'), size = row('.sz');
+                    return stem.scrollWidth > stem.clientWidth && suffix.textContent === '.ps1'
+                        && suffix.scrollWidth <= suffix.clientWidth + 1 && row('.suffix').height <= 20
+                        && name.top >= box.top && name.bottom <= size.top && size.bottom <= box.bottom
+                        && name.left >= box.left && name.right <= box.right && size.right <= box.right;
+                }"""), "file name, extension and size must fit inside the chip"
+
+            long_name = "화면_기록_2027-01-02_오후_11-04-30_최종_검토.ps1"
             # The optimistic chip has no path. It must become usable when this exact
             # send is confirmed, without a tab switch or history reload.
             page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([
-                {"name": "example.ps1", "mimeType": "application/octet-stream", "buffer": b'Write-Output "example"'},
+                {"name": long_name, "mimeType": "application/octet-stream", "buffer": b'Write-Output "example"'},
                 {"name": "empty.unknown", "mimeType": "application/octet-stream", "buffer": b""},
             ])
             expect(page.locator('[data-part="composer"] .filechip')).to_have_count(2)
+            check_file_card(page.locator('[data-part="composer"] .filechip .open').first)
             composer().press("End")
             composer().type(" check attached files")
             with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")) as sent:
                 page.get_by_role("button", name="보내기", exact=True).click()
-            assert [f["name"] for f in sent.value.post_data_json["files"]] == ["example.ps1", "empty.unknown"]
-            for name in ("example.ps1", "empty.unknown"):
+            assert [f["name"] for f in sent.value.post_data_json["files"]] == [long_name, "empty.unknown"]
+            for name in (long_name, "empty.unknown"):
                 chip = page.locator('[data-part="message.user"]').get_by_role("button", name=f"{name} 미리보기", exact=True)
                 expect(chip).to_be_enabled()
+                if name == long_name:
+                    check_file_card(chip)
                 chip.click()
                 dialog = page.locator(".modal").last
                 if name.endswith(".ps1"):
@@ -3835,6 +3854,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const editor = rows[0].closest('.draft-content').querySelector('.editor').getBoundingClientRect();
                     return a.top === b.top && a.right <= b.left && Math.max(a.bottom,b.bottom) <= editor.top
                         && editor.height >= 56 && rows.every(el => el.scrollHeight <= el.clientHeight);
+                }""")
+                # Compact mode: two full text rows inside the actual composer, not just the outer strip.
+                assert pane.locator(".draft-media .filechip .open").evaluate("""el => {
+                    const chip = el.getBoundingClientRect();
+                    const name = el.querySelector('.nm').getBoundingClientRect();
+                    const size = el.querySelector('.sz').getBoundingClientRect();
+                    return chip.height === 36 && name.top >= chip.top && size.top >= name.bottom
+                        && size.bottom <= chip.bottom && name.height === 16 && size.height === 16;
                 }""")
                 for name in ("dot.png 제거", "note.txt 제거"):
                     remove = pane.get_by_role("button", name=name)

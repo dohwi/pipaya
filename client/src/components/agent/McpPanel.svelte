@@ -354,7 +354,7 @@
 {/snippet}
 
 {#snippet serverAddress(server: McpServerInfo)}
-	<span data-tip={target(server)}>{server.transport === "stdio" ? "stdio" : "HTTP"} · <span class="mono">{target(server)}</span></span>
+	<span class="address" data-tip={target(server)}><span>{server.transport === "stdio" ? "stdio" : "HTTP"} ·</span> <span class="mono">{#each (target(server) ?? "").split(/(?<=\/)/) as part, i}{#if i}<wbr />{/if}{part}{/each}</span></span>
 {/snippet}
 
 <div class="body" aria-busy={loading} use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : only ? { preview: `edit:${only}` } : null}>
@@ -563,9 +563,27 @@
 	.detail-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-side); }
 	.detail-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 	.detail-ident { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
-	.detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-	.detail-name { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
-	.detail-sub { font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.detail-title { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+	.detail-name { min-width: 0; font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+	.address { display: flex; align-items: baseline; gap: 4px; }
+	.address > :first-child { flex: none; white-space: nowrap; }
+	.address .mono { min-width: 0; word-break: normal; overflow-wrap: anywhere; }
+	@media (pointer: coarse) {
+		.form :global(.seg > button) { height: auto; min-height: 42px; white-space: normal; overflow-wrap: anywhere; }
+		.form .actions-end :global(.btn), .form > :global(.form-actions .btn) { min-height: 44px; }
+	}
+	.detail-sub { font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
+	.detail-card { container: server-detail / inline-size; }
+	@container server-detail (max-width: 560px) {
+		.detail-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 8px; }
+		.detail-ident { display: contents; }
+		.detail-sub { grid-area: 2 / 1 / 3 / -1; }
+		.detail-head .fctrl { grid-area: 1 / 3; }
+	}
+	@media (pointer: coarse) {
+		.detail-head .fctrl :global(.iconbtn) { height: 44px; width: 40px; }
+	}
+	.detail-card :global(.acc.text .head) { line-height: 20px; }
 	.detail-tools { margin: 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
 	.area { font-size: var(--fs-sm); line-height: 20px; }
 	/* Keep iOS from zooming the sheet on focus. */

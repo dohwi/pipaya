@@ -2138,7 +2138,7 @@
 		.draft-media :global(.thumb img), .draft-media :global(.filechip .open) { height: 36px; }
 		.draft-media > :global(.strip) { padding-block: 8px 4px; }
 		.draft-media :global(.filechip :is(img, .ext)) { width: 28px; height: 28px; }
-		.draft-media :global(.filechip .meta) { line-height: 16px; }
+		.draft-media :global(.filechip .nm) { line-height: 16px; }
 		.has-attachments .field-wrap :global(.editor) { max-height: 80px; }
 		:global(main:has(> [data-part="tabbar"]:not(.empty))) .centered.has-attachments .field-wrap :global(.editor) { max-height: 56px; }
 		.has-attachments .bar { padding-block: 0; }

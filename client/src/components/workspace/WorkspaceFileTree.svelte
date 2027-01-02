@@ -721,7 +721,7 @@
 {/snippet}
 
 {#snippet renameRow(path: string, padding: number, dirLabel?: string)}
-	<div class="trow on renaming" style:padding-left="{padding}px">
+	<div class="trow on renaming" class:inset={padding >= 28} style:--fill-start="{padding - 16}px" style:padding-left="{padding}px">
 		<span class="fico"><FileIcon name={name || leafOf(path)} dir={!!pending?.dir} /></span>
 		<div class="tstack">
 			<InlineRenameField variant="inline" filename={!pending?.dir} stopKeys readonly={busy} value={name} ariaLabel={creating ? t("이름") : t("이름 바꾸기")}
@@ -753,7 +753,7 @@
 				draggable="true"
 				use:pressMenu={(pt) => menu(pt, entry.path, true)}
 				ondragstart={(e) => startFileDrag(e, entry.path, true)}
-				style:padding-left="{12 + depth * 16}px"
+				style:--fill-start="{12 + depth * 16}px" style:padding-left="{12 + depth * 16}px"
 				onclick={(e) => select(e, entry.path, true)}
 				data-tip={entry.path}
 			>
@@ -763,13 +763,15 @@
 				{#if dirDirty}<span class="dot" aria-label={t("변경 있음")}></span>{/if}
 			</button>
 			{#if isOpen}
-				{#if collecting === entry.path}{@render renameRow(entry.path, 44 + depth * 16)}{/if}
 				{@const children = workspaceViewer.dirEntries[entry.path]}
-				{#if children && !visible(children).length && !workspaceViewer.pages.has(entry.path) && collecting !== entry.path}
-					<div class="empty-dir" style:padding-left="{48 + depth * 16}px">{children.length ? t("표시할 파일이 없습니다.") : t("빈 폴더입니다")}</div>
-				{:else}
-					{@render treeNodes(children ?? [], depth + 1, entry.path)}
-				{/if}
+				<div class="children" style:--guide="{18 + depth * 16}px">
+					{#if collecting === entry.path}{@render renameRow(entry.path, 44 + depth * 16)}{/if}
+					{#if children && !visible(children).length && !workspaceViewer.pages.has(entry.path) && collecting !== entry.path}
+						<div class="empty-dir" style:padding-left="{48 + depth * 16}px">{children.length ? t("표시할 파일이 없습니다.") : t("빈 폴더입니다")}</div>
+					{:else}
+						{@render treeNodes(children ?? [], depth + 1, entry.path)}
+					{/if}
+				</div>
 			{/if}
 		{:else}
 			{#if inlinePath === entry.path}
@@ -786,7 +788,7 @@
 					class:on={selected.length ? selected.includes(entry.path) : workspaceViewer.activeFile === entry.path}
 					class:opened={workspaceViewer.openFiles.includes(entry.path) && workspaceViewer.activeFile !== entry.path}
 					class:recent
-					style:padding-left="{28 + depth * 16}px"
+					style:--fill-start="{12 + depth * 16}px" style:padding-left="{28 + depth * 16}px"
 					onclick={(e) => select(e, entry.path)}
 					data-tip={entry.path}
 				>
@@ -1509,6 +1511,18 @@
 		overflow-y: auto;
 		padding: 4px 0 12px;
 	}
+	/* Match sibling glyph columns while keeping the full row clickable. */
+	.children { position: relative; }
+	.children::before {
+		content: "";
+		position: absolute;
+		left: var(--guide);
+		top: 0;
+		bottom: 0;
+		width: 1px;
+		background: var(--border-strong);
+		pointer-events: none;
+	}
 	.trow {
 		width: 100%;
 		min-height: 32px;
@@ -1543,6 +1557,26 @@
 		background: var(--bg-active);
 		color: var(--text);
 	}
+	.trow[data-file]:not(.changed-row, .search-row), .trow.renaming.inset {
+		position: relative;
+		isolation: isolate;
+		background: transparent;
+		--row-press: transparent;
+	}
+	.trow[data-file]:not(.changed-row, .search-row)::before, .trow.renaming.inset::before {
+		content: "";
+		position: absolute;
+		inset: 2px 12px 2px var(--fill-start);
+		border-radius: var(--radius-xs);
+		z-index: -1;
+		pointer-events: none;
+	}
+	@media (hover: hover) {
+		.trow:hover::before { background: var(--bg-hover); }
+	}
+	.trow.on::before { background: var(--bg-active); }
+	.trow.recent::before { background: var(--accent-soft); }
+	.trow:is(:active, :global([data-touch-press]))::before { background: var(--bg-press); }
 	.trow.opened {
 		color: var(--text);
 	}
@@ -1664,7 +1698,10 @@
 	}
 
 	@media (pointer: coarse) {
-		.tseg :global(.seg > button) { height: 34px; }
+		.tseg :global(.seg > button) { height: 40px; }
+		.tctrl :global(input) { min-height: 42px; font-size: var(--fs-lg); }
+		.tctrl :global(.iconbtn.sm) { width: 40px; height: 40px; right: 13px; }
+		.tctrl:has(:global(.iconbtn)) :global(input) { padding-right: 44px; }
 		.trow { min-height: 40px; }
 	}
 	@media (max-width: 860px) {

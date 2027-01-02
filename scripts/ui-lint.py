@@ -447,6 +447,9 @@ def main():
             for spacer in re.findall(r'<span\b[^>]*class="spacer"[^>]*>', text):
                 if 'aria-hidden="true"' not in spacer:
                     hits.append((str(f.relative_to(ROOT)), "dialog", "Hide alternate sizing text from the accessible name"))
+        if f.name == "FileChip.svelte":
+            if not re.search(r'\.meta\s*\{[^}]*white-space:\s*nowrap', f.read_text(encoding="utf-8")) or not re.search(r'<span class="suffix">\{suffix\}</span>', text):
+                hits.append((str(f.relative_to(ROOT)), "chip", "Keep the file suffix in its own box and both metadata rows unwrapped"))
         if f.name == "PickerModal.svelte" and not re.search(r"<Modal\s+[^>]*\broomy\b", text):
             hits.append((str(f.relative_to(ROOT)), "sheet", "Use the shared roomy sheet for searchable lists"))
         if f.name == "PickerModal.svelte":

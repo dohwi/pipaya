@@ -65,6 +65,9 @@
 		transition:
 			border-color var(--motion-fast) var(--ease-std);
 	}
+	@media (max-width: 640px), (pointer: coarse) {
+		.numfield { font-size: var(--fs-lg); }
+	}
 	.numfield:focus-visible {
 		outline: 2px solid var(--accent);
 		outline-offset: -1px;
