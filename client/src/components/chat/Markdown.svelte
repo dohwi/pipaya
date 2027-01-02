@@ -137,7 +137,8 @@
 		streaming = false,
 		sessionId = null,
 		mentions = false,
-	}: { text: string; streaming?: boolean; sessionId?: string | null; mentions?: boolean } = $props();
+		snapshot,
+	}: { text: string; streaming?: boolean; sessionId?: string | null; mentions?: boolean; snapshot?: string } = $props();
 	let root: HTMLElement | undefined = $state();
 	const pane = getPane();
 	const paneServer = $derived(pane.server ?? app.serverId);
@@ -164,7 +165,11 @@
 	// While streaming, only the block being written is parsed again; the blocks above it come from the cache.
 	const rendered = $derived.by(() => {
 		void hlTick;
-		if (!streaming) return { html: renderMarkdown(text), settled: "", tailChars: 0 };
+		if (!streaming) {
+			// Reinstall image slots if a previously live block becomes a stored message.
+			if (text.includes("](")) void snapshot;
+			return { html: renderMarkdown(text), settled: "", tailChars: 0 };
+		}
 		const start = performance.now();
 		const result = renderStreamingParts(shown);
 		frames?.parsed(performance.now() - start);
@@ -262,7 +267,7 @@
 	let media = $derived.by(() => {
 		const api = (paneServer ? app.links[paneServer]?.api : null) ?? app.api;
 		const id = sessionId;
-		return api && id ? { api, id, base: api.baseUrl } : null;
+		return api && id ? { api, id, base: api.baseUrl, snap: snapshot } : null;
 	});
 	/** the video players this message drew: a player left on the whole screen goes away with the message */
 	const videos: HTMLDivElement[] = [];
@@ -307,18 +312,19 @@
 		void tick().then(() => {
 			if (ctl.signal.aborted) return;
 			pruneDetachedPlayers();
-			if (live) prefetchPictures(host, owner);
-			else fillPictures(host, owner, ctl.signal);
+			if (!live) fillPictures(host, owner, ctl.signal);
 		});
 		return () => ctl.abort();
 	});
 	function mediaKey(owner: NonNullable<typeof media>, kind: "image" | "image-full" | "audio" | "video", path: string): string {
-		return `${owner.base}\0${owner.id}\0${kind === "image" ? INLINE_IMAGE_MAX : kind}\0${path}`;
+		const base = `${owner.base}\0${owner.id}\0${kind === "image" ? INLINE_IMAGE_MAX : kind}\0${path}`;
+		const snap = kind === "image" || kind === "image-full" ? owner.snap : undefined;
+		return snap ? `${base}\0${snap}` : base;
 	}
 	function loadSlotChecked(owner: NonNullable<typeof media>, kind: "image" | "audio" | "video", path: string): MediaLoader {
 		return async (signal, etag) => {
 			const res = await owner.api.fetchFileChecked(owner.id, path, signal, {
-				...(kind === "image" ? { max: INLINE_IMAGE_MAX } : {}),
+				...(kind === "image" ? { max: INLINE_IMAGE_MAX, snapshot: owner.snap } : {}),
 				ifNoneMatch: etag,
 			});
 			if (res.status === "not_modified") return res;
@@ -331,27 +337,19 @@
 	}
 	function loadFullImageChecked(owner: NonNullable<typeof media>, path: string): MediaLoader {
 		return async (signal, etag) => {
-			const res = await owner.api.fetchFileChecked(owner.id, path, signal, { ifNoneMatch: etag });
+			const res = await owner.api.fetchFileChecked(owner.id, path, signal, { ifNoneMatch: etag, snapshot: owner.snap });
 			if (res.status === "not_modified") return res;
 			if (res.blob.type.startsWith("image/")) return res;
 			throw new Error("Not an image");
 		};
 	}
-	/** Prefetch or revalidate completed image links into `sharedMedia` while the rest of the reply still streams, without touching the DOM. */
-	function prefetchPictures(host: HTMLElement, owner: NonNullable<typeof media>) {
-		for (const slot of host.querySelectorAll<HTMLElement>("span.wd-img[data-wd-src]")) {
-			const path = slot.dataset.wdSrc!;
-			sharedMedia.prefetch(mediaKey(owner, "image", path), loadSlotChecked(owner, "image", path), {
-				minIntervalMs: REVALIDATE_MIN_INTERVAL_MS,
-			});
-		}
-	}
 	// When workspace files change or a run finishes for this session, quietly revalidate visible images immediately and
-	// defer off-screen images until they scroll into view via IntersectionObserver.
+	// defer off-screen images until they scroll into view via IntersectionObserver. A finished reply reads its own
+	// snapshot, whose bytes cannot change, so nothing there is worth asking for again.
 	$effect(() => {
 		const host = root;
 		const owner = media;
-		if (!host || !owner) return;
+		if (!host || !owner || owner.snap) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let ctl: AbortController | undefined;
 		const dirtyPaths = new Set<string>();
@@ -499,6 +497,10 @@
 		compactPictures.push({ wrap, dispose: watchCompactPicture(wrap, img) });
 		return wrap;
 	}
+	async function savePicture(owner: NonNullable<typeof media>, path: string) {
+		const full = await sharedMedia.revalidate(mediaKey(owner, "image-full", path), loadFullImageChecked(owner, path), undefined, { minIntervalMs: 0 });
+		return saveFile(full, baseName(path));
+	}
 	function applyLoadedSlot(slot: HTMLElement, kind: "image" | "audio" | "video", src: string) {
 		const path = slot.dataset.wdSrc ?? "";
 		if (kind === "video") {
@@ -537,16 +539,8 @@
 			}
 			slot.replaceWith(
 				pictureWrap(img, async () => {
-					// the inline picture is downscaled: always revalidate & save the latest original on the server
-					if (owner && path) {
-						const full = await sharedMedia.revalidate(
-							mediaKey(owner, "image-full", path),
-							loadFullImageChecked(owner, path),
-							undefined,
-							{ minIntervalMs: 0 },
-						);
-						return await saveFile(full, baseName(path));
-					}
+					// the inline picture is downscaled: save the full version of the same picture
+					if (owner && path) return savePicture(owner, path);
 					return await saveFile(img.src, remoteName(img.src));
 				}),
 			);
@@ -640,7 +634,7 @@
 					src: el.src,
 					mimeType: "image/*",
 					name,
-					fileSessionId: owner.id,
+					fileSessionId: owner.snap ? undefined : owner.id,
 					loadFull: (signal?: AbortSignal) =>
 						sharedMedia.revalidate(fullKey, loadFullImageChecked(owner, path), signal, { minIntervalMs: 0 }),
 				};
@@ -672,7 +666,14 @@
 			if (target.closest("input, button, select, [role=slider]")) return;
 			const node = target.closest<HTMLElement>(selector);
 			const sid = sessionId;
-			if (node) return (pt: Point) => { void chatPath(node, pane, sid, pt, true); };
+			if (!node) return;
+			const owner = media;
+			const path = node.dataset.wdSrc;
+			const picture = owner?.snap && path && node.matches("img.wd-pic") ? {
+				preview: () => openMessageMedia(node),
+				save: async () => { await savePicture(owner, path); },
+			} : undefined;
+			return (pt: Point) => { void chatPath(node, pane, sid, pt, true, picture); };
 		}, (target) => target.closest(selector) ?? target);
 	}
 

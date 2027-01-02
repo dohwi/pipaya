@@ -66,7 +66,11 @@
 	const runningBelow = $derived(runningUnderText(segments, live, isRunning));
 	/** When each block was written: the time its message (one model call) started. A text the reply went on from (a
 	 *  progress note between tool calls) shows it underneath; the closing text has it in the foot. */
-	const blockTs = $derived(parts.flatMap((p) => p.blocks.map(() => p.ts)));
+	// A turn may contain several messages. Rewinds can reuse a sequence number.
+	const blockOwner = $derived(parts.flatMap((p) => {
+		const owner = { ts: p.ts, snapshot: p.seq === null ? undefined : `${p.seq}-${p.ts ?? 0}` };
+		return p.blocks.map(() => owner);
+	}));
 	/** When a call started: seen live, else (a page opened mid-call) the start of the message that made it, a few seconds early at most. */
 	const callStart = (id: string) => chat?.tools[id]?.startedAt ?? parts.find((p) => p.blocks.some((b) => b.type === "tool" && b.id === id))?.ts;
 	const pane = getPane();
@@ -149,9 +153,9 @@
 				{/each}
 			{:else}
 				<!-- no caret when the line under it says what still runs: the text itself is done -->
-				<Markdown text={seg.text} streaming={live && n === segments.length - 1 && !runningBelow.length} sessionId={session?.id ?? null} mentions />
-				{#if segments[n + 1]?.kind === "work" && blockTs[seg.i]}
-					{@const ts = blockTs[seg.i]!}
+				<Markdown text={seg.text} streaming={live && n === segments.length - 1 && !runningBelow.length} sessionId={session?.id ?? null} mentions snapshot={blockOwner[seg.i]?.snapshot} />
+				{#if segments[n + 1]?.kind === "work" && blockOwner[seg.i]?.ts}
+					{@const ts = blockOwner[seg.i]?.ts!}
 					<time class="note-when" use:tapTitle datetime={new Date(ts).toISOString()} data-tip={fullTime(ts)}>{liveMessageTime(ts)}</time>
 				{/if}
 			{/if}

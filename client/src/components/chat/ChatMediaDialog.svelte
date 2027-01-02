@@ -43,6 +43,7 @@
 		urls.dispose();
 	});
 
+	const snapshotOf = (m: ChatMedia) => m.role === "assistant" && m.kind === "image" ? `${m.seq}-${m.ts ?? 0}` : undefined;
 	const keyOf = (m: Pick<ChatMedia, "seq" | "path" | "image">) => `${m.seq}:${m.path ?? m.image}`;
 	let filter = $state<MediaFilter>(at?.gallery ?? "all");
 	const mixed = $derived(items.some((m) => m.kind === "image") && items.some((m) => m.kind === "video"));
@@ -122,9 +123,10 @@
 				return blob;
 			});
 		}
-		const key = `${api.baseUrl}\0${id}\0${max ?? "full"}\0${path}`;
+		const snapshot = snapshotOf(m);
+		const key = `${api.baseUrl}\0${id}\0${max ?? "full"}\0${path}\0${snapshot ?? ""}`;
 		return files.get(key, async (s, etag) => {
-			const res = await api.fetchFileChecked(id, path, s, { max, ifNoneMatch: etag });
+			const res = await api.fetchFileChecked(id, path, s, { max, ifNoneMatch: etag, snapshot });
 			if (res.status === "not_modified" || res.blob.type.startsWith(`${m.kind}/`)) return res;
 			if (m.kind === "image") throw new Error("Not an image");
 			return { ...res, blob: new Blob([res.blob], { type: m.mimeType }) };
@@ -138,7 +140,7 @@
 			urlOf(m, THUMB_MAX).then((url) => thumbs.set(keyOf(m), url), () => { if (!ctl.signal.aborted) thumbs.set(keyOf(m), null); });
 		});
 		let observer = observe();
-		const stop = m.path && files.onSessionInvalidate(id, () => {
+		const stop = m.path && !snapshotOf(m) && files.onSessionInvalidate(id, () => {
 			observer.destroy();
 			observer = observe();
 		});
@@ -156,7 +158,7 @@
 			kind: x.kind,
 			src: thumbs.get(keyOf(x)) ?? "",
 			mimeType: x.mimeType,
-			...(x.path !== undefined ? { name: x.name, fileSessionId: id } : {}),
+			...(x.path !== undefined ? { name: x.name, fileSessionId: snapshotOf(x) ? undefined : id } : {}),
 			loadFull: (signal?: AbortSignal) => urlOf(x, undefined, signal),
 			onLocate: () => locate(x),
 		})), shown.indexOf(m));

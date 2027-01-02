@@ -1278,10 +1278,11 @@ export class Api {
 		id: string,
 		path: string,
 		signal?: AbortSignal,
-		opts?: { max?: number; timeoutMs?: number; ifNoneMatch?: string | null; location?: boolean },
+		opts?: { max?: number; timeoutMs?: number; ifNoneMatch?: string | null; location?: boolean; snapshot?: string },
 	): Promise<CheckedFileResult> {
 		const params = new URLSearchParams({ path });
 		if (opts?.location) params.set("location", "1");
+		if (opts?.snapshot) params.set("snapshot", opts.snapshot);
 		if (opts?.max !== undefined) params.set("max", String(opts.max));
 		const deadline = this.defaultTimeout(opts?.timeoutMs ?? 60_000);
 		const ifNoneMatch = opts?.ifNoneMatch?.trim() || null;

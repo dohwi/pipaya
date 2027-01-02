@@ -16,7 +16,9 @@ import { workspaceViewer } from "./workspace-viewer.svelte";
 /** A second gesture must not open a late menu or take focus back from another conversation. */
 let pending: AbortController | undefined;
 
-export async function chatPath(node: HTMLElement, pane: PaneCtx, sid: string, point: Point, menu: boolean) {
+type PictureActions = { preview: () => void; save: () => Promise<void> };
+
+export async function chatPath(node: HTMLElement, pane: PaneCtx, sid: string, point: Point, menu: boolean, picture?: PictureActions) {
 	const path = node.dataset.file || node.dataset.wdSrc || "";
 	if (!path) return;
 	const line = Number(node.dataset.line), endLine = Number(node.dataset.endLine);
@@ -24,11 +26,11 @@ export async function chatPath(node: HTMLElement, pane: PaneCtx, sid: string, po
 		path,
 		...(Number.isSafeInteger(line) && line >= 1 ? { line } : {}),
 		...(Number.isSafeInteger(endLine) && endLine >= line ? { endLine } : {}),
-	}, pane, sid, point, menu, () => node.isConnected && (node.dataset.file || node.dataset.wdSrc) === path);
+	}, pane, sid, point, menu, () => node.isConnected && (node.dataset.file || node.dataset.wdSrc) === path, picture);
 }
 
 /** The transcript and the results list use the same click, size and preview rules. */
-export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: string, point: Point, menu: boolean, attached = () => true) {
+export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: string, point: Point, menu: boolean, attached = () => true, picture?: PictureActions) {
 	const { path } = ref;
 	const api = app.api, root = app.memberDir(sid);
 	if (!api || !path || !root || pane.server !== app.serverId || pane.readonly) return;
@@ -37,7 +39,7 @@ export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: strin
 	if (!current()) return;
 	const rel = treeLinkPath(root, path);
 	const name = baseName(path);
-	const preview = () => app.openFile(sid, { ...ref, name });
+	const preview = picture?.preview ?? (() => app.openFile(sid, { ...ref, name }));
 	const native = () => isDesktopTauri() && app.usingBundledServer;
 	pending?.abort();
 	const ctl = new AbortController();
@@ -66,7 +68,7 @@ export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: strin
 		let canPreview = withinPreviewLimit && previewKind(name) !== "other";
 		// The file route also resolves worktrees and archived text with no workspace stat.
 		// Keep probes bounded, and distinguish an unavailable entry from a binary file.
-		if (withinPreviewLimit && (!info || (!canPreview && info.size))) {
+		if (!picture && withinPreviewLimit && (!info || (!canPreview && info.size))) {
 			try {
 				const sample = await api.fileSample(sid, path, ctl.signal, !canPreview, !info && native());
 				if (!info) diskPath = sample.localPath;
@@ -98,11 +100,12 @@ export async function openChatPath(ref: ParsedFileRef, pane: PaneCtx, sid: strin
 				app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error");
 			};
 		}
-		if (canPreview) add("file", t("미리보기"), preview);
-		if (!folder) add("download", t("파일 다운로드"), async () => {
+		if (picture || canPreview) add("file", t("미리보기"), preview);
+		if (picture || !folder) add("download", t("파일 다운로드"), async () => {
 			try {
 				// Once chosen, the download belongs to the captured file, not the visible pane.
-				await downloadSessionFile(api, sid, path, name);
+				if (picture) await picture.save();
+				else await downloadSessionFile(api, sid, path, name);
 			} catch (e) { app.toast(`${t("저장하지 못했습니다")}: ${errorText(e)}`, "error"); }
 		});
 		if (rel !== null && folder) add("folder", t("폴더 열기"), reveal);
