@@ -614,6 +614,9 @@ describe("sessions", () => {
 		const forkId = (await api("POST", `/sessions/${id}/fork`, { atSeq: tail })).json.id;
 		const path = `/sessions/${id}/delete-after-fork`;
 		const body = { forkId, revision, atSeq: tail };
+		expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { peer: false } })).status).toBe(200);
+		expect((await api("POST", path, body)).status).toBe(409);
+		expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: {} })).status).toBe(200);
 		await api("POST", `/sessions/${id}/messages`, { text: "newer" });
 		await untilIdle(id);
 		expect((await api("POST", path, body)).status).toBe(409);

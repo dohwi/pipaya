@@ -155,6 +155,9 @@ describe("SessionMedia unit", () => {
 		expect(await media.forkReady("parent", "child")).toBe(false);
 		await media.fork("parent", "child");
 		expect(await media.forkReady("parent", "child")).toBe(true);
+		writeFileSync(join(work, "chart.png"), Buffer.from("new-bytes"));
+		await media.captureFromText("parent", [work], "![](chart.png)");
+		expect(await media.forkReady("parent", "child", () => { throw new Error("unexpected deletion"); })).toBe(false);
 		alive.delete("parent");
 		await media.delete("parent");
 

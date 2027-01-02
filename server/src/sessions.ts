@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { SERVER_SETTINGS_TOOL, type SettingsOps } from "./server-settings-tool.ts";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message, type SimpleStreamOptions } from "@earendil-works/pi-ai";
@@ -2164,6 +2165,11 @@ export class SessionManager {
 		if (spill && existsSync(spill)) throw conflict("source has local tool output");
 		if (source.closed || source.scheduled || this.adminBusy(id) || this.scheduler?.list(id).length || this.queueDrafts.head(id) ||
 			this.inbox.has(id) || this.store.historyRevision(id) !== revision) throw conflict("source changed or is in use");
+		if (!isDeepStrictEqual(source.tools, fork.tools) || !isDeepStrictEqual(source.toolOverrides, fork.toolOverrides) ||
+			source.cwd !== fork.cwd || source.systemPrompt !== fork.systemPrompt || source.provider !== fork.provider ||
+			source.model !== fork.model || source.thinkingLevel !== fork.thinkingLevel || source.serviceTier !== fork.serviceTier) {
+			throw conflict("source and fork settings differ");
+		}
 		if (forkId === id || fork.closed || fork.parentId !== id || this.store.nextSeq(forkId) !== atSeq + 1 ||
 			this.store.historyRevision(forkId) !== 1 || !this.store.matchesFork(id, forkId, atSeq)) throw conflict("fork changed or is incomplete");
 		this.delete(id);

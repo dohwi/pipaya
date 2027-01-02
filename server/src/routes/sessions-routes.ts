@@ -368,8 +368,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			response: { 204: Type.Null(), ...S.errors(400, 401, 403, 404, 409) },
 		},
 		handler: async ({ params, body }, reply) => {
-			if (!await deps.sessionMedia.forkReady(params.id, body.forkId)) throw conflict("fork snapshots not ready");
-			sessions.deleteForkSource(params.id, body);
+			if (!await deps.sessionMedia.forkReady(params.id, body.forkId, () => sessions.deleteForkSource(params.id, body))) throw conflict("fork snapshots not ready");
 			return reply.status(204).send();
 		},
 	});
