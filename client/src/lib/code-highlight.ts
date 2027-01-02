@@ -7,6 +7,7 @@
  * No language given, or one not listed here: plain text (guessing the language would need every grammar loaded).
  */
 import type { HLJSApi, LanguageFn } from "highlight.js";
+import { markupCache } from "./markup-cache";
 
 type Loader = () => Promise<{ default: LanguageFn }>;
 
@@ -128,6 +129,12 @@ export function splitHighlightedLines(html: string): string[] {
 	return out;
 }
 
+// Exact keys include the grammar and copy the code out of the original message.
+// markupCache charges both key and output; small, rapidly changing snippets bypass it.
+const newCache = () => markupCache(24, 1_000_000);
+let cache = newCache();
+export const highlightCacheStats = { hits: 0, misses: 0 };
+
 let hljs: HLJSApi | null = null;
 let core: Promise<HLJSApi> | null = null;
 /** Grammars by name: registered, loading, or failed (a failed one stays plain and is not fetched again). */
@@ -155,6 +162,8 @@ export function preloadLanguage(label: string | undefined | null): void {
 		.then(([api, lang]) => {
 			api.registerLanguage(name, lang.default);
 			state.set(name, "ready");
+			// Blocks drawn plain before this grammar arrived (an embedded fence, say) may now be coloured after all.
+			cache = newCache();
 		})
 		.catch(() => {
 			state.set(name, "failed");
@@ -179,8 +188,19 @@ export function highlightCode(code: string, label: string | undefined | null): s
 		preloadLanguage(label);
 		return "wait";
 	}
+	const key = code.length >= 512 ? JSON.stringify([name, code]) : "";
+	if (key) {
+		const hit = cache.get(key);
+		if (hit !== undefined) {
+			highlightCacheStats.hits++;
+			return hit;
+		}
+		highlightCacheStats.misses++;
+	}
 	try {
-		return hljs.highlight(code, { language: name, ignoreIllegals: true }).value;
+		const html = hljs.highlight(code, { language: name, ignoreIllegals: true }).value;
+		if (key && html.length <= 200_000) cache.set(key, html);
+		return html;
 	} catch {
 		return null;
 	}

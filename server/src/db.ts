@@ -522,6 +522,8 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		seq INTEGER NOT NULL, changes TEXT NOT NULL, created_at INTEGER NOT NULL
 	);
 	CREATE INDEX IF NOT EXISTS settings_changes_session ON session_settings_changes(session_id, id);`,
+	// Direct child lookups should not scan every open session. Most rows are roots.
+	`CREATE INDEX IF NOT EXISTS sessions_open_children ON sessions(listed_under) WHERE closed = 0 AND listed_under IS NOT NULL;`,
 ];
 
 /** Cap WAL file size after checkpointing (8 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

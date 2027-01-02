@@ -1,5 +1,10 @@
 [
 	{
+		"id": "interactive-history-latency",
+		"ko": "긴 대화는 최근 메시지부터 보여 주고, 코드 블록과 중첩된 대화 목록을 더 빠르게 표시합니다.",
+		"en": "Long chats show recent messages first. Repeated code blocks and nested conversations load faster."
+	},
+	{
 		"id": "faster-chat-gallery",
 		"ko": "긴 대화에서 미디어 모아보기가 더 빨리 열리고, 이미지 미리보기도 더 빨리 표시됩니다.",
 		"en": "The media gallery opens faster in long chats, and image previews load sooner."

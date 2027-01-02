@@ -87,6 +87,14 @@ describe("pickAccount with distribute off (unchanged)", () => {
 });
 
 describe("pickAccount with distribute on", () => {
+	test("an all-full pool measures each reservation count once per choice", () => {
+		const { acp } = setup([profile("c1", { maxConcurrent: 1 }), profile("c2", { maxConcurrent: 1 })]);
+		const seen: string[] = [];
+		const pending = (id: string) => { seen.push(id); return id === "c1" ? 3 : 2; };
+		expect(acp.pickAccount("claude", "big", { distribute: true, pending })?.id).toBe("c2");
+		expect(seen).toEqual(["c1", "c2"]);
+	});
+
 	test("a full account is passed over; running, waiting and pending turns all count", async () => {
 		const { acp } = setup([profile("c1", { maxConcurrent: 2 }), profile("c2", { maxConcurrent: 2 })]);
 		// two turns another session is about to start on c1: full, so the next chat goes to c2

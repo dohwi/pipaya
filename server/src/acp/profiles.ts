@@ -1146,12 +1146,11 @@ export class AcpProfiles {
 			const { active, waiting } = this.turns.state(p.id);
 			return active + waiting + (opts.pending?.(p.id) ?? 0) - p.maxConcurrent;
 		};
-		const room = pool.find((p) => overflow(p) < 0);
-		if (room) return room;
 		let best = pool[0]!;
-		let bestOverflow = overflow(best);
-		for (const p of pool.slice(1)) {
+		let bestOverflow = Infinity;
+		for (const p of pool) {
 			const o = overflow(p);
+			if (o < 0) return p;
 			if (o < bestOverflow) { best = p; bestOverflow = o; }
 		}
 		return best;

@@ -21,6 +21,10 @@ The server keeps its state in one SQLite file. The schema and its migrations liv
 
 If two branches each append a step, both get the same version number. Whoever merges second must rebase and move their step to the end. If builds with both layouts were already used, add one more step that reconciles them (see the `extension_execution` / `previews` step).
 
+## Nested session lookup
+
+The partial `sessions_open_children` index covers non-root open sessions only. It accelerates `listed_under` lookups without indexing transcripts or touching the existing `(closed, updated_at, id)` cursor index. The migration is additive and replayable; older builds can ignore the index.
+
 ## Goal checkpoints
 
 `session_goals` holds one optional progress and next-step pair, plus an optional automatic stop reason. Older rows start with none. Pause, restart and budget changes preserve the checkpoint; changing the objective or starting a fresh goal clears it. Resuming clears the stop reason. No transcript or raw provider error is copied into these columns.

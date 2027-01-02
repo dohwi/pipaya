@@ -23,7 +23,39 @@ export function transcriptRows() {
 	/** The rows returned last time: a reply that only grew keeps every key in place, so they are matched by position. */
 	let last: Row[] = [];
 	let repeats = new Uint8Array(0);
+	// Common case: the open answer gains a tool step. Keep the settled prefix
+	// and recompute only its last turn and prompt span. Check the structural fields
+	// too: Svelte proxies can receive in-place timestamp/model corrections.
+	let prefix: { item: ChatItem; key: string; ts: number; model?: string; provider?: string; level?: string; prompt?: boolean; switched?: boolean }[] = [];
+	let promptAt = -1;
+	const capture = (item: ChatItem) => ({ item, key: item.key, ts: item.ts,
+		...(item.kind === "assistant" ? { model: item.model, provider: item.provider, level: item.thinkingLevel }
+			: item.kind === "user" ? { prompt: !item.goal && !item.switched, switched: !!item.switched } : {}),
+	});
+	function matches(items: readonly ChatItem[]) {
+		for (let i = 0; i < prefix.length; i++) {
+			const item = items[i]!, old = prefix[i]!;
+			if (item !== old.item || item.key !== old.key || item.ts !== old.ts) return false;
+			if (item.kind === "user" && (old.prompt !== (!item.goal && !item.switched) || old.switched !== !!item.switched)) return false;
+			if (item.kind === "assistant" && (old.model !== item.model || old.provider !== item.provider || old.level !== item.thinkingLevel)) return false;
+		}
+		return true;
+	}
 	return (items: readonly ChatItem[], renders: (type: string) => boolean, running = false, changes: readonly (WorkdirChange | SettingsChange)[] = []): Row[] => {
+		const tail = last.at(-1), item = items.at(-1);
+		if (running && !changes.length && prefix.length && tail?.unit.kind === "turn" && item?.kind === "assistant"
+			&& items.length === prefix.length + 1 && matches(items)) {
+			const unit: Unit = { kind: "turn", items: [...tail.unit.items, item] };
+			const rows = last.slice();
+			rows[rows.length - 1] = { ...tail, unit };
+			if (promptAt >= 0) {
+				const prompt = rows[promptAt]!;
+				rows[promptAt] = { ...prompt, span: [...prompt.span!.slice(0, -1), unit] };
+			}
+			prefix.push(capture(item));
+			last = rows;
+			return rows;
+		}
 		const units: Unit[] = [];
 		const seen = new Set<string>();
 		// Most updates keep the same prefix. Build a lookup only if the order actually changes.
@@ -99,6 +131,7 @@ export function transcriptRows() {
 		}
 
 		const rows: Row[] = new Array(n);
+		promptAt = -1;
 		let previousTs = 0;
 		for (let i = 0; i < n; i++) {
 			const unit = units[i]!;
@@ -112,6 +145,7 @@ export function transcriptRows() {
 				let end = i + 1;
 				while (end < n && !isPrompt(units[end]!)) end++;
 				open = end === n;
+				if (open) promptAt = i;
 				span = old?.span && old.span.length === end - i && old.span.every((u, k) => u === units[i + k])
 					? old.span : units.slice(i, end);
 			}
@@ -120,6 +154,11 @@ export function transcriptRows() {
 			previousTs = timestampOf(unit) || previousTs;
 		}
 
+		prefix = [];
+		if (running && !changes.length && rows.at(-1)?.unit.kind === "turn" && items.at(-1)?.kind === "assistant"
+			&& !items.some(item => item.kind === "entry") && rows.reduce((n, r) => n + (r.unit.kind === "turn" ? r.unit.items.length : 1), 0) === items.length) {
+			prefix = items.map(capture);
+		}
 		last = rows;
 		return rows;
 	};

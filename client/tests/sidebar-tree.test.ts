@@ -4,7 +4,8 @@ import { applyDirDrop, leaveToStandalone, moveProjectBlock, includeClosedMembers
 import { loadRunes } from "./compile-runes";
 import { branchKey, collectSidebarFoldTargets, dirKey, folderDropLine, hiddenByFolder, rowFolds, sidebarFoldSummary } from "../src/lib/sidebar-model";
 import { stepRowTarget, stepWorkspaceTarget } from "../src/lib/step-session";
-import type { DirBlock } from "../src/lib/nav";
+import { sidebarDirs, tabTree, type DirBlock } from "../src/lib/nav";
+import type { Session } from "../src/lib/types";
 import { flattenBlocks, sidebarTree, withEmptyProjects, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
 
 const tab = (id: string) => ({ kind: "session", id, session: { id } }) as never;
@@ -167,6 +168,50 @@ describe("listed folder ancestry", () => {
 		expect(shape(plainTree(order))).toEqual([work, other, app, "/end"]);
 		expect(applyDirDrop(ctx, app, { id: "dir:/end", place: "after" })).toBeNull();
 		expect(applyDirDrop(ctx, app, { id: "dir:/end", place: "over" })?.overrides?.projects[0]?.dirs).toEqual(["/end", app]);
+	});
+});
+
+/** A conversation listed under another one (`listedUnder`), all in one folder so only the nesting moves them. */
+const row = (id: string, listedUnder?: string, createdAt = 0): Session => ({ id, title: id, cwd: "/w", activeDir: null, listedUnder, createdAt }) as unknown as Session;
+const chain = (n: number) => Array.from({ length: n }, (_, i) => row(`n${i}`, i ? `n${i - 1}` : undefined, i));
+/** `id` plus how many rows are listed right under it. */
+const nestedShape = (tabs: DirBlock["tabs"]) => tabTree(tabs).map(({ tab, nested }) => tab.id + (nested.length ? `(${nested.length})` : ""));
+const underOfTab = (tabs: DirBlock["tabs"]) => tabs.map((t) => (t.kind === "session" ? t.under : "group"));
+
+describe("nested rows resolve their host once per folder list", () => {
+	test("a long chain nests one level deep, right after its host and in creation order", () => {
+		const rows = sidebarDirs(chain(500), []);
+		expect(rows.map((d) => d.path)).toEqual(["/w"]);
+		expect(rows[0]!.tabs.map((t) => t.id)).toEqual(chain(500).map((s) => s.id));
+		expect(underOfTab(rows[0]!.tabs)).toEqual([undefined, ...Array<string>(499).fill("n0")]);
+		expect(nestedShape(rows[0]!.tabs)[0]).toBe("n0(499)");
+		expect(nestedShape(rows[0]!.tabs)).toHaveLength(1);
+	});
+
+	test("a loop leaves every row in its folder, also for a chain running into it", () => {
+		const rows = sidebarDirs([row("a", "c"), row("b", "a"), row("c", "b"), row("x", "a"), row("y", "x")], []);
+		const tabs = rows.flatMap((d) => d.tabs);
+		expect(tabs.map((t) => t.id)).toEqual(["a", "b", "c", "x", "y"]);
+		expect(underOfTab(tabs)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+	});
+
+	test("a chain cut at a missing row keeps the nearest listed row above it", () => {
+		const rows = sidebarDirs([row("r1", "ghost"), row("r2", "r1"), row("r3", "r2")], []);
+		expect(rows[0]!.tabs.map((t) => t.id)).toEqual(["r1", "r2", "r3"]);
+		expect(underOfTab(rows[0]!.tabs)).toEqual([undefined, "r1", "r1"]);
+		expect(nestedShape(rows[0]!.tabs)).toEqual(["r1(2)"]);
+	});
+
+	test("a pinned row holds the rows under it and stops the walk above it", () => {
+		const rows = sidebarDirs([row("a"), row("b", "a"), row("c", "b")], [], [], { pinnedTabs: ["b"] });
+		expect(rows[0]!.tabs.map((t) => t.id)).toEqual(["b", "c", "a"]);
+		expect(underOfTab(rows[0]!.tabs)).toEqual([undefined, "b", undefined]);
+	});
+
+	test("a search that leaves the host out still lists the row in its own folder", () => {
+		const rows = sidebarDirs(chain(50), [], [], { match: (s) => s.id === "n49" });
+		expect(rows.map((d) => d.path)).toEqual(["/w"]);
+		expect(underOfTab(rows[0]!.tabs)).toEqual([undefined]);
 	});
 });
 
