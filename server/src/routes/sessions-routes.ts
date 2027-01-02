@@ -1,6 +1,7 @@
 import { searchTranscript } from "../transcript-search.ts";
 import { transcriptImage, transcriptMedia, transcriptResults } from "../transcript-media.ts";
-import { previewImage } from "../image-resize.ts";
+import { createHash } from "node:crypto";
+import { etagMatches, previewCache, PREVIEW_MIN_BYTES } from "../preview-cache.ts";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -543,14 +544,18 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.get(id);
 			const img = transcriptImage(store, id, seq, index);
 			if (!img) throw notFound("image");
-			const small = req.query.max && img.bytes.length > 100 * 1024 ? await previewImage(img.bytes, req.query.max) : null;
+			// Rewinds can reuse the same seq/index. Only identical bytes and representation can share a preview.
+			const max = img.bytes.length > PREVIEW_MIN_BYTES ? req.query.max : undefined;
+			const digest = createHash("sha256").update(img.mimeType).update("\0").update(img.bytes).digest("hex");
+			const etag = `"${digest}${max ? `-m${max}` : ""}"`;
+			reply.header("etag", etag).header("cache-control", "private, no-cache");
+			if (etagMatches(req.headers["if-none-match"], etag)) return reply.code(304).send();
+			const body = max ? await previewCache.getOrBuild(`inline\0${digest}`, () => img.bytes, img.mimeType, max) : img;
 			return reply
-				.header("content-type", small?.mimeType ?? img.mimeType)
-				// a rewind can put another message at the same seq
-				.header("cache-control", "private, no-cache")
+				.header("content-type", body.mimeType)
 				.header("x-content-type-options", "nosniff")
 				.header("content-security-policy", "sandbox; default-src 'none'")
-				.send(small ? Buffer.from(small.bytes) : img.bytes);
+				.send(body.bytes);
 		},
 	});
 	app.get("/sessions/:id/messages", {
