@@ -12,6 +12,7 @@ beforeAll(() => {
 		hostname: "127.0.0.1",
 		fetch: (req) => {
 			const query = new URL(req.url).searchParams;
+			if (query.has("snapshot")) return new Response(query.get("snapshot"));
 			if (query.has("location")) return new Response(body, { status: query.get("path") === "/home/large" ? 413 : 200, headers: { "x-pipaya-file-path": encodeURIComponent(query.get("path")!) } });
 			if (query.get("path") === "denied") return Response.json({ error: { message: "denied" } }, { status: 403 });
 			if (req.headers.has("range") && query.get("path") === "dir/a #b") {
@@ -87,6 +88,14 @@ describe("Api.fetchFile and fetchFileChecked", () => {
 			fetchSpy.mockRestore();
 		}
 	});
+});
+
+test("message images carry their version independently of preview size", async () => {
+	const api = new Api({ baseUrl: `http://127.0.0.1:${server.port}`, token: "t" });
+	for (const max of [480, undefined]) {
+		const result = await api.fetchFileChecked("s", "same.png", undefined, { snapshot: "4-123", max });
+		expect(result.status === "ok" && await result.blob.text()).toBe("4-123");
+	}
 });
 
 test("optional file locations accept absolute local paths only", async () => {

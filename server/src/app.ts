@@ -843,9 +843,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	void sessionMedia.sweepOrphans().catch(() => {});
 	bus.subscribe((e) => {
 		if (e.type === "message_end" && e.sessionId) {
-			const text = assistantMessageText((e.data as { message?: unknown })?.message);
+			const { seq, message } = e.data as { seq: number; message?: { timestamp?: number } };
+			const text = assistantMessageText(message);
 			const dirs = text ? sessionDirs(e.sessionId) : undefined;
-			if (text && dirs?.length) void sessionMedia.captureFromText(e.sessionId, dirs, text);
+			if (text && dirs?.length) void sessionMedia.captureFromText(e.sessionId, dirs, text, `${seq}-${message?.timestamp ?? 0}`);
 		} else if (e.type === "session_forked" && e.sessionId) {
 			const from = (e.data as { from?: unknown })?.from;
 			if (typeof from === "string" && from) void sessionMedia.fork(from, e.sessionId);
@@ -854,7 +855,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			if (typeof id === "string" && id) void sessionMedia.delete(id);
 		}
 	});
-	registerFileRoutes(server, sessionDirs, (id, path) => sessionMedia.resolve(id, path));
+	registerFileRoutes(server, sessionDirs, (id, path, snapshot, dirs) => sessionMedia.resolve(id, path, snapshot, dirs));
 	registerWorkspaceViewerRoutes(server, { dataDir: cfg.dataDir, store, isRewinding: (id) => sessions.isRewinding(id) });
 	// A group the client named by default gets a better name from the system model, unless someone renamed it meanwhile.
 	const groupNameAbort = new AbortController();

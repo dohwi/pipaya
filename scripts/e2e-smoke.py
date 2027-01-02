@@ -788,7 +788,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 detached.close()
 
         def live_attachments():
-            # The same path is a live result, not a snapshot of the first reply that linked it.
+            # File links stay live, but each message owns the picture it showed.
             root = work / "data/workspace"
             sid = page.locator('.pane[data-pane]').first.get_attribute('data-pane')
 
@@ -809,16 +809,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.keyboard.press("Escape")
             expect(preview).to_have_count(0)
             expect(pictures).to_have_count(2)
-            expect(pictures.first).to_have_js_property("naturalWidth", 102)
+            expect(pictures.first).to_have_js_property("naturalWidth", 101)
+            expect(pictures.last).to_have_js_property("naturalWidth", 102)
             pictures.last.click()
             picture = page.locator('.lb img')
             expect(picture).to_have_js_property("naturalWidth", 102)
             publish(3)
-            expect(picture).to_have_js_property("naturalWidth", 103)
-            page.keyboard.press("Escape")
-            expect(picture).to_have_count(0)
             expect(pictures).to_have_count(3)
             expect(pictures.last).to_have_js_property("naturalWidth", 103)
+            expect(picture).to_have_js_property("naturalWidth", 102)
+            page.keyboard.press("Escape")
+            expect(picture).to_have_count(0)
+            for i in range(3):
+                expect(pictures.nth(i)).to_have_js_property("naturalWidth", 101 + i)
 
         def updated_models(route, *, available=True):
             response = route.fetch()
@@ -3923,7 +3926,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("b0f. fork asks first and repeated clicks create only one confirmed branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b0p. chat paths open the explorer, preserve line links and offer only usable actions", b_chat_paths)
-            step("b0r. overwritten attachments refresh in open previews and repeated replies", live_attachments)
+            step("b0r. file previews refresh while reply images and open zoom stay pinned", live_attachments)
             step("b0k. file shortcuts never abort or send to the underlying chat", file_shortcuts)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)

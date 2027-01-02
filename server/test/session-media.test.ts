@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as photon from "@silvia-odwyer/photon-node";
@@ -70,7 +71,7 @@ describe("SessionMedia unit", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("downscales large images, keeps small images, cleans old extension, and deletes cleanly", async () => {
+	test("downscales large images, keeps small images, preserves old versions, and deletes cleanly", async () => {
 		const root = join(dir, "store");
 		const work = join(dir, "work");
 		mkdirSync(join(work, "tmp"), { recursive: true });
@@ -82,14 +83,14 @@ describe("SessionMedia unit", () => {
 		const alive = new Set(["s1"]);
 		let shrinkToJpg = true;
 		const media = new SessionMedia(root, (id) => alive.has(id), {
-			minResizeBytes: 1024,
+			maxStoredBytes: 1024,
 			preview: async () =>
 				shrinkToJpg
 					? { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), mimeType: "image/jpeg" }
 					: { bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: "image/png" },
 		});
 
-		await media.captureFromText("s1", [work], "![b](tmp/big.png) ![s](tmp/small.svg)");
+		await media.captureFromText("s1", [work], "![b](tmp/big.png) ![s](tmp/small.svg)", "1-100");
 		const resolvedBig = await media.resolve("s1", "./tmp/big.png");
 		expect(resolvedBig).not.toBeNull();
 		expect(resolvedBig!.endsWith(".jpg")).toBe(true);
@@ -97,12 +98,13 @@ describe("SessionMedia unit", () => {
 		expect(resolvedSmall).not.toBeNull();
 		expect(resolvedSmall!.endsWith(".svg")).toBe(true);
 
-		// Re-capturing the same path with a different output extension removes the previous extension file.
+		// Re-capturing the same path with a different output extension keeps the earlier message intact.
 		shrinkToJpg = false;
-		await media.captureFromText("s1", [work], "![b](tmp/big.png)");
+		await media.captureFromText("s1", [work], "![b](tmp/big.png)", "2-200");
 		const resolvedBig2 = await media.resolve("s1", "tmp/big.png");
 		expect(resolvedBig2!.endsWith(".png")).toBe(true);
-		expect(readdirSync(join(root, "s1")).filter((f) => f.endsWith(".jpg"))).toEqual([]);
+		expect(await media.resolve("s1", "tmp/big.png", "1-100")).toBe(resolvedBig);
+		expect(await media.resolve("s1", "tmp/big.png", "2-200")).toBe(resolvedBig2);
 
 		// Unsafe session IDs are ignored.
 		expect(await media.resolve("../s1", "tmp/big.png")).toBeNull();
@@ -112,6 +114,26 @@ describe("SessionMedia unit", () => {
 		await media.delete("s1");
 		expect(existsSync(join(root, "s1"))).toBe(false);
 		expect(await media.resolve("s1", "tmp/big.png")).toBeNull();
+	});
+
+	test("same path across rewinds and chats: immutable bytes, shared storage and independent deletion", async () => {
+		const root = join(dir, "dedup");
+		const media = new SessionMedia(root, () => true);
+		const path = "a(1)#b.png";
+		const text = "![](a(1)%23b.png)";
+		writeFileSync(join(dir, path), "one");
+		await media.captureFromText("a", [dir], text, "3-10");
+		await media.captureFromText("b", [dir], text, "1-11");
+		const a = (await media.resolve("a", path, "3-10"))!;
+		const b = (await media.resolve("b", path, "1-11"))!;
+		expect(statSync(a).ino).toBe(statSync(b).ino);
+		writeFileSync(join(dir, path), "two");
+		await media.captureFromText("a", [dir], text, "3-12");
+		expect(readFileSync((await media.resolve("a", path, "3-12"))!, "utf8")).toBe("two");
+		expect(readFileSync((await media.resolve("a", path, "3-10"))!, "utf8")).toBe("one");
+		expect(await media.resolve("a", path, "3-13")).toBeNull();
+		await media.delete("a");
+		expect(readFileSync(b, "utf8")).toBe("one");
 	});
 
 	test("delete mid-flight prevents resurrecting the session directory", async () => {
@@ -125,14 +147,14 @@ describe("SessionMedia unit", () => {
 		const previewGate = new Promise<void>((r) => (releasePreview = r));
 
 		const media = new SessionMedia(root, (id) => alive.has(id), {
-			minResizeBytes: 100,
+			maxStoredBytes: 100,
 			preview: async () => {
 				await previewGate;
 				return { bytes: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg" };
 			},
 		});
 
-		const capturePromise = media.captureFromText("s-race", [work], "![](shot.png)");
+		const capturePromise = media.captureFromText("s-race", [work], "![](shot.png)", "1-1");
 		// Delete while preview worker is still running.
 		alive.delete("s-race");
 		await media.delete("s-race");
@@ -149,14 +171,14 @@ describe("SessionMedia unit", () => {
 		writeFileSync(join(work, "chart.png"), Buffer.from("png-bytes"));
 
 		const alive = new Set(["parent", "child"]);
-		const media = new SessionMedia(root, (id) => alive.has(id), { minResizeBytes: 1024 * 1024 });
+		const media = new SessionMedia(root, (id) => alive.has(id), { maxStoredBytes: 1024 * 1024 });
 
-		await media.captureFromText("parent", [work], "![](chart.png)");
+		await media.captureFromText("parent", [work], "![](chart.png)", "1-1");
 		expect(await media.forkReady("parent", "child")).toBe(false);
 		await media.fork("parent", "child");
 		expect(await media.forkReady("parent", "child")).toBe(true);
 		writeFileSync(join(work, "chart.png"), Buffer.from("new-bytes"));
-		await media.captureFromText("parent", [work], "![](chart.png)");
+		await media.captureFromText("parent", [work], "![](chart.png)", "1-2");
 		expect(await media.forkReady("parent", "child", () => { throw new Error("unexpected deletion"); })).toBe(false);
 		alive.delete("parent");
 		await media.delete("parent");
@@ -205,7 +227,7 @@ describe("SessionMedia integration with /sessions/:id/files", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("serves original while present, falls back to downscaled snapshot after file deletion, survives fork, and cleans up on session delete", async () => {
+	test("serves original while present, falls back to the snapshot after file deletion, survives fork, and cleans up on session delete", async () => {
 		const original = noisePng(700, 700);
 		expect(original.byteLength).toBeGreaterThan(100 * 1024);
 		const imgFile = join(dir, "work/tmp/demo.png");
@@ -225,14 +247,33 @@ describe("SessionMedia integration with /sessions/:id/files", () => {
 			message: { role: "assistant", content: [{ type: "text", text: "Done: ![demo](tmp/demo.png)" }] },
 		});
 
-		// Wait briefly for the async snapshot capture to land under <dataDir>/session-media/<sessionId>.
 		const mediaDir = join(dir, "data/session-media", sessionId);
-		const deadline = Date.now() + 10_000;
-		while (Date.now() < deadline) {
-			if (existsSync(mediaDir) && readdirSync(mediaDir).some((f) => !f.endsWith(".tmp"))) break;
-			await new Promise((r) => setTimeout(r, 30));
-		}
-		expect(existsSync(mediaDir)).toBe(true);
+		// Pre-versioning archives were path-only, often a compressed JPEG.
+		mkdirSync(mediaDir, { recursive: true });
+		const oldPath = join(dir, "work/old.png");
+		const legacy = join(mediaDir, `${createHash("sha256").update("old.png").digest("hex").slice(0, 32)}.jpg`);
+		writeFileSync(oldPath, "original");
+		writeFileSync(legacy, "legacy");
+		utimesSync(oldPath, 1, 1);
+		utimesSync(legacy, 2, 2);
+		const old = (ts: number) => app.server.inject({ method: "GET", url: `/sessions/${sessionId}/files?path=old.png&snapshot=0-${ts}`, headers: auth });
+		expect((await old(1500)).body).toBe("original");
+		writeFileSync(oldPath, "replacement");
+		expect((await old(1500)).body).toBe("legacy");
+		expect((await old(3000)).body).toBe("replacement");
+
+		const url = `/sessions/${sessionId}/files?path=tmp/demo.png&snapshot=1-0`;
+		const first = await app.server.inject({ method: "GET", url, headers: auth });
+		expect(first.rawPayload.equals(original)).toBe(true);
+		writeFileSync(imgFile, "replacement");
+		const pinned = await app.server.inject({ method: "GET", url: `${url}&location=1`, headers: auth });
+		expect(pinned.rawPayload.equals(original)).toBe(true);
+		expect(pinned.headers["x-pipaya-file-path"]).toBeUndefined();
+		const current = await app.server.inject({ method: "GET", url: url.split("&")[0]!, headers: auth });
+		expect(current.body).toBe("replacement");
+		const invalid = await app.server.inject({ method: "GET", url: url.replace("1-0", "../bad"), headers: auth });
+		expect(invalid.statusCode).toBe(400);
+		writeFileSync(imgFile, original);
 
 		// 1. While the original exists, requesting without `max` returns the exact original bytes.
 		const liveFull = await app.server.inject({
@@ -247,15 +288,15 @@ describe("SessionMedia integration with /sessions/:id/files", () => {
 		// 2. Delete the original file (as when tmp/ or a worktree is cleaned up).
 		rmSync(imgFile);
 
-		// Requesting the deleted file now falls back to the downscaled archived snapshot.
+		// Requesting the deleted file now falls back to the archived snapshot.
 		const fallback = await app.server.inject({
 			method: "GET",
 			url: `/sessions/${sessionId}/files?path=${encodeURIComponent("tmp/demo.png")}`,
 			headers: auth,
 		});
 		expect(fallback.statusCode).toBe(200);
-		expect(fallback.headers["content-type"]).toBe("image/jpeg");
-		expect(fallback.rawPayload.byteLength).toBeLessThan(original.byteLength);
+		expect(fallback.headers["content-type"]).toBe("image/png");
+		expect(fallback.rawPayload.equals(original)).toBe(true);
 
 		// Inline `?max=400` also works against the fallback snapshot.
 		const fallbackSmall = await app.server.inject({
@@ -297,7 +338,7 @@ describe("SessionMedia integration with /sessions/:id/files", () => {
 			headers: auth,
 		});
 		expect(forkRes.statusCode).toBe(200);
-		expect(forkRes.headers["content-type"]).toBe("image/jpeg");
+		expect(forkRes.headers["content-type"]).toBe("image/png");
 
 		// Delete forked session too -> cleans up its media folder.
 		await app.server.inject({ method: "DELETE", url: `/sessions/${forkId}`, headers: auth });

@@ -37,6 +37,7 @@ const FILE_CACHE_CONTROL = "private, no-cache";
 
 export const FileQuery = Type.Object({
 	download: Type.Optional(Type.Literal("1")),
+	snapshot: Type.Optional(Type.String({ pattern: "^[0-9]{1,16}-[0-9]{1,16}$" })),
 	location: Type.Optional(Type.Literal("1")),
 	path: Type.String({ minLength: 1, description: "Relative to the session's working directory, or absolute" }),
 	max: Type.Optional(Type.Integer({ minimum: 64, maximum: 4096, description: "Optional max dimension in pixels for raster image previews" })),
@@ -47,11 +48,11 @@ export const FileQuery = Type.Object({
  * (see `safePath`): whoever holds a token can read any file the server user can, as the `read` tool already lets them.
  */
 /** `dirsOf`: the folders a session's relative paths may be written against, first match wins (where it works now, then where it was made).
- *  `fallbackOf`: optional archived snapshot lookup used only when the original file is no longer on disk. */
+ *  `fallbackOf`: optional archived snapshot lookup preferred for message images, otherwise used only when the file is missing. */
 export function registerFileRoutes(
 	server: FastifyInstance,
 	dirsOf: (sessionId: string) => string[] | undefined,
-	fallbackOf?: (sessionId: string, path: string) => Promise<string | null>,
+	fallbackOf?: (sessionId: string, path: string, snapshot?: string, dirs?: readonly string[]) => Promise<string | null>,
 ): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 
@@ -60,29 +61,26 @@ export function registerFileRoutes(
 		handler: async (req, reply) => {
 			const dirs = dirsOf(req.params.id);
 			if (!dirs?.length) throw notFound("session");
-			let abs = "";
-			let info;
-			for (const dir of dirs) {
-				try { abs = safePath(dir, req.query.path); } catch (e) { throw badRequest((e as Error).message); }
-				try { info = await stat(abs); } catch { continue; }
-				if (info.isFile()) break;
+			const { path, snapshot } = req.query;
+			const archived = snapshot && await fallbackOf?.(req.params.id, path, snapshot, dirs);
+			let abs = archived || "";
+			let info = abs ? await stat(abs).catch(() => undefined) : undefined;
+			let location: string | undefined;
+			if (!info?.isFile()) {
 				info = undefined;
-			}
-			// Only reveal the actual working file, never the internal archive fallback.
-			const location = info && req.query.location ? encodeURIComponent(abs) : null;
-			if (!info && fallbackOf) {
-				const archived = await fallbackOf(req.params.id, req.query.path);
-				if (archived) {
-					try {
-						const st = await stat(archived);
-						if (st.isFile()) {
-							abs = archived;
-							info = st;
-						}
-					} catch {
-						/* snapshot vanished concurrently */
-					}
+				for (const dir of dirs) {
+					try { abs = safePath(dir, path); } catch (e) { throw badRequest((e as Error).message); }
+					const st = await stat(abs).catch(() => undefined);
+					if (!st?.isFile()) continue;
+					info = st;
+					if (req.query.location) location = encodeURIComponent(abs);
+					break;
 				}
+			}
+			if (!info && !snapshot && fallbackOf) {
+				abs = await fallbackOf(req.params.id, path) ?? "";
+				const st = abs ? await stat(abs).catch(() => undefined) : undefined;
+				if (st?.isFile()) info = st;
 			}
 			if (!info) throw notFound("file");
 			if (location && location.length <= 8192) reply.header("x-pipaya-file-path", location);
