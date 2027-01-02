@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
 import { resultLinks } from "../src/shared/result-links.ts";
-import type { SessionStore } from "../src/store.ts";
+import { openDb } from "../src/db.ts";
+import { SessionStore } from "../src/store.ts";
 import { linkedMedia, mediaOf, resultsOf, transcriptImage, transcriptMedia, transcriptResults } from "../src/transcript-media.ts";
 
 const user = (seq: number, content: unknown) => ({ seq, role: "user", message: { content, timestamp: seq } });
 const reply = (seq: number, content: unknown) => ({ seq, role: "assistant", message: { content, timestamp: seq } });
 const storeOf = (rows: { seq: number; role: string; message: unknown }[]) => ({
-	messages(_id: string, o: { tail?: number; before?: number; after?: number; limit?: number }) {
-		if (o.tail) return rows.filter((r) => r.seq < (o.before ?? Infinity)).slice(-o.tail);
+	chatRows(_id: string, before = Infinity, n: number, users: boolean) {
+		return rows.filter((r) => r.seq < before && (r.role === "assistant" || (users && r.role === "user"))).slice(-n).reverse();
+	},
+	messages(_id: string, o: { after?: number; limit?: number }) {
 		return rows.filter((r) => r.seq > (o.after ?? -1)).slice(0, o.limit);
 	},
 }) as unknown as SessionStore;
@@ -116,4 +119,25 @@ test("an inline image is read by its message and position only", () => {
 	expect(transcriptImage(store, "s", 2, 1)).toBeNull();
 	expect(transcriptImage(store, "s", 1, 0)).toBeNull();
 	expect(transcriptImage(store, "s", 0, 0)).toBeNull();
+});
+
+test("indexed chat pages merge roles across tool output without reading its payload", async () => {
+	const db = openDb(":memory:");
+	try {
+		const store = new SessionStore(db);
+		const id = "gallery";
+		store.create({ id, name: id, title: id, cwd: ".", purpose: "", provider: "echo", model: "m", thinkingLevel: "medium", systemPrompt: "", tools: [], parentId: null, closed: false, createdAt: 1, updatedAt: 1 });
+		const insert = db.query("INSERT INTO messages(session_id, seq, role, data, created_at) VALUES (?, ?, ?, ?, 0)");
+		insert.run(id, 0, "assistant", JSON.stringify(reply(0, "![x](a.png)").message));
+		// Even decoding a single tool row would throw. More than one old page separates these images.
+		for (let i = 1; i < 601; i++) insert.run(id, i, "toolResult", "not JSON");
+		insert.run(id, 601, "user", JSON.stringify(user(601, [{ type: "image", data: "AAAA" }]).message));
+		insert.run(id, 602, "assistant", JSON.stringify(reply(602, "[clip](clip.mp4)").message));
+		expect((await transcriptMedia(store, id)).items.map(m => m.seq)).toEqual([602, 601, 0]);
+		expect((await transcriptMedia(store, id, 601)).items.map(m => m.seq)).toEqual([0]);
+		expect((await transcriptResults(store, id)).items.map(m => m.seq)).toEqual([602, 0]);
+		expect(await transcriptMedia(store, id, 601, () => true)).toEqual({ items: [], before: 601 });
+	} finally {
+		db.close();
+	}
 });

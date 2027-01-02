@@ -227,6 +227,7 @@ export class SessionStore {
 	private stmtUserMessageCount: Statement;
 	private stmtFirstUserMessage: Statement;
 	private stmtRecentUserMessages: Statement;
+	private stmtChatRows: Statement;
 	private stmtDescribeStateGet: Statement;
 	private stmtDescribeStateSet: Statement;
 	private stmtLatestCompaction: Statement;
@@ -266,6 +267,13 @@ export class SessionStore {
 		this.stmtUserMessageCount = db.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = $sid AND role = 'user'");
 		this.stmtFirstUserMessage = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND role = 'user' ORDER BY seq ASC LIMIT 1");
 		this.stmtRecentUserMessages = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND role = 'user' ORDER BY seq DESC LIMIT $n");
+		// Merge two ordered idx_messages_session_role_seq ranges. A single role IN (...) can instead
+		// require sorting the whole session or walking through every tool result to find the next reply.
+		this.stmtChatRows = db.query(`SELECT seq, role, data, created_at FROM messages
+			WHERE session_id = $sid AND role = 'assistant' AND seq < $before
+			UNION ALL SELECT seq, role, data, created_at FROM messages
+			WHERE $users AND session_id = $sid AND role = 'user' AND seq < $before
+			ORDER BY seq DESC LIMIT $n`);
 		this.stmtDescribeStateGet = db.query("SELECT title_auto, purpose_auto, last_user_count FROM session_describe_state WHERE session_id = $sid");
 		this.stmtDescribeStateSet = db.query(
 			`INSERT INTO session_describe_state (session_id, title_auto, purpose_auto, last_user_count)
@@ -868,6 +876,12 @@ export class SessionStore {
 			purposeAuto: state.purposeAuto ? 1 : 0,
 			lastUserCount: Math.max(0, Math.floor(state.lastUserCount)),
 		});
+	}
+
+	/** Newest first, for transcript indexes that never display tool output. */
+	chatRows(sid: string, before: number | undefined, n: number, users: boolean): StoredMessage[] {
+		const rows = this.stmtChatRows.all({ sid, before: before ?? Number.MAX_SAFE_INTEGER, n, users: users ? 1 : 0 }) as MessageRow[];
+		return rows.map(toStored);
 	}
 
 	messages(sessionId: string, opts: { after?: number; limit?: number; tail?: number; before?: number; wholeTurn?: boolean; deferToolText?: boolean } = {}): StoredMessage[] {

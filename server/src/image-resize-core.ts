@@ -3,6 +3,8 @@
  * is meant to be called from a worker (see image-resize.ts); the decode/resize/encode steps take seconds for big photos.
  */
 
+import { sniffImage } from "./shared/image-header.ts";
+
 export interface ResizeLimits {
 	maxWidth: number;
 	maxHeight: number;
@@ -134,6 +136,35 @@ function hasTransparency(img: PhotonImage): boolean {
  * smaller than the original bytes.
  */
 export async function previewToFit(input: Uint8Array, maxDim: number, jpegQuality = 82): Promise<PreviewResult | null> {
+	// Native JPEG decoding can subsample before allocating the full image. For PNG, resize first:
+	// only the small raster needs to cross into WASM to check for real (not just declared) alpha.
+	const info = sniffImage(input);
+	if (typeof Bun.Image === "function" && (info?.mimeType === "image/jpeg" || info?.mimeType === "image/png")) {
+		try {
+			const pipeline = new Bun.Image(input, { maxPixels: 64_000_000 })
+				.resize(maxDim, maxDim, { fit: "inside", withoutEnlargement: true });
+			if (info.mimeType === "image/jpeg") {
+				const bytes = await pipeline.jpeg({ quality: jpegQuality }).bytes();
+				return bytes.length < input.length ? { bytes, mimeType: "image/jpeg" } : null;
+			}
+			if (info.width && info.height && Math.max(info.width, info.height) > maxDim) {
+				const png = await pipeline.png({ compressionLevel: 1 }).bytes();
+				const photon = await loadPhoton();
+				if (!photon) return null;
+				const tile = photon.PhotonImage.new_from_byteslice(png);
+				try {
+					const transparent = hasTransparency(tile);
+					const bytes = transparent ? png : tile.get_bytes_jpeg(jpegQuality);
+					return bytes.length < input.length ? { bytes, mimeType: transparent ? "image/png" : "image/jpeg" } : null;
+				} finally {
+					tile.free();
+				}
+			}
+		} catch (error) {
+			if ((error as { code?: string }).code === "ERR_IMAGE_TOO_MANY_PIXELS") return null;
+			// Fall through for formats the native decoder could not read.
+		}
+	}
 	const photon = await loadPhoton();
 	if (!photon) return null;
 	let raw: PhotonImage | undefined;

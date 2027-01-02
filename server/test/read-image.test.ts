@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as photon from "@silvia-odwyer/photon-node";
 import { isUnsupportedPicture, sniffImage } from "../src/image-file.ts";
-import { exifOrientation, resizeToFit } from "../src/image-resize-core.ts";
+import { exifOrientation, previewToFit, resizeToFit } from "../src/image-resize-core.ts";
 import { buildTools } from "../src/tools.ts";
 
 // 1x1 PNG
@@ -161,6 +161,15 @@ describe("resizeToFit", () => {
 });
 
 describe("exifOrientation", () => {
+	test("JPEG previews fit the oriented image and never enlarge the original", async () => {
+		const src = withOrientation(photonJpeg(640, 320), 6);
+		const tile = await previewToFit(src, 160);
+		expect(sniffImage(tile!.bytes)).toEqual({ mimeType: "image/jpeg", width: 80, height: 160 });
+		const full = await previewToFit(src, 1024);
+		expect(sniffImage(full!.bytes)).toEqual({ mimeType: "image/jpeg", width: 320, height: 640 });
+		expect(await previewToFit(jpeg(8000, 9000), 160)).toBeNull();
+	});
+
 	test("reads the tag from a JPEG and defaults to 1", () => {
 		expect(exifOrientation(withOrientation(photonJpeg(8, 8), 6))).toBe(6);
 		expect(exifOrientation(withOrientation(photonJpeg(8, 8), 3))).toBe(3);
