@@ -74,3 +74,14 @@ test("expensive short blocks slow down only until a cheap parse or cancellation"
 	frame(116);
 	expect(seen).toEqual(["a", "c", "d", "e", "next"]);
 });
+
+test("identical streamed snapshots do not request another paint, including after a real empty frame", () => {
+	const seen: string[] = [];
+	const stream = markdownFrames(text => seen.push(text));
+	stream.push("a", 1); frame(0);
+	stream.push("a", 1); expect(pending.size).toBe(0);
+	stream.push("", 0); frame(40);
+	stream.push("", 0); expect(pending.size).toBe(0);
+	stream.cancel(); stream.push("", 0); frame(80);
+	expect(seen).toEqual(["a", "", ""]);
+});

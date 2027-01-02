@@ -208,7 +208,7 @@ function toolRunFrom(m: Extract<AgentMessage, { role: "toolResult" }>): ToolRun 
 
 /**
  * Messages fetched when a conversation opens, and per step when scrolling back. The first page is about two screens (a
- * page reaches back to the prompt of the reply it starts in, so it is never cut mid-turn): drawing 40 long replies with
+ * cold open fetches the tail first and completes a split turn in the background): drawing 40 long replies with
  * their code blocks held the main thread for ~450ms on a slow CPU before the first frame. The older page is fetched
  * right after and put in front once the reader nears the top (or at once when the list does not fill the view).
  */
@@ -638,10 +638,12 @@ export class ChatState {
 	}
 
 	/** Fetch the page before the oldest loaded message and put it in front. */
+	completeHead = $state(false);
 	private loadingPage?: Promise<void>;
 	loadEarlier(beforeInsert?: () => void): Promise<void> {
 		if (this.loadingEarlier && this.loadingPage) return this.loadingPage;
 		if (!this.hasEarlier || this.syncing) return Promise.resolve();
+		this.completeHead = false;
 		return this.loadingPage = this.insertEarlier(beforeInsert);
 	}
 	private async insertEarlier(beforeInsert?: () => void): Promise<void> {
@@ -790,6 +792,8 @@ export class ChatState {
 		// view jump on every return, then grow again once the older page came back.
 		const loaded = this.ready && this.lastSeq >= 0 ? this.lastSeq - this.firstSeq + 1 : 0;
 		const want = Math.min(MAX_RELOAD, Math.max(options?.readingDepth ?? 0, loaded + FIRST_PAGE));
+		const tailFirst = !this.ready && !options?.readingDepth && !options?.firstPrompt;
+		this.completeHead = false;
 		this.loading?.abort();
 		this.entriesLoad?.abort();
 		const ctl = (this.loading = new AbortController());
@@ -800,7 +804,7 @@ export class ChatState {
 			// reaches this chat; retries, old servers and raced creations take the normal path.
 			const seed = options?.firstPrompt && !this.ready ? options.bootstrap : undefined;
 			const [msgs, detail]: [StoredMessage[], SessionDetail] = seed?.id === this.id && seed.chat && !seed.closed && !seed.status.running && !seed.status.compacting && !seed.status.queued
-				? [[], seed] : await Promise.all([api.tailMessages(this.id, want), api.getSession(this.id, "chat")]);
+				? [[], seed] : await Promise.all([api.tailMessages(this.id, want, undefined, !tailFirst), api.getSession(this.id, "chat")]);
 			if (token !== this.token) return;
 			// The count and questions share a snapshot. On older servers fetch only if needed;
 			// newer live requests and answers are already buffered for replay below.
@@ -885,11 +889,21 @@ export class ChatState {
 				!st.running && !st.compacting && st.pendingQuestions === 0 && Array.isArray(st.followUpSuggestions)
 					? st.followUpSuggestions.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
 					: [];
+			// Set before ready, including for a hover prefetch. A completed unread
+			// conversation must wait for its question before restoring its position.
+			this.completeHead = tailFirst && msgs.length === want && this.hasEarlier && msgs[0]?.message.role !== "user";
 			this.ready = true;
 			this.loadedAt = Date.now();
 			this.clearAhead();
 			fetched = true;
-			setTimeout(() => { if (token === this.token) this.prefetchEarlier(); }, 0);
+			// A long tool loop can extend a 12-row request by another 1,000 rows.
+			// Paint the latest response first, then join the missing prompt through the
+			// normal earlier-page path, with its rewind, reconnect and overlap guards.
+			const start = this.firstSeq, pageToken = this.earlierToken;
+			setTimeout(() => {
+				if (token !== this.token || pageToken !== this.earlierToken || this.firstSeq !== start || this.window || this.earlierFailed) return;
+				this.prefetchEarlier();
+			}, 0);
 			// A run ending during this load already started a newer checkpoint read.
 			if (checkpointRevision === this.checkpointsToken) {
 				if (detail.chat?.hasCheckpoints !== false) void this.loadCheckpoints();
@@ -1301,7 +1315,7 @@ export class ChatState {
 		// Invalidate earlier-page prefetch cache & in-flight pagination generation without invalidating `load()`'s token.
 		this.earlierToken++;
 		this.clearAhead();
-		this.loadingEarlier = false;
+		this.loadingEarlier = this.completeHead = false;
 		this.earlierFailed = false;
 		let minSeq: number | null = null;
 		for (const item of this.items) {

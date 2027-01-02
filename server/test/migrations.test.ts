@@ -6,6 +6,17 @@ const schema = (db: ReturnType<typeof openDb>) => JSON.stringify((db.query("SELE
 	.map((o) => (o.type === "table" ? { type: o.type, name: o.name, columns: (db.query(`PRAGMA table_info(${o.name})`).all() as { name: string; type: string; notnull: number; dflt_value: unknown; pk: number }[]).map(({ name, type, notnull, dflt_value, pk }) => ({ name, type, notnull, dflt_value, pk })).sort((a, b) => a.name.localeCompare(b.name)) } : o)));
 
 describe("migrations", () => {
+	test("filtered paging and open children use their existing and new indexes", () => {
+		const db = openDb(":memory:");
+		try {
+			const plan = (query: string) => JSON.stringify(db.query(`EXPLAIN QUERY PLAN ${query}`).all());
+			const page = "SELECT * FROM sessions WHERE (updated_at,id) < (100,'z') AND closed=0 ORDER BY updated_at DESC, id DESC LIMIT 25";
+			expect(plan(page)).toContain("sessions_closed");
+			expect(plan(page)).not.toContain("TEMP B-TREE");
+			expect(plan("SELECT * FROM sessions WHERE listed_under='p' AND closed=0")).toContain("sessions_open_children");
+		} finally { db.close(); }
+	});
+
 	test("both intermediate schemas preserve local opt-outs when reconciled", () => {
 		const db = openDb(":memory:");
 		const step = MIGRATIONS[62]; // v63 reconciles the two v62 layouts.
@@ -34,7 +45,7 @@ describe("migrations", () => {
 
 	test("v64 -> v65 keeps every session and lists none under another", () => {
 		const db = openDb(":memory:");
-		db.exec("ALTER TABLE sessions DROP COLUMN listed_under");
+		db.exec("DROP INDEX sessions_open_children; ALTER TABLE sessions DROP COLUMN listed_under");
 		db.query("INSERT INTO sessions (id, title, name, cwd, provider, model, thinking_level, system_prompt, tools, parent_id, created_at, updated_at) VALUES ('k', 't', 'A1', '/', 'p', 'm', 'off', '', '[]', 'gone', 1, 1)").run();
 		const step = MIGRATIONS[64];
 		if (typeof step !== "function") throw new Error("Missing listed_under migration");

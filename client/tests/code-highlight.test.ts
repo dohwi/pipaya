@@ -1,9 +1,25 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { MAX_HIGHLIGHT_CHARS, highlightCode, languageFromPath, languageOf, onHighlightReady, preloadLanguage } from "../src/lib/code-highlight";
+import {
+	MAX_HIGHLIGHT_CHARS,
+	highlightCacheStats,
+	highlightCode,
+	languageFromPath,
+	languageOf,
+	onHighlightReady,
+	preloadLanguage,
+} from "../src/lib/code-highlight";
 
 /** Resolves on the next "a grammar finished loading" signal. */
 const ready = () => new Promise<void>((resolve) => { const off = onHighlightReady(() => { off(); resolve(); }); });
+
+async function ensure(label: string) {
+	while (highlightCode("x", label) === "wait") await ready();
+}
+
+/** A block well past the size worth caching (`code-highlight` keeps only bigger ones); `marker` changes its content. */
+const bigTs = (marker: string) =>
+	Array.from({ length: 40 }, (_, i) => `const ${marker.replace(/\W/g, "_")}${i} = "${marker} ${i}"; // filler`).join("\n");
 
 describe("languageOf", () => {
 	test("fence labels models write map to the grammar that draws them", () => {
@@ -68,6 +84,83 @@ describe("highlightCode", () => {
 		// an already loaded grammar is not fetched again: no new signal
 		preloadLanguage("go");
 		expect(highlightCode("package main", "golang")).toContain("hljs-keyword");
+	});
+});
+
+describe("highlight cache", () => {
+	test("a repeated large block is coloured once and drawn identically from the cache", async () => {
+		await ensure("ts");
+		await ensure("json");
+		const code = bigTs("hit");
+		const first = highlightCode(code, "ts")!;
+		expect(first.length).toBeGreaterThan(1024);
+		const before = { ...highlightCacheStats };
+		// the same code under three labels of one grammar is one entry, whatever the caller's spelling
+		expect(highlightCode(code, "typescript")).toBe(first);
+		expect(highlightCode(code, "TSX")).toBe(first);
+		expect(highlightCacheStats.hits - before.hits).toBe(2);
+		expect(highlightCacheStats.misses - before.misses).toBe(0);
+		// the same code under another grammar is another entry: the key is per grammar
+		expect(highlightCode(code, "json")).not.toBe(first);
+	});
+
+	test("small blocks, oversized blocks and unknown labels are never kept", async () => {
+		await ensure("ts");
+		const before = { ...highlightCacheStats };
+		// too small to be worth keeping: colouring it again is cheaper than the lookup
+		expect(highlightCode("const a = 1;", "ts")).toContain("hljs-keyword");
+		expect(highlightCode("const a = 1;", "ts")).toContain("hljs-keyword");
+		// too big for one pass, and a label with no grammar: both plain, nothing to keep
+		expect(highlightCode(`[${"1,".repeat(MAX_HIGHLIGHT_CHARS)}1]`, "json")).toBeNull();
+		expect(highlightCode("a < b", "nope")).toBeNull();
+		expect(highlightCacheStats.hits).toBe(before.hits);
+		expect(highlightCacheStats.misses).toBe(before.misses);
+	});
+
+	test("a block still waiting for its grammar is not kept", async () => {
+		const before = { ...highlightCacheStats };
+		const code = bigTs("waiting");
+		const done = ready();
+		// python is not loaded yet: the block waits, and is drawn again in colour once the grammar is there
+		expect(highlightCode(code, "python3")).toBe("wait");
+		expect(highlightCode(code, "py")).toBe("wait");
+		expect(highlightCacheStats.hits).toBe(before.hits);
+		expect(highlightCacheStats.misses).toBe(before.misses);
+		await done;
+		// once the grammar is there the same block is coloured, drawn again rather than served from a cached wait
+		const coloured = highlightCode(code, "python");
+		expect(coloured).not.toBeNull();
+		expect(coloured).not.toBe("wait");
+	});
+
+	test("the cache keeps a bounded number of entries, letting the oldest go", async () => {
+		await ensure("rust");
+		const first = bigTs("evict-first");
+		const html = highlightCode(first, "rust")!;
+		// 39 other large blocks push the first one out of the bound
+		for (let i = 0; i < 39; i++) highlightCode(bigTs(`evict-${i}`), "rust");
+		const before = { ...highlightCacheStats };
+		highlightCode(bigTs("evict-38"), "rust");
+		expect(highlightCacheStats.hits).toBe(before.hits + 1); // the newest block is still there
+		const after = { ...highlightCacheStats };
+		expect(highlightCode(first, "rust")).toBe(html); // the oldest went: coloured again, drawn the same
+		expect(highlightCacheStats.hits).toBe(after.hits);
+		expect(highlightCacheStats.misses).toBe(after.misses + 1);
+	});
+
+	test("a grammar that arrives empties the cache, so embedded highlighting is redone", async () => {
+		await ensure("markdown");
+		// `xml` is not loaded yet, so the HTML in this block stays plain text
+		const code = bigTs("embed") + "\n\n<div><span>embedded</span></div>";
+		const plain = highlightCode(code, "markdown")!;
+		expect(plain).toContain("&lt;div&gt;");
+		const before = { ...highlightCacheStats };
+		await ensure("xml");
+		// after `xml` loads the same block is coloured again, not served from the cache
+		const coloured = highlightCode(code, "markdown")!;
+		expect(highlightCacheStats.misses).toBe(before.misses + 1);
+		expect(coloured).not.toBe(plain);
+		expect(coloured).toContain('class="hljs-tag"');
 	});
 });
 

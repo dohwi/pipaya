@@ -304,6 +304,52 @@ describe("paged transcript", () => {
 		return stored(Math.max(0, end - n), end);
 	};
 	const settle = () => new Promise((r) => setTimeout(r, 5));
+	test("a cold open paints the latest part first, then restores the split reply without duplicating the tail", async () => {
+		const calls: boolean[] = [];
+		const older = Promise.withResolvers<unknown[]>();
+		const { chat } = setup({ tailMessages: async (_id: string, n: number, before?: number, whole = true) => {
+			calls.push(whole);
+			if (before !== undefined) return older.promise;
+			if (whole) return stored(0, 112);
+			return stored(112 - n, 112).map(row => ({ ...row, message: { role: "assistant", content: [], timestamp: 1, stopReason: "stop" } }));
+		} });
+		await chat.load();
+		expect(chat.historyStart).toBe(100);
+		expect(chat.completeHead).toBe(true); // synchronous with ready, even when an unread chat was prefetched
+		expect(chat.historyTail).toBe(111);
+		await settle();
+		expect(calls).toEqual([false, true]);
+		expect(chat.completeHead).toBe(true);
+		const offsets: number[] = [];
+		const pending = chat.loadEarlier(() => offsets.push(chat.historyStart));
+		older.resolve(stored(0, 100));
+		await pending;
+		expect(offsets).toEqual([100]);
+		expect(chat.completeHead).toBe(false);
+		expect(chat.items).toHaveLength(112);
+		expect(chat.historyStart).toBe(0);
+		await chat.load();
+		expect(calls).toEqual([false, true, true]);
+	});
+	test("a failed split head releases unread restore, allows retry and ignores stale prefetch", async () => {
+		let calls = 0;
+		const { chat } = setup({ tailMessages: async (_id: string, n: number, before?: number) => {
+			if (before === undefined) return stored(112 - n, 112).map(row => ({ ...row, message: { role: "assistant", content: [], timestamp: 1 } }));
+			if (++calls === 1) throw Error("offline");
+			return stored(0, 100);
+		} });
+		const opening = chat.load();
+		chat.showLatestPrompt = true;
+		await opening;
+		expect(chat.completeHead).toBe(true);
+		await chat.loadEarlier();
+		await settle();
+		expect(chat.earlierFailed).toBe(true);
+		expect(chat.completeHead || chat.loadingEarlier).toBe(false);
+		expect(calls).toBe(1);
+		await chat.loadEarlier();
+		expect(chat.historyStart).toBe(0);
+	});
 	test("opens on the newest page and loads earlier ones in front", async () => {
 		const calls: (number | undefined)[] = [];
 		const { chat } = setup({ tailMessages: server(calls) });

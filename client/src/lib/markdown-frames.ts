@@ -3,7 +3,7 @@
  * An incoming chunk updates the pending frame rather than restarting a debounce timer. */
 export function markdownFrames(paint: (text: string) => void) {
 	let pending: number | undefined;
-	let latest = "";
+	let latest: string | undefined;
 	let lastAt = -Infinity;
 	let interval = 0;
 	let measured = 0;
@@ -15,7 +15,7 @@ export function markdownFrames(paint: (text: string) => void) {
 		}
 		pending = undefined;
 		lastAt = now;
-		paint(latest);
+		paint(latest!);
 	}
 	return {
 		// Dense or irregular blocks can be expensive even when short. Leave room for input
@@ -24,6 +24,7 @@ export function markdownFrames(paint: (text: string) => void) {
 			measured = ms >= 16 ? 50 : ms >= 8 ? 1000 / 30 : 0;
 		},
 		push(text: string, tailChars: number) {
+			if (latest === text) return;
 			latest = text;
 			interval = tailChars >= 12_000 ? 50 : tailChars >= 4_000 ? 1000 / 30 : 0;
 			pending ??= requestAnimationFrame(draw);
@@ -31,7 +32,7 @@ export function markdownFrames(paint: (text: string) => void) {
 		cancel() {
 			if (pending !== undefined) cancelAnimationFrame(pending);
 			pending = undefined;
-			latest = "";
+			latest = undefined;
 			measured = 0;
 			lastAt = -Infinity;
 		},
