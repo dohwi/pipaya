@@ -837,6 +837,13 @@ export class SessionStore {
 		return row && typeof row.s === "number" ? row.s : undefined;
 	}
 
+	matchesFork(source: string, fork: string, through: number): boolean {
+		// parent_id alone also describes peers and handoffs; require the actual copied prefix.
+		return !!this.messageRoleAt(source, through) && !this.db.query(`SELECT 1 FROM messages m
+			LEFT JOIN messages f ON f.session_id = ? AND f.seq = m.seq
+			WHERE m.session_id = ? AND m.seq <= ? AND (f.seq IS NULL OR f.data != m.data) LIMIT 1`).get(fork, source, through);
+	}
+
 	messageRoleAt(sessionId: string, seq: number): string | null {
 		const row = this.stmtMessageRoleAt.get({ sid: sessionId, seq }) as { role: string } | null;
 		return row ? row.role : null;

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { SERVER_SETTINGS_TOOL, type SettingsOps } from "./server-settings-tool.ts";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message, type SimpleStreamOptions } from "@earendil-works/pi-ai";
@@ -2154,6 +2155,24 @@ export class SessionManager {
 		const live = this.live.get(id);
 		if (live && (live.running || live.pendingPrompt || live.compacting || live.deferred?.length)) return false;
 		return true;
+	}
+
+	/** Only remove an unchanged, idle original after the client has opened its persisted copy. */
+	deleteForkSource(id: string, { forkId, atSeq, revision }: { forkId: string; atSeq: number; revision: number }): void {
+		const source = this.get(id), fork = this.get(forkId);
+		// Tool output paths in copied messages still point at the original session.
+		const spill = this.spillDir(id);
+		if (spill && existsSync(spill)) throw conflict("source has local tool output");
+		if (source.closed || source.scheduled || this.adminBusy(id) || this.scheduler?.list(id).length || this.queueDrafts.head(id) ||
+			this.inbox.has(id) || this.store.historyRevision(id) !== revision) throw conflict("source changed or is in use");
+		if (!isDeepStrictEqual(source.tools, fork.tools) || !isDeepStrictEqual(source.toolOverrides, fork.toolOverrides) ||
+			source.cwd !== fork.cwd || source.systemPrompt !== fork.systemPrompt || source.provider !== fork.provider ||
+			source.model !== fork.model || source.thinkingLevel !== fork.thinkingLevel || source.serviceTier !== fork.serviceTier) {
+			throw conflict("source and fork settings differ");
+		}
+		if (forkId === id || fork.closed || fork.parentId !== id || this.store.nextSeq(forkId) !== atSeq + 1 ||
+			this.store.historyRevision(forkId) !== 1 || !this.store.matchesFork(id, forkId, atSeq)) throw conflict("fork changed or is incomplete");
+		this.delete(id);
 	}
 
 	delete(id: string): void {

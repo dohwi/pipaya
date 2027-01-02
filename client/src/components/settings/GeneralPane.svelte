@@ -254,7 +254,9 @@
 	.accent-picker {
 		display: flex;
 		flex-wrap: wrap;
-		max-width: 100%;
+		/* The last 24px disc sits 6px inside its 36px hit box. */
+		margin-right: -6px;
+		max-width: calc(100% + 6px);
 	}
 	.accent-picker label {
 		position: relative;
@@ -272,9 +274,14 @@
 			flex-basis: max-content;
 		}
 		.accent-picker[role="group"] {
-			margin-left: 0;
+			/* Align both end discs when the palette fills its own line. */
+			margin-left: -6px;
+			max-width: calc(100% + 12px);
+			display: grid;
+			width: 252px;
+			grid-template-columns: repeat(auto-fit, minmax(min(32px, 100%), 1fr));
 		}
-		.accent-picker label { width: 32px; }
+		.accent-picker > :is(label, :global(.custom-accent)) { width: 100%; }
 	}
 	@media (pointer: coarse), (max-width: 640px) {
 		.accent-picker label {

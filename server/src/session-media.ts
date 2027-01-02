@@ -137,6 +137,7 @@ export class SessionMedia {
 	private readonly maxGenEntries: number;
 	/** Monotonic counter per session; incremented on delete so in-flight captures never resurrect a deleted folder. */
 	private readonly gen = new Map<string, number>();
+	private readonly forkChecks = new Map<string, symbol>();
 	private readonly inflight = new Map<string, Promise<void>>();
 
 	constructor(
@@ -164,6 +165,7 @@ export class SessionMedia {
 		const paths = extractAssistantImagePaths(text);
 		if (!paths.length) return;
 		const startGen = this.gen.get(sessionId) ?? 0;
+		this.forkChecks.delete(sessionId);
 		const jobs = paths.map((p) => this.captureOne(sessionId, dir, dirs, p, startGen));
 		await Promise.allSettled(jobs);
 	}
@@ -274,6 +276,38 @@ export class SessionMedia {
 		return match ? join(dir, match) : null;
 	}
 
+	/** The event-driven copy can still be running when the branch opens. Never discard the only archived copy. */
+	async forkReady(fromId: string, toId: string, onReady?: () => void): Promise<boolean> {
+		const src = this.sessionDir(fromId), dst = this.sessionDir(toId);
+		if (!src || !dst || fromId === toId) return false;
+		const pending = () => [...this.inflight.keys()].some(key => key.startsWith(`${fromId}\0`) || key.startsWith(`${toId}\0`));
+		if (pending()) return false;
+		const check = Symbol();
+		this.forkChecks.set(fromId, check);
+		this.forkChecks.set(toId, check);
+		try {
+			let files: string[] = [];
+			try { files = await readdir(src); }
+			catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false; }
+			for (const name of files) {
+				if (name.startsWith(".") || name.endsWith(".tmp")) continue;
+				const a = join(src, name), b = join(dst, name);
+				try {
+					const [left, right] = await Promise.all([stat(a), stat(b)]);
+					if (!left.isFile() || !right.isFile() || left.size !== right.size) return false;
+					if (left.ino && left.dev === right.dev && left.ino === right.ino) continue;
+					if (left.size > this.maxStoredBytes || !(await readFile(a)).equals(await readFile(b))) return false;
+				} catch { return false; }
+			}
+			// Replacing a snapshot while reading invalidates the check, even if the capture already finished.
+			if (pending() || this.forkChecks.get(fromId) !== check || this.forkChecks.get(toId) !== check) return false;
+			onReady?.();
+			return true;
+		} finally {
+			for (const id of [fromId, toId]) if (this.forkChecks.get(id) === check) this.forkChecks.delete(id);
+		}
+	}
+
 	/** Copy (hardlink when possible) a session's snapshots to a forked session. */
 	async fork(fromId: string, toId: string): Promise<void> {
 		const srcDir = this.sessionDir(fromId);
@@ -296,7 +330,14 @@ export class SessionMedia {
 			try {
 				await link(src, dst);
 			} catch {
-				await copyFile(src, dst).catch(() => {});
+				// forkReady must not mistake a partially written fallback copy for a finished snapshot.
+				const tmp = join(dstDir, `.${randomUUID()}.tmp`);
+				try {
+					await copyFile(src, tmp);
+					await rename(tmp, dst);
+				} catch {
+					await unlink(tmp).catch(() => {});
+				}
 			}
 		}
 		if (!this.stillLive(toId, startGen)) {
@@ -306,6 +347,7 @@ export class SessionMedia {
 
 	/** Delete all archived snapshots for a deleted session. */
 	async delete(sessionId: string): Promise<void> {
+		this.forkChecks.delete(sessionId);
 		this.gen.set(sessionId, (this.gen.get(sessionId) ?? 0) + 1);
 		if (this.gen.size > this.maxGenEntries) {
 			for (const id of this.gen.keys()) {

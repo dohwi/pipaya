@@ -332,6 +332,11 @@
 		opacity: 0;
 		cursor: inherit;
 	}
+	/* the input fills the label and draws no ring of its own (app.css), so the label shows where the keyboard is */
+	.drop:has(input:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
 	.drop :global(svg) {
 		width: 24px;
 		height: 24px;

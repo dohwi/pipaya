@@ -173,6 +173,8 @@ export interface SendingState {
 type LaunchFocus = { server: string | null; focus: string | null; peek: PeekTarget | null };
 type PendingLaunch = { link: ServerLink; seq?: number; edit?: boolean; reclaim?: () => void };
 
+type ForkRemoval = { snapshot: SessionDetail["forkSource"]; tail: number; unchanged: () => boolean };
+
 class AppStore {
   servers = $state<Server[]>(loadServers());
   serverId = $state<string | null>(null);
@@ -5199,14 +5201,62 @@ class AppStore {
     }
   }
 
+  /** All interactive forks ask first, including a rewrite of the very first message (no fork POST). */
+  requestFork(id: string, seq?: number, rewrite?: string) {
+    const link = this.link;
+    if (!link || this.ui.forkConfirm || this.forkState(id, seq ?? 0)) return;
+    const chat = this.chatOf(id);
+    const tail = chat?.historyTail;
+    const edits = chat?.historyEdits;
+    const canDelete = !this.conversation && !(rewrite !== undefined && !seq) && tail !== undefined && tail >= 0 && this.canDeleteForkSource(id);
+    // Pin the revision before showing the destructive option, not after the click.
+    let snapshot: SessionDetail["forkSource"];
+    let request = {
+      rewrite: rewrite !== undefined,
+      // Rewriting the first message only opens a local draft, not a persisted branch.
+      canDelete: false,
+      apply: (deleteSource = false) => {
+        if (this.ui.forkConfirm !== request) return;
+        this.ui.forkConfirm = null;
+        if (this.link !== link || !this.session(id)) return;
+        const removeSource = deleteSource && request.canDelete && tail !== undefined
+          ? { snapshot, tail, unchanged: () => this.chatOf(id) === chat && chat?.historyTail === tail && chat?.historyEdits === edits && this.canDeleteForkSource(id) }
+          : undefined;
+        if (rewrite !== undefined && seq !== undefined) void this.branchEdit(id, seq, rewrite, removeSource);
+        else void this.fork(id, seq, undefined, removeSource);
+      },
+    };
+    this.ui.forkConfirm = request;
+    // The non-destructive action is available immediately. Never offer deletion before pinning the source.
+    if (canDelete) void link.api.getSession(id).then(detail => {
+      if (this.ui.forkConfirm !== request || this.link !== link || !detail.forkSource || detail.forkSource.tail !== tail ||
+          this.chatOf(id) !== chat || chat?.historyTail !== tail || chat?.historyEdits !== edits || !this.canDeleteForkSource(id)) return;
+      snapshot = detail.forkSource;
+      request = { ...request, canDelete: true };
+      this.ui.forkConfirm = request;
+    }, () => {});
+  }
+
+  private canDeleteForkSource(id: string) {
+    const chat = this.chatOf(id);
+    const s = this.session(id);
+    const sid = this.serverId;
+    return !!sid && !!s && !s.closed && !s.scheduled && !this.isSending(id) && !inWindow(sid, id) &&
+      !chat?.running && !chat?.compacting && !chat?.hasLocalInput && !chat?.queued.length &&
+      !hasDraft(id, sid) && !freshDraft(draftStorageKey(sid, id)) && !freshDraft(id);
+  }
+
   /** Branch `id` into a new chat holding the history up to and including `atSeq`. */
-  async fork(id: string, atSeq?: number, onOpened?: () => void): Promise<boolean> {
+  async fork(id: string, atSeq?: number, onOpened?: () => void, removal?: ForkRemoval): Promise<boolean> {
     const link = this.link;
     if (!link) return false;
     const sid = link.id;
     const task = this.beginLaunch(link, `fork:${id}`, t("분기 중…"), { id, seq: atSeq, edit: !!onOpened });
     if (!task) return false;
     try {
+      // Never fall back to an unconditional DELETE, including on servers without the revision guard.
+      const source = removal && removal.unchanged() ? removal.snapshot : undefined;
+      if (removal && !task.current()) return false;
       const s = await link.api.forkSession(id, atSeq);
       if (this.links[sid] !== link) return false;
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
@@ -5221,6 +5271,28 @@ class AppStore {
       if (this.activeId === s.id) onOpened?.();
       await Promise.all([saving, opening]);
       if (this.link !== link || this.activeId !== s.id) return true;
+      if (removal) {
+        const through = atSeq ?? removal.tail;
+        const branch = this.chatOf(s.id);
+        if (source?.tail === removal.tail && s.parentId === id && s.id !== id && branch?.ready && !branch.loadError &&
+          branch.historyTail === through && removal.unchanged()) {
+          try {
+            await link.api.deleteForkSource(id, s.id, through, source.revision);
+            // The normal session_deleted event handles cleanup across all devices.
+            if (this.link === link) this.toast(t("분기하고 원래 대화를 삭제했습니다"), "ok", s.id);
+            return true;
+          } catch (e) {
+            this.probeIfNetwork(link, e);
+            if (this.link !== link) return true;
+            if (!(e instanceof ApiError) || !e.status || e.status >= 500 || e.status === 408) {
+              this.toast(t("새 대화로 분기했지만 원래 대화의 삭제 여부를 확인하지 못했습니다"), "error", s.id);
+              return true;
+            }
+          }
+        }
+        this.toast(t("새 대화로 분기했지만 원래 대화는 유지했습니다"), "info", s.id);
+        return true;
+      }
       this.toast(t("새 대화로 분기했습니다"), "ok", s.id, {
         label: t("원래 대화로"),
         run: () => void this.openAnyOn(sid, id),
@@ -5236,12 +5308,12 @@ class AppStore {
   }
 
   /** Branch from just before the user message at `seq` and put its text back in the input to rewrite. */
-  async branchEdit(id: string, seq: number, text: string) {
+  async branchEdit(id: string, seq: number, text: string, removal?: ForkRemoval) {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
     if (this.forkState(id, seq, true)) return;
     // Handed over as the branch opens: after a later await the user may be in another chat or on another server.
     const fill = () => { this.prefill = text; };
-    if (seq > 0) await this.fork(id, seq - 1, fill);
+    if (seq > 0) await this.fork(id, seq - 1, fill, removal);
     else {
       this.newChat();
       fill();

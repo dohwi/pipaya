@@ -91,6 +91,7 @@ export class UiOverlayState {
   sessionsFilter = $state<{ cwd?: string } | null>(null);
   /** Open the directory picker. */
   dirPicker = $state(false);
+  forkConfirm = $state.raw<{ rewrite: boolean; canDelete: boolean; apply: (deleteSource?: boolean) => void } | null>(null);
   homeChange = $state.raw<{ title: string; cwd: string; activeDir: string; apply: () => void } | null>(null);
   /** Custom folder picker opened for a specific server/callback (`null` = closed). */
   customDirPicker = $state.raw<DirPickerSpec | null>(null);
@@ -207,6 +208,7 @@ export class UiOverlayState {
     this.goalDialog = null;
     this.dirPicker = false;
     this.customDirPicker = null;
+    this.forkConfirm = null;
     this.homeChange = null;
     this.serverForm = null;
     this.rewindDialog = null;

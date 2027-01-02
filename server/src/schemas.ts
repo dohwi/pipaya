@@ -474,6 +474,7 @@ const WorkdirChange = Type.Object({
 	id: Type.Integer(), seq: Type.Integer(), from: Type.String(), to: Type.String(), back: Type.Boolean(), at: Type.Integer(),
 });
 const detailFields = {
+	forkSource: Type.Optional(Type.Object({ revision: Type.Integer(), tail: Type.Integer() })),
 	settingsChanges: Type.Optional(Type.Array(SettingsChange)),
 	workdirChanges: Type.Optional(Type.Array(WorkdirChange)),
 	status: SessionStatus, usage: Usage,

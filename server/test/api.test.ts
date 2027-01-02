@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
@@ -578,6 +578,51 @@ describe("sessions", () => {
 		const idleSteer = await api("POST", `/sessions/${id}/messages`, { text: "x", mode: "steer" });
 		expect(idleSteer.status).toBe(409);
 		expect((await api("POST", `/sessions/${id}/messages`, { text: "" })).status).toBe(400);
+	});
+
+	test("deleting after a fork requires the exact idle source and its intact, open copy", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id;
+		await api("POST", `/sessions/${id}/messages`, { text: "first" });
+		await untilIdle(id);
+		const { revision, tail } = (await api("GET", `/sessions/${id}`)).json.forkSource;
+		expect(tail).toBe(1);
+		const forkId = (await api("POST", `/sessions/${id}/fork`, { atSeq: 0 })).json.id;
+		const path = `/sessions/${id}/delete-after-fork`;
+		const body = { forkId, revision, atSeq: 0 };
+		expect((await api("POST", path, body, {})).status).toBe(401);
+		expect((await api("POST", path, body, { ...auth, [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
+		expect((await api("POST", path, { ...body, revision: revision - 1 })).status).toBe(409);
+		expect((await api("POST", path, { ...body, atSeq: 1 })).status).toBe(409);
+		expect((await api("POST", path, { ...body, forkId: id })).status).toBe(409);
+		expect((await api("GET", `/sessions/${id}`)).status).toBe(200);
+		const spill = join(dir, "tmp", "spill", id);
+		mkdirSync(spill, { recursive: true });
+		writeFileSync(join(spill, "tool.txt"), "full output");
+		expect((await api("POST", path, body)).status).toBe(409);
+		expect((await api("GET", `/sessions/${id}`)).status).toBe(200);
+		rmSync(spill, { recursive: true });
+		expect((await api("POST", path, body)).status).toBe(204);
+		expect((await api("GET", `/sessions/${id}`)).status).toBe(404);
+		expect((await api("GET", `/sessions/${forkId}/messages`)).json.messages).toHaveLength(1);
+	});
+
+	test("a changed source or a missing fork never deletes the original", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id;
+		await api("POST", `/sessions/${id}/messages`, { text: "first" });
+		await untilIdle(id);
+		const { revision, tail } = (await api("GET", `/sessions/${id}`)).json.forkSource;
+		const forkId = (await api("POST", `/sessions/${id}/fork`, { atSeq: tail })).json.id;
+		const path = `/sessions/${id}/delete-after-fork`;
+		const body = { forkId, revision, atSeq: tail };
+		expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { peer: false } })).status).toBe(200);
+		expect((await api("POST", path, body)).status).toBe(409);
+		expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: {} })).status).toBe(200);
+		await api("POST", `/sessions/${id}/messages`, { text: "newer" });
+		await untilIdle(id);
+		expect((await api("POST", path, body)).status).toBe(409);
+		await api("DELETE", `/sessions/${forkId}`);
+		expect((await api("POST", path, body)).status).toBe(404);
+		expect((await api("GET", `/sessions/${id}/messages`)).json.messages).toHaveLength(4);
 	});
 
 	test("patch, fork and delete", async () => {

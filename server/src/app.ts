@@ -629,7 +629,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerSeedRoutes(server, { dataDir: cfg.dataDir, db, bus });
 	const providerLogins = registerProviderRoutes(server, { db, registry, credentials, configuration, bus, extensionCallerOf, providerLimits });
 	teardown.onClose(() => providerLogins.close());
+	const sessionMedia = new SessionMedia(join(cfg.dataDir, "session-media"), (id) => store.get(id) !== undefined);
 	registerSessionRoutes(server, {
+		sessionMedia,
 		sessions,
 		store,
 		unread,
@@ -838,7 +840,6 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	registerFsRoutes(server, () => configuration.defaultWorkdir(), cfg.restrictWorkspace ? cfg.workspaceRoot : undefined);
 	const sessionDirs = (id: string) => { const r = store.get(id); return r ? [...new Set([workDirOf(r), r.cwd])] : undefined; };
-	const sessionMedia = new SessionMedia(join(cfg.dataDir, "session-media"), (id) => store.get(id) !== undefined);
 	void sessionMedia.sweepOrphans().catch(() => {});
 	bus.subscribe((e) => {
 		if (e.type === "message_end" && e.sessionId) {

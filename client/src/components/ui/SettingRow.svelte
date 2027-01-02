@@ -84,6 +84,16 @@
 		overflow-wrap: anywhere;
 		padding-block: 4px;
 	}
+	@media (pointer: coarse) {
+		.row > :global(.sel:not(.cell) > .trigger),
+		.row > :global(.numfield),
+		.row > :global(.seg:not(.scale) > button) { min-height: 44px; }
+		/* Keep the editable field and dropdown separate, including the trigger's 1px border. */
+		.row > :global(.sel:not(.cell) > .trigger.edit) { padding: 0 0 0 8px; gap: 0; }
+		.row > :global(.sel .edit > input),
+		.row > :global(.sel .edit > .chev) { min-height: 44px; }
+		.row > :global(.sel .edit > .chev) { width: 44px; }
+	}
 	@container setting (max-width: 320px) {
 		.row > :global(.seg:not(.scale) > button) { padding-inline: 4px; }
 	}

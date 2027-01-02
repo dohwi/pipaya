@@ -4,7 +4,7 @@
 
 	/**
 	 * One card row of a list dialog (a skill, an MCP server, a subagent role, a schedule, an extension command):
-	 * an optional leading slot (e.g. a large ItemIcon), the identity block (title + optional single-line sub, clickable
+	 * an optional leading slot (e.g. a large ItemIcon), the identity block (title + optional sub, clickable
 	 * when `onopen` is given), optional trailing actions, an optional trailing control (a Switch) at the far right,
 	 * and full-width detail lines underneath.
 	 *
@@ -12,7 +12,7 @@
 	 *  onopen   turns the lead and identity area into a button with a trailing chevron to open the item's detail/edit view
 	 *  listKey  stable key of the opener for listDetail (when the list is replaced by the detail)
 	 *  title    the first line: the name followed by facts or state (wraps on a narrow screen)
-	 *  sub      optional single-line subtitle under the title, sharing the leading icon's height (20 + 4 + 16 = 40px)
+	 *  sub      subtitle under the title; wrap under the opener on narrow switch rows
 	 *  actions  trailing buttons on the header row, right-aligned (last row on a phone)
 	 *  trail    far-right control (a Switch); stays on the header row on desktop and phone alike
 	 *  off      fades the identity text (a switched-off item)
@@ -206,6 +206,33 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Long summaries and addresses can also exceed a wide pane. Allow them to wrap in place. */
+	.item.clickable.has-lead.has-trail:not(.act) .sub {
+		white-space: normal;
+		overflow-wrap: anywhere;
+		word-break: keep-all;
+		text-overflow: clip;
+	}
+	/* On narrow cards, borrow the icon and chevron columns but never the switch's hit area. */
+	.item.clickable.has-lead.has-trail:not(.act) { container: identity / inline-size; }
+	@container identity (max-width: 480px) {
+		.expand {
+			grid-column: 1;
+			grid-row: 1 / span 2;
+			display: grid;
+			grid-template-rows: subgrid; /* centre the switch on the header, even for a multi-line name */
+			grid-template-columns: auto minmax(0, 1fr) auto;
+			row-gap: 0;
+		}
+		.expand .ident { display: contents; }
+		.expand .chev { grid-area: 1 / 3; }
+		.expand .line { grid-area: 1 / 2; }
+		.expand .sub {
+			grid-column: 1 / -1;
+			grid-row: 2;
+			margin-top: 4px;
+		}
 	}
 	.side {
 		display: flex;

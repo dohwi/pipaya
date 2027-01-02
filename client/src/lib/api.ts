@@ -1106,6 +1106,8 @@ export class Api {
 	/** Owner action: promote the displayed working folder, not an arbitrary path. */
 	adoptWorkdir = (id: string, expected: { cwd: string; activeDir: string | null; destination?: string }) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/home`, expected);
 	sessionWorkdirs = (id: string) => this.req<{ canMoveHome?: boolean; workdirs: { path: string; branch: string | null; home: boolean; current: boolean }[] }>("GET", `/sessions/${encodeURIComponent(id)}/workdirs`);
+	deleteForkSource = (id: string, forkId: string, atSeq: number, revision: number) =>
+		this.req<void>("POST", `/sessions/${encodeURIComponent(id)}/delete-after-fork`, { forkId, atSeq, revision });
 	deleteSession = (id: string) => this.req<void>("DELETE", `/sessions/${id}`);
 	/** Delete several at once. Ones running or waiting for the user are skipped and come back in `skipped`. */
 	deleteSessions = (ids: string[]) => this.req<{ deleted: string[]; skipped: string[] }>("POST", "/sessions/delete", { ids }, undefined, 60_000);
