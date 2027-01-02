@@ -76,6 +76,22 @@ describe("fitImagesInContext", () => {
 		expect(expected).not.toBe(imageOf(a).data);
 	});
 
+	test("a reused block follows changed limits and same-length data replacement, including omission keys", async () => {
+		const input = [msg("user", png(128, 64))];
+		const before = imageKeys(input);
+		expect(await fitImagesInContext(input)).toBe(input);
+		const smaller = await fitImagesInContext(input, { maxWidth: 64 });
+		expect(sniffImage(Buffer.from(imageOf(smaller[0]!).data, "base64"))!.width).toBe(64);
+		expect(await fitImagesInContext(input)).toBe(input);
+		const block = imageOf(input[0]!);
+		const broken = Buffer.from(block.data, "base64");
+		broken.fill(0, broken.length - 12);
+		block.data = broken.toString("base64");
+		expect(imageKeys(input)).not.toEqual(before);
+		expect(omitImages(input, new Set(before))).toBe(input);
+		expect(imageOf((await fitImagesInContext(input))[0]!)).toMatchObject({ type: "text", text: expect.stringContaining("truncated") });
+	});
+
 	test("the input messages are not mutated", async () => {
 		const input = [msg("toolResult", png(3200, 1800))];
 		const before = imageOf(input[0]!).data;

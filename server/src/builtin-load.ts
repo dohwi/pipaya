@@ -1,32 +1,9 @@
-import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import Type from "typebox";
 import { stringEnum } from "./string-enum.ts";
 import type { ToolPlanEntry } from "./tool-plan.ts";
 import { TOOL_DEFS, type ToolDef } from "./tools.ts";
-
-export const BUILTIN_LOAD = "builtin_load";
-
-// Keep coding, coordination, active goals and approval tools one call away. Only the
-// original definitions qualify: an extension can give the same name another meaning.
-const management = new Map([
-	["schedule", "scheduled prompts"],
-	["sidebar", "projects, folders, icons, tab pins"],
-	["app_settings", "device preferences and shortcuts"],
-	["server_settings", "models and server configuration"],
-	["mcp", "manage MCP servers, not their tools"],
-]);
-
-/** Receipts, not model-generated arguments. Replaying only the active prefix also
- * handles partial forks, rewind, idle eviction and compaction without a second cache. */
-export function loadedBuiltins(messages: readonly AgentMessage[]): Set<string> {
-	const active = new Set<string>();
-	for (const m of messages) {
-		if (m.role !== "toolResult" || m.toolName !== BUILTIN_LOAD || m.isError) continue;
-		const loaded = (m.details as { loaded?: unknown } | undefined)?.loaded;
-		if (Array.isArray(loaded)) for (const name of loaded) if (management.has(name)) active.add(name);
-	}
-	return active;
-}
+import { BUILTIN_LOAD, management } from "./builtin-receipts.ts";
 
 export function canLoadBuiltin(tools: AgentTool<any>[], name: string): boolean {
 	const names = tools.find(t => t.name === BUILTIN_LOAD)?.parameters?.properties?.names?.items?.enum;

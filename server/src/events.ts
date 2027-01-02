@@ -134,7 +134,7 @@ export class EventBus {
 	/** Transport-only coalescing. Preserve the first token immediately and never cross
 	 * a session, block or event boundary, including events buffered behind replay. */
 	subscribeStream(fn: Listener, sessionId?: string): () => void {
-		type Delta = { type: "text_delta" | "thinking_delta"; contentIndex: number; delta: string };
+		type Delta = { type: "text_delta" | "thinking_delta" | "toolcall_delta"; contentIndex: number; delta: string };
 		let pending: { frame: PipayaEvent; event: Delta } | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let previous: { sessionId: string | null; type: string; index: number } | undefined;
@@ -147,7 +147,7 @@ export class EventBus {
 		};
 		const off = this.subscribe(frame => {
 			const ev = frame.id === 0 && frame.type === "message_update" ? (frame.data as { event?: Delta })?.event : undefined;
-			if (!ev || (ev.type !== "text_delta" && ev.type !== "thinking_delta") || typeof ev.delta !== "string" || !Number.isInteger(ev.contentIndex)) {
+			if (!ev || (ev.type !== "text_delta" && ev.type !== "thinking_delta" && ev.type !== "toolcall_delta") || typeof ev.delta !== "string" || !Number.isInteger(ev.contentIndex)) {
 				previous = undefined;
 				flush();
 				fn(frame);

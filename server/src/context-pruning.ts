@@ -81,22 +81,25 @@ export function collapseRepeatedReads(messages: AgentMessage[]): AgentMessage[] 
 	return result ?? messages;
 }
 
-function extractSpillPath(message: AgentMessage, text: string): string | null {
-	const details = (message as { details?: unknown }).details;
-	if (details && typeof details === "object" && !Array.isArray(details)) {
-		const p = (details as { spillPath?: unknown }).spillPath;
-		if (typeof p === "string" && p.trim()) return p.trim();
-	}
-	const m = SPILL_PATH_RE.exec(text);
-	return m?.[1]?.trim() || null;
-}
+// A hot prefix can contain megabytes of already-cleared output. Cache only derived
+// strings and sizes; rebuild blocks so hook mutations cannot leak to the next turn.
+const replacements = new WeakMap<object, { text: string; path?: string; replacement: string; saved: number }>();
 
-function placeholderFor(message: AgentMessage, text: string): string {
-	const spillPath = extractSpillPath(message, text);
-	if (spillPath) {
-		return `[earlier tool result cleared (${text.length} chars); full output saved to ${spillPath}; re-read/re-run if needed]`;
-	}
-	return `[earlier tool result cleared (${text.length} chars); re-read/re-run if needed]`;
+function clearedText(block: { text: string }, details: unknown) {
+	const text = block.text;
+	const path = details && typeof details === "object" && !Array.isArray(details)
+		? (details as { spillPath?: unknown }).spillPath : undefined;
+	const spill = typeof path === "string" ? path : undefined;
+	const cached = replacements.get(block);
+	if (cached && cached.text === text && cached.path === spill) return cached;
+	const spillPath = spill?.trim() || SPILL_PATH_RE.exec(text)?.[1]?.trim();
+	const replacement = spillPath
+		? `[earlier tool result cleared (${text.length} chars); full output saved to ${spillPath}; re-read/re-run if needed]`
+		: `[earlier tool result cleared (${text.length} chars); re-read/re-run if needed]`;
+	const saved = Math.max(0, Buffer.byteLength(text, "utf8") - Buffer.byteLength(replacement, "utf8"));
+	const result = { text, path: spill, replacement, saved };
+	replacements.set(block, result);
+	return result;
 }
 
 /**
@@ -133,8 +136,8 @@ function replaceLargeTextBlocks(message: AgentMessage, minChars: number): { mess
 	const content = message.content.map((block) => {
 		if (block && block.type === "text" && typeof block.text === "string" && block.text.length >= minChars) {
 			changed = true;
-			const replacement = placeholderFor(message, block.text);
-			savedBytes += Math.max(0, Buffer.byteLength(block.text, "utf8") - Buffer.byteLength(replacement, "utf8"));
+			const { replacement, saved } = clearedText(block, message.details);
+			savedBytes += saved;
 			return { ...block, text: replacement };
 		}
 		return block;
