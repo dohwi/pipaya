@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from "svelte";
 	import { glowFade, surfaceIn, surfaceOut } from "../../lib/motion";
-	import { middle } from "../../lib/fit-text";
+	import { marqueeDuration, middle, setMarquee } from "../../lib/fit-text";
 	import { fontSpecOf, measureTextWidth, onFontsLoaded, type FontSpec } from "../../lib/text-measure";
 	import { app } from "../../lib/store.svelte";
 	import { localeTag, t } from "../../lib/i18n";
@@ -1117,19 +1117,12 @@
 		const cardEl = el.querySelector<HTMLElement>(`[data-card="${escaped}"]`);
 		if (!cardEl) return;
 		const nodes = cardEl.querySelectorAll<HTMLElement>(".fl");
-		const measured: { node: HTMLElement; over: boolean; dur: string }[] = [];
+		const measured: { node: HTMLElement; duration: string }[] = [];
 		for (const node of nodes) {
 			const mq = node.querySelector<HTMLElement>(".mq");
-			if (!mq) continue;
-			const over = node.scrollWidth > node.clientWidth + 1 || mq.offsetWidth > node.clientWidth + 1;
-			measured.push({ node, over, dur: over ? `${Math.max(6, (mq.offsetWidth + 32) / 40)}s` : "" });
+			if (mq) measured.push({ node, duration: marqueeDuration(node, mq) });
 		}
-		for (const r of measured) {
-			if (r.over) {
-				r.node.dataset.over = "";
-				r.node.style.setProperty("--mq-d", r.dur);
-			} else delete r.node.dataset.over;
-		}
+		for (const { node, duration } of measured) setMarquee(node, duration);
 	});
 
 	// ---- text ----
@@ -1193,7 +1186,7 @@
 <!-- One line of a card that may not fit: idle it ends in "…" (an id: loses its middle, `.cut`); while the card is hovered,
      one that does not fit flows by and loops back to its start (`marquee` measures it, CSS moves it). -->
 {#snippet flow(text: string, mid = false)}
-	{#if mid}<span class="cut" use:middle={text}></span>{/if}<span class="track" aria-hidden={mid ? "true" : undefined}><span class="mq">{text}</span><span class="dup" aria-hidden="true">{text}</span></span>
+	{#if mid}<span class="cut" use:middle={text}></span>{/if}<span class="mq-track" aria-hidden={mid ? "true" : undefined}><span class="mq">{text}</span><span class="dup" aria-hidden="true">{text}</span></span>
 {/snippet}
 
 <!-- A region the keyboard can reach: F fits, +/- zoom, Enter opens the selected card (a chat's quick look, Shift+Enter
@@ -2353,7 +2346,7 @@
 	}
 
 	/* ---- a line that does not fit: "…" idle, flowing by while its card is hovered ---- */
-	.fl .track {
+	.fl .mq-track {
 		display: inline;
 	}
 	.fl .dup {
@@ -2368,7 +2361,7 @@
 		overflow: hidden;
 		white-space: nowrap;
 	}
-	.fl.mid .track {
+	.fl.mid .mq-track {
 		position: absolute;
 		left: 0;
 		top: 0;
@@ -2383,27 +2376,16 @@
 		.card:hover .fl:global([data-over]) .cut {
 			display: none;
 		}
-		.card:hover .fl:global([data-over]) .track {
-			position: static;
-			display: flex;
+		.card:hover .fl:global([data-over]) .mq-track {
+			position: relative;
+			display: block;
 			width: max-content;
 			visibility: visible;
 			/* a beat on the start first, so a pointer passing over does not set every line moving */
-			animation: graph-mq var(--mq-d, 8s) linear 400ms infinite;
+			animation: mq-loop var(--mq-d, 8s) linear 400ms infinite;
 		}
-		.card:hover .fl:global([data-over]) .mq,
 		.card:hover .fl:global([data-over]) .dup {
 			display: block;
-			flex: none;
-			padding-right: 32px;
-		}
-	}
-	@keyframes graph-mq {
-		from {
-			translate: 0;
-		}
-		to {
-			translate: -50%;
 		}
 	}
 	.measure {

@@ -139,10 +139,40 @@ def check_selection(page):
     assert paint.bounding_box() == resting
     more = row.locator('.more').bounding_box()
     assert more['x'] + more['width'] < resting['x'] + resting['width']
+    # Keep the pointer on the row: the moving duplicate must not keep a shorter title scrolling.
+    track = row.locator('.title .mq-track')
+    expect(row.locator('.title .dup')).to_be_visible()
+    page.evaluate("demo.links.demo.data.sessions[0].title = '정리'")
+    expect(row.locator('.title:not([data-over])')).to_be_visible()
+    assert not track.evaluate('el => el.getAnimations().length')
+    expect(row.locator('.title .dup')).to_be_hidden()
     page.mouse.move(0, 0)
     page.evaluate("demo.activeId = 'line1'")
     expect(row).to_have_attribute('data-sidebar-tab', 'line1')
     fits()
+
+
+def check_pane_marquee(page):
+    # A moving duplicate must not change the flex budget at the overflow threshold.
+    page.evaluate("""() => {
+        const link = demo.links.demo;
+        const pane = sessionId => ({type:'pane',sessionId});
+        link.data.sessions[0].title = '디자인 시스템 문서 정리';
+        link.data.groups = [{id:'split', name:'Split', createdAt:1, updatedAt:1,
+            layout:{type:'split', dir:'row', ratio:0.65, a:pane('line0'), b:pane('line1')}}];
+        demo.activeId = 'line0';
+    }""")
+    title = page.locator('.pane.focused .bar .t')
+    expect(title).to_be_visible()
+    track = title.locator('.mq-track')
+    for _ in range(2):
+        page.evaluate('demo.links.demo.data.groups[0].layout.ratio = 0.2')
+        expect(title.locator('.dup')).to_be_visible()
+        assert track.evaluate('el => el.offsetWidth === el.querySelector(".mq").offsetWidth && el.getAnimations().length === 1')
+        page.evaluate('demo.links.demo.data.groups[0].layout.ratio = 0.65')
+        expect(title.locator('.dup')).to_be_hidden()
+        assert title.evaluate('el => !el.hasAttribute("data-over") && getComputedStyle(el).maskImage === "none"')
+        assert not track.evaluate('el => el.getAnimations().length')
 
 
 def check_guide(page):
@@ -348,6 +378,7 @@ with sync_playwright() as pw:
                 row.closest('.srv').querySelector('.srvhead').getBoundingClientRect().bottom''', arg=covered.element_handle())
             page.mouse.move(700, 50)
             check_guide(page)
+            check_pane_marquee(page)
         if viewport == 320:
             # A zoomed drawer moves status marks to the left, between the two tree axes.
             page.evaluate("""() => {

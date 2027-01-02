@@ -1772,6 +1772,21 @@ dialog[data-closing]::backdrop {
 	--mq-mask: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
 }
 
+/* Only the original label sizes the track. An in-flow copy changes the flex budget as the loop starts,
+   which can repeatedly switch overflow on and off at the fit boundary. */
+.mq-track {
+	--mq-gap: 32px;
+}
+.mq-track > .dup {
+	position: absolute;
+	left: calc(100% + var(--mq-gap));
+	top: 0;
+}
+@keyframes mq-loop {
+	from { translate: 0; }
+	to { translate: calc(-100% - var(--mq-gap)); }
+}
+
 /* The angle a running light turns at round a working card's border (graph view). Registered so it can be animated;
    without @property support the light simply stands still. */
 @property --ring-a {
