@@ -53,6 +53,12 @@ This belongs with common instructions: `before_agent_start` can replace or appen
 
 Keep the chat's stable instructions and tool schemas small. Put detailed option lists in a tool's read-only result when a read is already part of the workflow (for example `app_settings` → `show`). Separate helper calls build their own prompts: label, group, suggestion and compaction overrides replace only the editable body, not the output or untrusted-input rules. `system-prompts.ts` reuses these builders for the context inspector. A handoff uses the system model when available; snapshots and failed summaries use bounded history instead. Neither authorizes actions in the new session.
 
+### On-demand built-ins
+
+Native chats apply `builtin-load.ts` after tool selection and switches. Coding, approval, goal and coordination tools stay directly available. `builtin_load` advertises eligible management tools and records names only; the next model step gets the original definitions through the normal tool plan. It never dispatches a nested call. Explicit session overrides set to on and extension replacements stay direct. A conflicting extension name disables this optimization. CLI bridges and subagents keep their own catalogs.
+
+The context inspector and the agent use the same plan. Successful load results in the retained transcript determine visibility, so a fork, rewind or compaction keeps only the loads in its remaining history. Tool switches and normal dispatch checks still apply. Remote MCP discovery is independent.
+
 ## Events
 
 `EventBus.publish()` (`server/src/events.ts`) is the only way to tell clients something.

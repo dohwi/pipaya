@@ -62,6 +62,7 @@ import type { MessageNote } from "./extensions/types.ts";
 import { IMAGE_TOOL, imageTool, type ImageModelSettings } from "./image-generation.ts";
 import { fitImagesInContext, imageKeys, omitImages, omittableImageKeys } from "./image-guard.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "./tool-images.ts";
+import { BUILTIN_LOAD, canLoadBuiltin, loadedBuiltins, nativeLoadout } from "./builtin-load.ts";
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, limitOf, loadSubagents, StallWatch, SUBAGENT_NAME, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
@@ -1383,7 +1384,7 @@ export class SessionManager {
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
 		const renderedMcpGuides = this.currentMcpGuides(id, snapshot ? snapshot : base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
-		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
+		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id, record.provider);
 		const policy = this.questionGuidance(id, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
 		const { readFiles, historyBytes } = this.store.contextHistory(id, record.cwd, opts.includeBreakdown !== false);
 		const breakdown = historyBytes !== undefined
@@ -1432,7 +1433,7 @@ export class SessionManager {
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
 		const renderedMcpGuides = this.currentMcpGuides(undefined, base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
-		const toolSpecs = this.toolSpecs(tools, cwd, "preview");
+		const toolSpecs = this.toolSpecs(tools, cwd, "preview", selection?.provider);
 		const policy = this.questionGuidance(undefined, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
 		return {
 			...base,
@@ -1834,9 +1835,16 @@ export class SessionManager {
 				});
 				resetContextPruneState(live.pruneState);
 				this.guidedMcpServers.delete(id);
+				const loadedBefore = loadedBuiltins(live.agent.state.messages);
 				const head = live.agent.state.messages[0];
 				const projected = this.projectedMessages(id);
 				live.agent.state.messages = head?.role === "system" ? [head, ...projected] : projected;
+				// Refresh only if compaction removed a receipt. A pre-prompt or recovery
+				// compaction can run before the next loop (no prepareNextTurn hook yet).
+				if (loadedBefore.size && loadedBuiltins(projected).size < loadedBefore.size) {
+					live.toolsDirty = true;
+					this.retargetTools(id);
+				}
 				live.lastActive = Date.now();
 				const context = this.contextUsage(id) ?? { tokens: null, contextWindow: model.contextWindow };
 				const outcome: CompactionOutcome = { tokensBefore: before, context, model: target };
@@ -1888,7 +1896,7 @@ export class SessionManager {
 	 * Between the turns of one run (a long task of many tool calls never passes `autoCompact`, which only runs before a
 	 * prompt): compact when the context has reached the threshold and hand the loop the shortened transcript.
 	 */
-	private async compactMidRun(id: string, tools: AgentTool<any>[] | undefined): Promise<{ context: { messages: AgentMessage[]; tools?: AgentTool<any>[] } } | undefined> {
+	private async compactMidRun(id: string): Promise<{ context: { messages: AgentMessage[]; tools?: AgentTool<any>[] } } | undefined> {
 		const settings = this.compactionFor(id);
 		if (!settings?.auto) return undefined;
 		const usage = this.effectiveContextUsage(id);
@@ -1901,7 +1909,7 @@ export class SessionManager {
 			await this.compact(id, undefined, "threshold");
 		} catch { return undefined; } // compact() already published why; the run goes on with the full context
 		const live = this.live.get(id);
-		return live ? { context: { messages: live.agent.state.messages.slice(), tools } } : undefined;
+		return live ? { context: { messages: live.agent.state.messages.slice(), tools: live.agent.state.tools } } : undefined;
 	}
 
 	async configureSession(id: string, input: Omit<SessionPatch, "toolOverrides"> & { toolOverrides?: Record<string, boolean | null> }, ownerEdit = false): Promise<SessionRecord> {
@@ -4159,7 +4167,7 @@ export class SessionManager {
 				systemPrompt: buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides),
 				model,
 				thinkingLevel: clampThinkingLevel(record.thinkingLevel, model),
-				tools: this.sessionTools(record.id, snapshot.tools, workDirOf(record), readTracker),
+				tools: this.sessionTools(record.id, snapshot.tools, workDirOf(record), readTracker, history),
 				messages: history,
 			},
 			streamFn: async (m, ctx, opts) => {
@@ -4188,10 +4196,13 @@ export class SessionManager {
 				return questionNotices.has(message) ? !skipQuestionNotice(message) : undefined;
 			},
 			prepareNextTurnWithContext: async (turn) => {
-				const out = await this.compactMidRun(record.id, turn.context.tools);
+				const out = await this.compactMidRun(record.id);
+				if (turn.toolResults.some(r => r.toolName === BUILTIN_LOAD && !r.isError)) live.toolsDirty = true;
 				const tools = this.retargetTools(record.id);
 				return tools ? { ...out, context: { messages: out?.context.messages ?? turn.context.messages, tools } } : out;
 			},
+			missingToolError: ({ name }) => canLoadBuiltin(live.agent.state.tools, name)
+				? `Load ${name} with ${BUILTIN_LOAD} before calling it.` : `Tool ${name} not found`,
 			beforeToolCall: async (c, signal) => {
 				// Preserve tool-call/result pairing but never start a new batch after exhaustion.
 				if (this.exhausted(record.id, live.tokenBudget)) return { block: true, reason: BUDGET_REACHED };
@@ -4542,10 +4553,10 @@ export class SessionManager {
 	private readonly fileTargets = new WeakMap<object, string>();
 
 	/** The tools a session's agent gets; tools the user switched off in the settings are left out. */
-	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>) {
+	private sessionTools(id: string, names: string[], cwd: string, readTracker?: Map<string, ReadTrackEntry>, history?: AgentMessage[]) {
 		const ctx = this.toolContext(id, readTracker, cwd);
-		const enabled = enabledTools(this.toolPlan(names, id));
-		const defs = this.sessionToolDefs(id, names);
+		const { plan, defs } = this.nativeTools(names, id, history);
+		const enabled = enabledTools(plan);
 		if (enabled.includes("read") && defs.read === TOOL_DEFS.read) ctx.fileTarget = (args, path) => this.fileTargets.set(args, path);
 		return buildTools(enabled, cwd, [], ctx, defs);
 	}
@@ -4620,8 +4631,7 @@ export class SessionManager {
 		} finally { bridgeDone(details); }
 	}
 
-	private toolPlan(names: string[], sessionId?: string) {
-		const { disabled, pinned } = this.toolChoices(sessionId);
+	private toolPlan(names: string[], sessionId?: string, { disabled, pinned } = this.toolChoices(sessionId)) {
 		const mcpNames = this.mcp?.isDeferred()
 			? [MCP_SEARCH_TOOL, ...this.sessionMcpSelection(sessionId ?? "preview", names)]
 			: this.mcp?.toolNames() ?? [];
@@ -4645,8 +4655,20 @@ export class SessionManager {
 		});
 	}
 
-	private toolSpecs(names: string[], cwd: string, sessionId = "preview"): ContextTool[] {
-		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId, names), cwd, { ...this.toolContext("preview", undefined, cwd), peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer") });
+	private nativeTools(names: string[], id: string, history = this.live.get(id)?.agent.state.messages) {
+		const choices = this.toolChoices(id);
+		// A cold context preview needs only the loader receipts, not the entire transcript.
+		const messages = history ?? (id === "preview" ? [] : this.store.toolResults(id, BUILTIN_LOAD, this.store.latestCompaction(id)?.uptoSeq).map(m => m.message));
+		const active = loadedBuiltins(messages);
+		for (const name of choices.pinned) active.add(name);
+		return nativeLoadout(this.toolPlan(names, id, choices), this.sessionToolDefs(id, names), active);
+	}
+
+	private toolSpecs(names: string[], cwd: string, sessionId: string, provider?: string): ContextTool[] {
+		const { plan, defs } = isAcpProvider(provider)
+			? { plan: this.toolPlan(names, sessionId), defs: this.sessionToolDefs(sessionId, names) }
+			: this.nativeTools(names, sessionId);
+		return describeTools(plan, defs, cwd, { ...this.toolContext("preview", undefined, cwd), peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer") });
 	}
 
 	private spillDir(sessionId: string): string | undefined {
@@ -5656,9 +5678,11 @@ export class SessionManager {
 		}
 		const currentRev = this.mcp?.catalogRevision ?? 0;
 		const schemaChanged = this.extensionToolsChanged.delete(live) || currentRev !== (this.mcpCatalogRevisions.get(live) ?? 0);
-		const defs = this.sessionToolDefs(sessionId, snap.tools);
-		const nextNames = enabledTools(this.toolPlan(snap.tools, sessionId)).filter((n) => Boolean(defs[n]));
-		if (!schemaChanged && prevNames.length === nextNames.length && prevNames.every((n, i) => n === nextNames[i])) return undefined;
+		const { plan, defs } = this.nativeTools(snap.tools, sessionId);
+		const nextNames = enabledTools(plan).filter((n) => Boolean(defs[n]));
+		// A switch can change the loader's enum without changing the exposed tool names.
+		const catalogChanged = defs[BUILTIN_LOAD]?.description !== live.agent.state.tools.find(t => t.name === BUILTIN_LOAD)?.description;
+		if (!schemaChanged && !catalogChanged && prevNames.length === nextNames.length && prevNames.every((n, i) => n === nextNames[i])) return undefined;
 		const tools = this.sessionTools(sessionId, snap.tools, live.toolsDir, live.readTracker);
 		this.mcpCatalogRevisions.set(live, currentRev);
 		live.agent.state.tools = tools;

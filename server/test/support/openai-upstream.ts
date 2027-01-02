@@ -55,7 +55,7 @@ const textOf = (content: unknown): string => {
 /** `tools`: several calls in one assistant message (sibling calls); `tool` is the single-call shorthand. */
 export type Plan = { text: string; thought?: string; tool?: { name: string; args: string }; tools?: { name: string; args: string }[]; cut?: boolean };
 
-function plan(messages: any[]): Plan {
+function plan(messages: any[], tools: any[]): Plan {
 	const last = messages[messages.length - 1];
 	const input = textOf(last?.content);
 	if (last?.role === "tool") {
@@ -64,6 +64,12 @@ function plan(messages: any[]): Plan {
 			.flatMap((m) => m.tool_calls)
 			.find((c: any) => c.id === last.tool_call_id);
 		const name = call?.function?.name ?? last.name ?? "tool";
+		// Follow the advertised load protocol once, just as a model would. Never retry a rejected load.
+		if (name === "builtin_load" && input.startsWith("Requested for next step:")) {
+			const user = messages.findLast(m => m.role === "user");
+			const target = /^!(\w+)\s/.exec(textOf(user?.content))?.[1];
+			if (target && target !== name && tools.some(t => t.function?.name === target)) return plan([user], tools);
+		}
 		return { text: `Tool ${name} finished:\n${input.slice(0, 500)}` };
 	}
 	if (input === "!thought") return { text: "Thought complete", thought: Array.from({ length: 80 }, (_, i) => `Step ${i + 1}`).join("\n\n") };
@@ -76,6 +82,10 @@ function plan(messages: any[]): Plan {
 		const [, name, rest] = m as unknown as [string, string, string];
 		try {
 			const args = name === "bash" && !rest.trimStart().startsWith("{") ? { command: rest } : JSON.parse(rest);
+			const catalog = tools.find(t => t.function?.name === "builtin_load")?.function.parameters?.properties?.names?.items?.enum;
+			if (!tools.some(t => t.function?.name === name) && catalog?.includes(name)) {
+				return { text: "", tool: { name: "builtin_load", args: JSON.stringify({ names: [name] }) } };
+			}
 			return { text: `Running ${name}…`, tool: { name, args: JSON.stringify(args) } };
 		} catch {
 			return { text: `Could not parse tool arguments: ${rest}` };
@@ -125,7 +135,7 @@ export function startEchoUpstream(respond?: (body: any) => Plan | Response | und
 			if (drop) dropped.add(dropText);
 			const response = await respond?.(body);
 			if (response instanceof Response) return response;
-			const frames = chunks(response ?? plan(body.messages ?? []), `call_echo_${++calls}`);
+			const frames = chunks(response ?? plan(body.messages ?? [], body.tools ?? []), `call_echo_${++calls}`);
 			let cancelled = false;
 			const enc = new TextEncoder();
 			return new Response(new ReadableStream({

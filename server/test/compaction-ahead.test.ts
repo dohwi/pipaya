@@ -233,7 +233,7 @@ describe("a summary prepared ahead", () => {
 		const extra = { role: "user", content: chars(40_000), timestamp: Date.now() } as any;
 		store().appendMessage(id, live.nextSeq++, extra);
 		live.agent.state.messages = [...live.agent.state.messages, extra];
-		const out = await inner().compactMidRun(id, []);
+		const out = await inner().compactMidRun(id);
 		expect(JSON.stringify(out.context.messages)).toContain("SUMMARY");
 		expect(summaries(before)).toHaveLength(0);
 	});
