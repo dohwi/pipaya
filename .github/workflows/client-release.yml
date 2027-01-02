@@ -415,6 +415,7 @@ jobs:
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           BASE: https://github.com/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}
+          RELEASE_NOTES: ${{ needs.validate.outputs.notes }}
         run: |
           # Re-running just the publish job must reproduce the exact manifest bytes.
           COMMIT_EPOCH="$(git show -s --format=%ct HEAD)"
@@ -435,6 +436,8 @@ jobs:
               "darwin-aarch64": {"signature": sig(f"{product}-macos-arm64.app.tar.gz"), "url": f"{base}/{product}-macos-arm64.app.tar.gz"},
           }
           manifest = {"version": os.environ["VERSION"].removeprefix("v"), "pub_date": datetime.fromtimestamp(int(os.environ["COMMIT_EPOCH"]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "platforms": platforms}
+          # The wiki can reuse the exact bilingual snapshot bundled in all three clients.
+          manifest["releaseNotes"] = json.loads(os.environ["RELEASE_NOTES"])
           Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
       # Immutable per attempt; never included in the *-release download pattern.

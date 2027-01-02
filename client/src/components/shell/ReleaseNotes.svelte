@@ -59,13 +59,10 @@
 {#if notes && open}
 	<Modal title={t("달라진 점")} sub="v{updater.current}" subMono sheet={false} onclose={close}>
 		<DialogBody>
-			{#if notes.highlights?.length || notes.subjects?.length}
+			{#if notes.highlights.length}
 				<ul>
-					{#each notes.highlights ?? [] as item}
+					{#each notes.highlights as item}
 						<li>{getLang() === "ko" ? item.ko : item.en}</li>
-					{/each}
-					{#each notes.subjects ?? [] as subject}
-						<li lang="en">{subject}</li>
 					{/each}
 				</ul>
 			{:else}

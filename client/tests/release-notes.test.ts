@@ -64,7 +64,7 @@ describe("release notes decision", () => {
 });
 
 const base = "1".repeat(40), sha = "2".repeat(40);
-function snapshot(tag: string, previous?: typeof highlights, head = sha) {
+function snapshot(tag: string, previous?: typeof highlights, head = sha, messages: string[] = []) {
 	const git = { getRef({ ref }: { ref: string }) {
 		expect(ref).toBe(`tags/${tag}`);
 		return { data: { object: { sha: base } } };
@@ -77,7 +77,7 @@ function snapshot(tag: string, previous?: typeof highlights, head = sha) {
 		},
 		compareCommitsWithBasehead({ basehead }: { basehead: string }) {
 			expect(basehead).toBe(`${base}...${sha}`);
-			const commits = ["docs: internal", "fix(chat): wrap text (#92)\n\nbody", "feat: offline notes"].map(message => ({ commit: { message } }));
+			const commits = messages.map(message => ({ commit: { message } }));
 			return { data: { commits } };
 		},
 	};
@@ -96,13 +96,37 @@ test("each channel compares against its own previous build, including before not
 	expect(canary.highlights).toEqual([highlights[0]]);
 });
 
-test("unannotated builds use only change subjects, not bodies, and distinguish rebuilds", async () => {
-	expect((await snapshot("canary", highlights)).subjects).toEqual(["offline notes", "wrap text"]);
+test("both channels generate paired summaries without leaking commit text", async () => {
+	const messages = ["docs: internal", "fix(chat): wrap text (#92)\n\nbody", "feat: offline notes", "fix(chat): other fix", "perf(notifications): faster"];
+	for (const channel of ["canary", "latest"]) {
+		const notes = await snapshot(channel, highlights, sha, messages);
+		expect(notes).toEqual({ base, sha, highlights: [
+			{ ko: "알림 성능을 개선했습니다.", en: "Improved performance in notifications." },
+			{ ko: "대화 화면에서 발생하던 오류를 수정했습니다.", en: "Fixed issues in chat." },
+			{ ko: "앱에 새 기능을 추가했습니다.", en: "Added new features to the app." },
+		] });
+		expect(readReleaseNotes(JSON.stringify(notes))).toEqual(notes);
+	}
+});
+
+test("unknown areas stay generic, duplicate changes collapse and the list is capped", async () => {
+	const messages = ["revert(private): detail", "revert(constructor): detail"];
+	const notes = await snapshot("canary", highlights, sha, messages);
+	expect(notes.highlights).toEqual([{ ko: "앱의 최근 변경을 되돌렸습니다.", en: "Reverted a recent change to the app." }]);
+	const many = ["chat", "files", "mobile", "settings", "sidebar", "preview", "server", "composer", "notifications"];
+	expect((await snapshot("canary", highlights, sha, many.map(area => `fix(${area}): detail`))).highlights).toHaveLength(8);
+});
+
+test("docs-only builds and rebuilds use the dialog’s localized messages", async () => {
+	expect(await snapshot("latest", highlights, sha, ["docs: example"])).toEqual({ base, sha, highlights: [] });
 	expect(await snapshot("canary", highlights, base)).toEqual({ base, sha: base, highlights: [] });
 });
 
-test("ignore absent or malformed input instead of breaking startup", () => {
-	for (const value of [undefined, "{", "null", JSON.stringify({ base, sha: "../other" }), JSON.stringify({ base, sha, subjects: [1] })]) {
+test("ignore absent, malformed and single-language snapshots", () => {
+	for (const value of [undefined, "{", "null", JSON.stringify({ base, sha: "../other", highlights }), JSON.stringify({ base, sha, subjects: ["English"] })]) {
 		expect(readReleaseNotes(value)).toBeNull();
+	}
+	for (const item of [null, { ko: "한글" }, { en: "Only English" }, { ko: " ", en: "English" }, { ko: "한글", en: 1 }]) {
+		expect(readReleaseNotes(JSON.stringify({ base, sha, highlights: [item] }))).toBeNull();
 	}
 });
