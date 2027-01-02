@@ -955,7 +955,7 @@
 	<nav class="list" bind:this={listEl} bind:clientHeight={listHeight} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: SLIDE_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
 		{#if range > 0 && travel > 0}
 			<div class="scroll-anchor" aria-hidden="true">
-				<div class="scroll-track" style:height="{listHeight}px" onpointerdown={dragThumb} onpointermove={dragThumb}>
+				<div class="scroll-track" role="presentation" style:height="{listHeight}px" onpointerdown={dragThumb} onpointermove={dragThumb}>
 					<div class="scroll-thumb" style:height="{thumbHeight}px" style:top="{thumbTop}px"></div>
 				</div>
 			</div>
