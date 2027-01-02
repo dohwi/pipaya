@@ -25,6 +25,7 @@ describe("Api message readers omit inline tool images", () => {
 		await api.messages("s1");
 		await api.messages("s1", 0);
 		await api.tailMessages("s1", 12);
+		await api.tailMessages("s1", 12, undefined, false);
 		await api.tailMessages("s1", 100, 0);
 		await api.recentMessages("s1", 6);
 		await api.messagesAfter("s1", 0, 50);
@@ -33,6 +34,7 @@ describe("Api message readers omit inline tool images", () => {
 			"/sessions/s1/messages?limit=5000&omitToolImages=true",
 			"/sessions/s1/messages?limit=5000&omitToolImages=true&after=0",
 			"/sessions/s1/messages?limit=5000&tail=12&turn=true&omitToolImages=true&deferToolText=true",
+			"/sessions/s1/messages?limit=5000&tail=12&omitToolImages=true&deferToolText=true",
 			"/sessions/s1/messages?limit=5000&tail=100&turn=true&omitToolImages=true&deferToolText=true&before=0",
 			"/sessions/s1/messages?tail=6&omitToolImages=true",
 			"/sessions/s1/messages?after=0&limit=50&omitToolImages=true",

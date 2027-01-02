@@ -149,7 +149,7 @@
 		let before = -1;
 		await page.loadEarlier(() => {
 			// Browser anchoring and our correction must not both move the view: ours alone, by exactly the height added.
-			if (!scroller || view !== page) return;
+			if (!scroller || view !== page || chat.showLatestPrompt) return;
 			before = scroller.scrollHeight;
 			scroller.style.overflowAnchor = "none";
 		});
@@ -162,11 +162,13 @@
 		scroller.style.overflowAnchor = stuck ? "none" : "auto";
 	}
 
-	// A short transcript that does not fill the view has nothing to scroll: fetch the older page right away.
+	// Finish a split cold-open reply through the same scroll anchor as a manual prepend.
+	// A short transcript that does not fill the view has nothing to scroll either.
 	$effect(() => {
 		if (!chat.ready || sk.showing || chat.loadingNewer || !view.hasEarlier || view.loadingEarlier || view.earlierFailed || !scroller) return; // after a failure the retry button waits for the reader
+		const page = view, complete = page.completeHead;
 		void tick().then(() => {
-			if (scroller && scroller.scrollHeight <= scroller.clientHeight + 40) void loadEarlier();
+			if (scroller && view === page && ((complete && page.completeHead) || scroller.scrollHeight <= scroller.clientHeight + 40)) void loadEarlier();
 		});
 	});
 
@@ -359,6 +361,9 @@
 			untrack(() => chat.returnToLatest());
 			return;
 		}
+		// A prefetched tail can become the active unread chat mid-request. Do not
+		// consume showLatestPrompt until its question has arrived (or paging failed).
+		if (completed && !view.earlierFailed && (view.completeHead || view.loadingEarlier)) return;
 		if (firstOpen || completed) untrack(() => restore(completed));
 	});
 

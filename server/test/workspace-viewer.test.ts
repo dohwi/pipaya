@@ -72,6 +72,23 @@ afterEach(() => {
 	}
 });
 
+test("workspace search and git metadata are shared in flight, never after completion", async () => {
+	const dir = await initRepo();
+	const { app, db } = await setupServer(dir);
+	const tree = (q: string) => app.inject({ method: "GET", url: `/sessions/s1/workspace/tree?q=${q}` });
+	try {
+		const [a, b] = await Promise.all([tree("readme"), tree("readme")]);
+		expect(a.statusCode).toBe(200);
+		expect(b.json()).toEqual(a.json());
+		expect(a.json().entries.map((v: any) => v.name)).toEqual(["README.md"]);
+		writeFileSync(join(dir, "readme2.txt"), "more");
+		await git(dir, ["checkout", "-b", "second"]);
+		const next = (await tree("readme")).json();
+		expect(next.branch).toBe("second");
+		expect(next.entries).toHaveLength(2);
+	} finally { await app.close(); db.close(); }
+});
+
 describe("workspace viewer helpers", () => {
 	test("blocks path traversal and parses +++ / --- code lines inside hunks", () => {
 		const dir = mkTempDir("pipaya-wv-safe-");

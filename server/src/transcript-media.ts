@@ -74,25 +74,29 @@ export function mediaOf(row: { seq: number; role: string; message: unknown }): T
 }
 
 /** Newest message first. A message is never split over two pages, and a page reads a bounded number of rows. */
-async function pageTranscript<T>(store: SessionStore, id: string, before: number | undefined, itemsOf: (row: { seq: number; role: string; message: unknown }) => T[], cancelled: () => boolean) {
+async function pageTranscript<T>(store: SessionStore, id: string, before: number | undefined, users: boolean, itemsOf: (row: { seq: number; role: string; message: unknown }) => T[], cancelled: () => boolean) {
 	const items: T[] = [];
 	let cursor = before;
+	let yieldAt = performance.now() + 4;
 	for (let page = 0; page < 32 && !cancelled(); page++) {
-		const rows = store.messages(id, { tail: 16, before: cursor });
-		for (const row of rows.reverse()) {
+		const rows = store.chatRows(id, cursor, 16, users);
+		for (const row of rows) {
 			cursor = row.seq;
 			items.push(...itemsOf(row));
 			if (items.length >= PAGE_ITEMS) return { items, before: cursor || null };
 		}
 		if (rows.length < 16 || !cursor) return { items, before: null };
-		await Bun.sleep(0);
+		if (performance.now() >= yieldAt) {
+			await Bun.sleep(0);
+			yieldAt = performance.now() + 4;
+		}
 	}
 	return { items, before: cursor ?? null };
 }
 
 /** The pictures and videos a conversation shows, newest message first. */
 export const transcriptMedia = (store: SessionStore, id: string, before?: number, cancelled = () => false) =>
-	pageTranscript<TranscriptMedia>(store, id, before, mediaOf, cancelled);
+	pageTranscript<TranscriptMedia>(store, id, before, true, mediaOf, cancelled);
 
 /** The files and folders one reply links to, in display order. Nothing is read from disk. */
 export function resultsOf(row: { seq: number; role: string; message: unknown }): TranscriptResult[] {
@@ -117,7 +121,7 @@ export function resultsOf(row: { seq: number; role: string; message: unknown }):
 
 /** The files and folders a conversation links to, newest message first, paged like `transcriptMedia`. */
 export const transcriptResults = (store: SessionStore, id: string, before?: number, cancelled = () => false) =>
-	pageTranscript<TranscriptResult>(store, id, before, resultsOf, cancelled);
+	pageTranscript<TranscriptResult>(store, id, before, false, resultsOf, cancelled);
 
 /** Bytes of the `index`-th inline image of a user message. */
 export function transcriptImage(store: SessionStore, id: string, seq: number, index: number): { bytes: Buffer; mimeType: string } | null {

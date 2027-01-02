@@ -100,22 +100,35 @@ function dirOf(members: Member[], pinned?: string): string {
 	return best;
 }
 
-/**
- * The conversation `s` is listed under: up the `listedUnder` chain to the top one, so there is only ever one level.
- * `own` conversations (pinned, or in a split tab) were placed by the user: they are listed as they are, and hold what is under them.
- */
-function hostOf(s: Session, byId: ReadonlyMap<string, Member>, own: (id: string) => boolean): Session | null {
-	if (own(s.id)) return null;
-	const seen = new Set([s.id]);
-	let cur = s;
-	while (cur.listedUnder && (cur === s || !own(cur.id))) {
-		if (seen.has(cur.listedUnder)) return null;
-		const next = byId.get(cur.listedUnder);
-		if (!next) break;
-		seen.add(next.id);
-		cur = next as Session;
-	}
-	return cur === s ? null : cur;
+/** Flatten a parent chain once per sidebar build. A missing parent ends the chain;
+ * a cycle has no host. A pinned/grouped conversation is a root even if it has a parent. */
+function hostIndex(byId: ReadonlyMap<string, Member>, own: (id: string) => boolean) {
+	const memo = new Map<Session, Session | null>();
+	return (start: Session) => {
+		if (own(start.id)) return null;
+		if (memo.has(start)) {
+			const host = memo.get(start)!;
+			return host === start ? null : host;
+		}
+		const path: Session[] = [];
+		const seen = new Set<string>();
+		let root: Session | null = start;
+		// A raced list and insert can contain two different rows for the same id.
+		// Such a row is not canonical: its cycle detection depends on its own path.
+		const canonical = byId.get(start.id) === start;
+		while (root && !own(root.id)) {
+			if (canonical && memo.has(root)) { root = memo.get(root)!; break; }
+			path.push(root);
+			seen.add(root.id);
+			if (!root.listedUnder) break;
+			if (seen.has(root.listedUnder)) { root = null; break; }
+			const parent = byId.get(root.listedUnder) as Session | undefined;
+			if (!parent) break;
+			root = parent;
+		}
+		if (canonical) for (const row of path) memo.set(row, root);
+		return root === start ? null : root;
+	};
 }
 
 /**
@@ -149,8 +162,9 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 	const lone = regular.filter((s) => !grouped.has(s.id) && match(s));
 	const loneIds = new Set(lone.map((s) => s.id));
 	const under = new Map<string, string>();
+	const hostOf = hostIndex(byId, (id) => pinnedTabs.has(id) || grouped.has(id));
 	for (const s of lone) {
-		const host = s.listedUnder ? hostOf(s, byId, (id) => pinnedTabs.has(id) || grouped.has(id)) : null;
+		const host = s.listedUnder ? hostOf(s) : null;
 		const tab = host && (groupTab.get(host.id) ?? (loneIds.has(host.id) ? host.id : undefined));
 		if (tab) under.set(s.id, tab);
 	}
@@ -176,7 +190,10 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 	const nested = new Map<string, Tab[]>();
 	for (const { tab } of listed) {
 		const on = under.get(tab.id);
-		if (on) nested.set(on, [...(nested.get(on) ?? []), tab]);
+		if (!on) continue;
+		const children = nested.get(on);
+		if (children) children.push(tab);
+		else nested.set(on, [tab]);
 	}
 	for (const x of listed) {
 		if (under.has(x.tab.id)) continue;

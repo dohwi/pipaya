@@ -225,7 +225,7 @@
 				<span class="cwd mono" data-tip={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 				{:else}
 				{#snippet label()}{#if tag}<span class="who mono" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
-				<span class="t" use:marquee={`${tag?.text ?? ""}${session ? sessionTitle(session.title) : ""}`}><span class="track"><span class="mq">{@render label()}</span><span class="dup" aria-hidden="true">{@render label()}</span></span></span>
+				<span class="t" use:marquee={`${tag?.text ?? ""}${session ? sessionTitle(session.title) : ""}`}><span class="mq-track"><span class="mq">{@render label()}</span><span class="dup" aria-hidden="true">{@render label()}</span></span></span>
 				{#if session}<span class="cwd mono" data-tip={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
 				{/if}
 			</span>
@@ -440,7 +440,7 @@
 		font-weight: 700;
 	}
 	/* a title that does not fit flows by while the pane is focused, looping back to its start */
-	.t .track {
+	.t .mq-track {
 		display: inline;
 	}
 	.t .dup {
@@ -452,28 +452,18 @@
 			-webkit-mask-image: var(--mq-mask);
 			mask-image: var(--mq-mask);
 		}
-		.focused .t:global([data-over]) .track {
-			display: flex;
+		.focused .t:global([data-over]) .mq-track {
+			position: relative;
+			display: block;
 			width: max-content;
-			animation: mq var(--mq-d, 8s) linear infinite;
+			animation: mq-loop var(--mq-d, 8s) linear infinite;
 		}
-		.focused .t:global([data-over]) .mq,
 		.focused .t:global([data-over]) .dup {
 			display: block;
-			flex: none;
-			padding-right: 32px;
-		}
-	}
-	@keyframes mq {
-		from {
-			translate: 0;
-		}
-		to {
-			translate: -50%;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.t:global([data-over]) .track {
+		.t:global([data-over]) .mq-track {
 			animation: none !important;
 		}
 	}

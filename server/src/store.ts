@@ -162,6 +162,12 @@ export interface UsageTotals {
 	turns: number;
 }
 
+// Preview rows preserve the tool name, call id and details. COALESCE short-circuits
+// before SQLite reads any overflow pages of m.data. Never use this for full output.
+const previewJoin = `LEFT JOIN tool_previews p ON m.role = 'toolResult' AND p.session_id = m.session_id AND p.seq = m.seq`;
+const previewRows = `SELECT m.seq, m.role, COALESCE(p.data, m.data) AS data, m.created_at, p.bytes
+	FROM messages m ${previewJoin} WHERE m.session_id = $sid`;
+
 const usageSums = (col: string, base: string, cost: string, main = false) => {
 	const n = (path: string) => `COALESCE(SUM(COALESCE(json_extract(${col}, '${path}'), 0)), 0)`;
 	// Old ACP messages put a context gauge in totalTokens with all usage components zero.
@@ -221,6 +227,7 @@ export class SessionStore {
 	private stmtUserMessageCount: Statement;
 	private stmtFirstUserMessage: Statement;
 	private stmtRecentUserMessages: Statement;
+	private stmtChatRows: Statement;
 	private stmtDescribeStateGet: Statement;
 	private stmtDescribeStateSet: Statement;
 	private stmtLatestCompaction: Statement;
@@ -251,12 +258,8 @@ export class SessionStore {
 		this.stmtMessageRoleAt = db.query("SELECT role FROM messages WHERE session_id = $sid AND seq = $seq LIMIT 1");
 		this.stmtNextSeq = db.query("SELECT COALESCE(MAX(seq), -1) + 1 AS n FROM messages WHERE session_id = $sid");
 		this.stmtMessagesTail = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after AND seq < $before ORDER BY seq DESC LIMIT $n");
-		// coalesce short-circuits: SQLite does not read the source payload for a projected row.
-		const preview = `SELECT m.seq, m.role, COALESCE(p.data, m.data) AS data, m.created_at, p.bytes
-			FROM messages m LEFT JOIN tool_previews p ON m.role = 'toolResult' AND p.session_id = m.session_id AND p.seq = m.seq
-			WHERE m.session_id = $sid`;
-		this.stmtPreviewTail = db.query(`${preview} AND m.seq > $after AND m.seq < $before ORDER BY m.seq DESC LIMIT $n`);
-		this.stmtPreviewLead = db.query(`${preview} AND m.seq >= $from AND m.seq < $first ORDER BY m.seq`);
+		this.stmtPreviewTail = db.query(`${previewRows} AND m.seq > $after AND m.seq < $before ORDER BY m.seq DESC LIMIT $n`);
+		this.stmtPreviewLead = db.query(`${previewRows} AND m.seq >= $from AND m.seq < $first ORDER BY m.seq`);
 		this.stmtMessagesPrevUser = db.query("SELECT MAX(seq) AS s FROM messages WHERE session_id = $sid AND role = 'user' AND seq > $after AND seq < $first");
 		this.stmtMessagesLead = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq >= $from AND seq < $first ORDER BY seq");
 		this.stmtMessagesAll = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after ORDER BY seq LIMIT $limit");
@@ -264,6 +267,13 @@ export class SessionStore {
 		this.stmtUserMessageCount = db.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = $sid AND role = 'user'");
 		this.stmtFirstUserMessage = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND role = 'user' ORDER BY seq ASC LIMIT 1");
 		this.stmtRecentUserMessages = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND role = 'user' ORDER BY seq DESC LIMIT $n");
+		// Merge two ordered idx_messages_session_role_seq ranges. A single role IN (...) can instead
+		// require sorting the whole session or walking through every tool result to find the next reply.
+		this.stmtChatRows = db.query(`SELECT seq, role, data, created_at FROM messages
+			WHERE session_id = $sid AND role = 'assistant' AND seq < $before
+			UNION ALL SELECT seq, role, data, created_at FROM messages
+			WHERE $users AND session_id = $sid AND role = 'user' AND seq < $before
+			ORDER BY seq DESC LIMIT $n`);
 		this.stmtDescribeStateGet = db.query("SELECT title_auto, purpose_auto, last_user_count FROM session_describe_state WHERE session_id = $sid");
 		this.stmtDescribeStateSet = db.query(
 			`INSERT INTO session_describe_state (session_id, title_auto, purpose_auto, last_user_count)
@@ -285,7 +295,8 @@ export class SessionStore {
 		);
 		this.stmtUsageSubagents = db.query(
 			`SELECT ${usageSums("data", "$.details.usage", "$.details.usage.cost")}
-			 FROM messages WHERE session_id = $sid AND role = 'toolResult' AND seq > $after AND instr(data, '"delegate"') > 0 AND json_extract(data, '$.toolName') = 'delegate' AND json_type(data, '$.details.usage') = 'object'`,
+			 FROM (${previewRows} AND m.role = 'toolResult' AND m.seq > $after)
+			 WHERE instr(data, '"delegate"') > 0 AND json_extract(data, '$.toolName') = 'delegate' AND json_type(data, '$.details.usage') = 'object'`,
 		);
 		const touchHistory = db.query("UPDATE sessions SET updated_at = $t, history_revision = history_revision + 1 WHERE id = $id");
 		this.appendMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
@@ -526,6 +537,8 @@ export class SessionStore {
 				 ORDER BY m.created_at, m.seq`,
 			)
 			.all() as { sessionId: string; cwd: string; provider: string; sessionModel: string; at: number; callId: unknown; role: unknown; asked: unknown; more: unknown }[];
+		if (!calls.length) return [];
+		// Keep the original instr predicate here: cross-session queries use the messages_delegate partial index.
 		type Result = { sessionId: string; callId: string; at: number; isError: number | null; model: unknown; turns: unknown; tokens: unknown; batch: unknown };
 		const results = new Map(
 			(
@@ -872,6 +885,12 @@ export class SessionStore {
 		});
 	}
 
+	/** Newest first, for transcript indexes that never display tool output. */
+	chatRows(sid: string, before: number | undefined, n: number, users: boolean): StoredMessage[] {
+		const rows = this.stmtChatRows.all({ sid, before: before ?? Number.MAX_SAFE_INTEGER, n, users: users ? 1 : 0 }) as MessageRow[];
+		return rows.map(toStored);
+	}
+
 	messages(sessionId: string, opts: { after?: number; limit?: number; tail?: number; before?: number; wholeTurn?: boolean; deferToolText?: boolean } = {}): StoredMessage[] {
 		const decode = (row: MessageRow): StoredMessage => {
 			const stored = toStored(row);
@@ -907,28 +926,37 @@ export class SessionStore {
 		const compacted = this.latestCompaction(sessionId);
 		if (!compacted || !ids.length) return [];
 		return this.db.query(`WITH ids(id) AS (SELECT value FROM json_each($ids))
-			SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq <= $upto AND (
-				(role = 'toolResult' AND json_extract(data, '$.toolCallId') IN ids) OR
-				(role = 'assistant' AND EXISTS (SELECT 1 FROM json_each(data, '$.content') b
+			SELECT m.seq, m.role, m.data, m.created_at FROM messages m ${previewJoin} WHERE m.session_id = $sid AND m.seq <= $upto AND (
+				(m.role = 'toolResult' AND json_extract(COALESCE(p.data, m.data), '$.toolCallId') IN ids) OR
+				(m.role = 'assistant' AND EXISTS (SELECT 1 FROM json_each(m.data, '$.content') b
 					WHERE b.type = 'object' AND json_extract(b.value, '$.type') = 'toolCall' AND json_extract(b.value, '$.id') IN ids)))
-			ORDER BY seq`).all({ sid: sessionId, upto: compacted.uptoSeq, ids: JSON.stringify(ids) }).map(r => toStored(r as MessageRow));
+			ORDER BY m.seq`).all({ sid: sessionId, upto: compacted.uptoSeq, ids: JSON.stringify(ids) }).map(r => toStored(r as MessageRow));
 	}
 
 	/** Replay only load receipts since the last reset. Never materialize search output or guide bodies in JS. */
 	loadedToolNames(sessionId: string, toolName: string): string[] {
-		const rows = this.db.query(`SELECT j.value AS name FROM messages m, json_each(m.data, '$.details.loaded') j
-			WHERE m.session_id = $sid AND m.role = 'toolResult' AND json_extract(m.data, '$.toolName') = $tool
-			AND m.seq >= COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = $sid AND role = 'toolResult'
-				AND json_extract(data, '$.toolName') = $tool AND json_type(data, '$.details.reset') = 'true'), 0)
-			AND json_type(m.data, '$.details.loaded') = 'array' AND j.type = 'text' AND j.value <> ''
-			ORDER BY m.seq, j.key`).all({ sid: sessionId, tool: toolName }) as { name: string }[];
-		return rows.map((r) => r.name);
+		// Walk backwards so even a reset with no names stops replay before older rows.
+		const rows = this.db.query(`SELECT json_type(data, '$.details.reset') = 'true' AS reset,
+			CASE WHEN json_type(data, '$.details.loaded') = 'array' THEN json_extract(data, '$.details.loaded') END AS loaded
+			FROM (${previewRows} AND m.role = 'toolResult') WHERE json_extract(data, '$.toolName') = $tool ORDER BY seq DESC`)
+			.iterate({ sid: sessionId, tool: toolName }) as Iterable<{ reset: number | null; loaded: string | null }>;
+		const names: string[] = [];
+		for (const row of rows) {
+			if (row.loaded) {
+				const loaded: unknown[] = JSON.parse(row.loaded);
+				for (const name of loaded.reverse()) if (typeof name === "string" && name) names.push(name);
+			}
+			if (row.reset) break;
+		}
+		return names.reverse();
 	}
 
 	/** Only the toolResult messages of one tool, filtered in SQL so other messages are never parsed. */
 	toolResults(sessionId: string, toolName: string, afterSeq = -1): StoredMessage[] {
 		return this.db
-			.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after AND role = 'toolResult' AND json_extract(data, '$.toolName') = $tool ORDER BY seq")
+			.query(`SELECT m.seq, m.role, m.data, m.created_at FROM messages m ${previewJoin}
+				WHERE m.session_id = $sid AND m.seq > $after AND m.role = 'toolResult'
+				AND json_extract(COALESCE(p.data, m.data), '$.toolName') = $tool ORDER BY m.seq`)
 			.all({ sid: sessionId, after: afterSeq, tool: toolName })
 			.map((r) => toStored(r as MessageRow));
 	}
@@ -938,19 +966,17 @@ export class SessionStore {
 	 * result bodies are never loaded (delivery receipts of MCP guides and instructions).
 	 */
 	toolResultDetailStrings(sessionId: string, toolNames: readonly string[], fields: readonly string[], afterSeq: number): string[] {
-		const out: string[] = [];
-		for (const field of fields) {
-			if (!/^[a-z]+$/i.test(field)) continue;
-			const rows = this.db
-				.query(`SELECT j.value AS v FROM messages m, json_each(m.data, '$.details.${field}') j
-					WHERE m.session_id = $sid AND m.seq > $after AND m.role = 'toolResult'
-					AND json_extract(m.data, '$.toolName') IN (SELECT value FROM json_each($tools))
-					AND json_type(m.data, '$.details.${field}') = 'array' AND j.type = 'text'
-					ORDER BY m.seq`)
-				.all({ sid: sessionId, after: afterSeq, tools: JSON.stringify(toolNames) }) as { v: string }[];
-			for (const r of rows) if (r.v) out.push(r.v);
-		}
-		return out;
+		const keys = fields.filter(field => /^[a-z]+$/i.test(field));
+		if (!keys.length || !toolNames.length) return [];
+		// Expand fields only after matching the tool. Preserve the caller's field order,
+		// including repeated keys, without rescanning the transcript for each key.
+		const rows = this.db.query(`SELECT j.value AS v FROM (${previewRows} AND m.seq > $after AND m.role = 'toolResult') r
+			CROSS JOIN json_each($fields) f CROSS JOIN json_each(r.data, '$.details.' || f.value) j
+			WHERE json_extract(r.data, '$.toolName') IN (SELECT value FROM json_each($tools))
+			AND json_type(r.data, '$.details.' || f.value) = 'array' AND j.type = 'text' AND j.value <> ''
+			ORDER BY f.key, r.seq, j.key`)
+			.all({ sid: sessionId, after: afterSeq, tools: JSON.stringify(toolNames), fields: JSON.stringify(keys) }) as { v: string }[];
+		return rows.map(r => r.v);
 	}
 
 	/** The newest `n` messages, oldest first (reads only those rows, not the whole transcript). */
@@ -1130,13 +1156,15 @@ export class SessionStore {
 			const boundary = compacted?.uptoSeq ?? -1;
 			const upto = measure ? boundary : through;
 			let bytes = prefix?.bytes ?? (measure && compacted?.summary ? measureHistoryBytes([summaryMessage(compacted.summary)]) : 0);
-			const rows = this.db.query(`SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after
-				AND (seq > $upto OR (role = 'toolResult' AND json_extract(data, '$.toolName') IN ('read', $loader))) ORDER BY seq`)
+			const rows = this.db.query(`${previewRows} AND m.seq > $after
+				AND (m.seq > $upto OR (m.role = 'toolResult' AND json_extract(COALESCE(p.data, m.data), '$.toolName') IN ('read', $loader))) ORDER BY m.seq`)
 				.iterate({ sid: id, after: prefix?.through ?? -1, upto, loader: BUILTIN_LOAD });
 			function* reads() {
-				for (const row of rows) {
-					const stored = toStored(row as MessageRow);
-					if (stored.seq > upto) bytes += measureHistoryBytes([stored.message]);
+				for (const row of rows as Iterable<MessageRow>) {
+					// A preview represents exactly one text block. Its stored UTF-8 size
+					// counts toward the active suffix, never toward the compacted prefix.
+					const stored = toStored(row);
+					if (stored.seq > upto) bytes += row.bytes ?? measureHistoryBytes([stored.message]);
 					if (stored.seq > boundary) collectBuiltinReceipt(builtins, stored.message);
 					if (stored.role === "toolResult") yield stored;
 				}

@@ -1148,10 +1148,10 @@ export class Api {
 	 * also carries the rest of that reply back to its prompt (`turn`), so it can be more than `n`. A server without `tail`
 	 * answers with everything; one without `turn` simply cuts at `n`.
 	 */
-	tailMessages = (id: string, n: number, before?: number) =>
+	tailMessages = (id: string, n: number, before?: number, wholeTurn = true) =>
 		this.req<{ messages: StoredMessage[] }>(
 			"GET",
-			`/sessions/${id}/messages?limit=5000&tail=${n}&turn=true&omitToolImages=true&deferToolText=true${before !== undefined ? `&before=${before}` : ""}`,
+			`/sessions/${id}/messages?limit=5000&tail=${n}${wholeTurn ? "&turn=true" : ""}&omitToolImages=true&deferToolText=true${before !== undefined ? `&before=${before}` : ""}`,
 		).then((r) => r.messages);
 	/** The newest `n` messages, oldest first, without reaching back to the turn's prompt: a preview needs only the end. */
 	recentMessages = (id: string, n: number, signal?: AbortSignal) =>

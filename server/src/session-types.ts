@@ -24,6 +24,8 @@ On long tasks, give occasional one-line progress updates between tool calls, not
 ${FILE_LINK_GUIDE}`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
+export const IDLE_SWEEP_MS = 5 * 60_000;
+export const NATIVE_WARM_MAX = 12;
 /**
  * Idle agent CLI processes kept running so the next prompt skips the cold start (Antigravity spends ~2.5s there). Each
  * holds a few hundred MB: past this many, warming another chat stops the least recently used idle one.

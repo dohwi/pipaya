@@ -355,12 +355,12 @@ function searchFiles(root: string, query: string): Listing {
 	let scanned = 0;
 	let truncated = false;
 
-	while (queue.length > 0 && !truncated) {
+	for (let cursor = 0; cursor < queue.length && !truncated; cursor++) {
 		if (scanned >= MAX_SEARCH_SCAN) {
 			truncated = true;
 			break;
 		}
-		const relDir = queue.shift()!;
+		const relDir = queue[cursor]!;
 		const absDir = relDir ? join(root, relDir) : root;
 		let dirents;
 		try {
@@ -496,11 +496,33 @@ async function inspectGitChanges(workDir: string): Promise<{ isRepo: boolean; re
 	return { isRepo: true, repoRoot: realRoot, branch, head, changes };
 }
 
+function shareReads<T>(read: (root: string, query: string) => Promise<T>) {
+	const pending = new Map<string, Promise<T>>();
+	return (root: string, query = "") => {
+		const key = JSON.stringify([root, query]);
+		const existing = pending.get(key);
+		if (existing) return existing;
+		const result = Promise.resolve().then(() => read(root, query)).finally(() => pending.delete(key));
+		pending.set(key, result);
+		return result;
+	};
+}
+
 export function registerWorkspaceViewerRoutes(
 	server: FastifyInstance,
 	deps: { dataDir: string; store: SessionStore; isRewinding?: (sessionId: string) => boolean },
 ): void {
 	const { store, isRewinding } = deps;
+	// Collapse simultaneous reads only. Never reuse a completed snapshot or share
+	// a mutable file/diff operation. Each request still resolves its own session.
+	const heads = shareReads(inspectGitHead);
+	const changes = shareReads(inspectGitChanges);
+	const searches = shareReads(async (root, query) => {
+		// Yield once before a synchronous traversal so sibling requests in the
+		// same event-loop turn can join without retaining results after the read.
+		await new Promise<void>(resolve => setImmediate(resolve));
+		return searchFiles(root, query);
+	});
 
 	const workDirFor = (sessionId: string): string => {
 		const rec = store.get(sessionId);
@@ -532,13 +554,9 @@ export function registerWorkspaceViewerRoutes(
 
 		const [git, listing] = await Promise.all([
 			needChanges
-				? inspectGitChanges(root)
-				: inspectGitHead(root).then((meta) => ({ ...meta, changes: [] as WorkspaceChange[] })),
-			Promise.resolve(
-				query
-					? searchFiles(root, query)
-					: listDirEntries(root, normalizedDir, offset ?? 0),
-			),
+				? changes(root)
+				: heads(root).then((meta) => ({ ...meta, changes: [] as WorkspaceChange[] })),
+			query ? searches(root, query) : listDirEntries(root, normalizedDir, offset ?? 0),
 		]);
 
 		return {

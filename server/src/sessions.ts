@@ -23,7 +23,7 @@ import { streamAtTier } from "./served-tier.ts";
 import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, keepRecentFor, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
-import { CompactionAhead } from "./compaction-ahead.ts";
+import { CompactionAhead, prepareFrom } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { DelegateGraph } from "./delegate-graph.ts";
 import { THINKING_LEVELS, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
@@ -76,7 +76,7 @@ import type { GuardSettings } from "./guard.ts";
 import { discoverTemplates, runPromptTemplate, TEMPLATE_CALL_PREFIX, templateCallHints } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type Configuration, type DelegatePolicyValue } from "./configuration.ts";
-import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
+import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, IDLE_SWEEP_MS, NATIVE_WARM_MAX, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
 import { AgyDelegateSession, cliContextTokens, cliDelegate } from "./acp/delegate.ts";
@@ -295,7 +295,7 @@ export class SessionManager {
 		/** Tests: replaces the stall time of the delegate settings. */
 		private delegateStallMs?: number,
 	) {
-		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
+		this.sweeper = setInterval(() => this.evictIdle(), IDLE_SWEEP_MS);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
 		this.inbox = new PeerInbox(store.database);
@@ -1543,8 +1543,7 @@ export class SessionManager {
 	}
 
 	/** Always-numeric token estimate used for automatic compaction thresholds (never null after compaction). */
-	private effectiveContextUsage(id: string): { tokens: number; contextWindow: number } | null {
-		const record = this.get(id);
+	private effectiveContextUsage(id: string, record = this.get(id)): { tokens: number; contextWindow: number } | null {
 		const model = this.registry.models.getModel(record.provider, record.model);
 		if (!model) return null;
 		const live = this.live.get(id);
@@ -1877,17 +1876,28 @@ export class SessionManager {
 		return record ? this.compaction.forModel(record) : this.compaction.get();
 	}
 
+	/** Return the incoming cost only when due. Most turns never reach the preparation band. */
+	private compactionDue(id: string, incoming?: AgentMessage[]): number | undefined {
+		if (!this.compaction || this.live.get(id)?.acp) return;
+		const record = this.get(id);
+		const settings = this.compaction.forModel(record);
+		if (!settings.auto) return;
+		const usage = this.effectiveContextUsage(id, record);
+		if (!usage) return;
+		const extra = incoming ? incomingTokens(incoming, usage.contextWindow) : 0;
+		const tokens = usage.tokens + extra;
+		const threshold = thresholdFor(usage.contextWindow, settings.thresholdPercent);
+		if (tokens >= threshold) return extra;
+		if (settings.prepareAhead && tokens >= prepareFrom(threshold)) this.ahead?.consider(id, () => ({ ...usage, tokens }));
+	}
+
 	/**
 	 * Before a prompt: compact first when automatic compaction is on and the context, together with the messages about
 	 * to be sent (not in the transcript yet), is nearly full.
 	 */
 	private async autoCompact(id: string, incoming: AgentMessage[]): Promise<void> {
-		const settings = this.compactionFor(id);
-		if (!settings?.auto || this.live.get(id)?.acp) return;
-		const usage = this.effectiveContextUsage(id);
-		if (!usage) return;
-		const extra = incomingTokens(incoming, usage.contextWindow);
-		if (usage.tokens + extra < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return this.ahead?.consider(id, () => ({ ...usage, tokens: usage.tokens + extra }));
+		const extra = this.compactionDue(id, incoming);
+		if (extra === undefined) return;
 		try {
 			await this.compact(id, undefined, "threshold", { incoming: extra });
 		} catch { /* the prompt still goes out; compact() already published why it did not happen */ }
@@ -1898,14 +1908,7 @@ export class SessionManager {
 	 * prompt): compact when the context has reached the threshold and hand the loop the shortened transcript.
 	 */
 	private async compactMidRun(id: string): Promise<{ context: { messages: AgentMessage[]; tools?: AgentTool<any>[] } } | undefined> {
-		const settings = this.compactionFor(id);
-		if (!settings?.auto) return undefined;
-		const usage = this.effectiveContextUsage(id);
-		if (!usage) return undefined;
-		if (usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) {
-			this.ahead?.consider(id, () => usage);
-			return undefined;
-		}
+		if (this.compactionDue(id) === undefined) return;
 		try {
 			await this.compact(id, undefined, "threshold");
 		} catch { return undefined; } // compact() already published why; the run goes on with the full context
@@ -3412,17 +3415,21 @@ export class SessionManager {
 		if (live.acp.warmed) return true;
 		this.trimWarmAcp(id);
 		const acp = live.acp;
-		void acp.warm().then(() => { this.acpWarmFailedAt.delete(id); }, () => {
+		void acp.warm().then(() => {
+			this.acpWarmFailedAt.delete(id);
+			// Concurrent launches weren't evictable while choosing their model. Recheck
+			// after each settles, without protecting a slower, older launch over a new one.
+			if (!this.closing && this.live.get(id)?.acp === acp) this.trimWarmAcp();
+		}, () => {
 			if (this.live.get(id)?.acp === acp) this.acpWarmFailedAt.set(id, Date.now());
 		});
 		return true;
 	}
 
 	/** Keeps at most ACP_WARM_MAX idle CLI processes (each holds a few hundred MB) by stopping the least recently used. */
-	private trimWarmAcp(keep: string): void {
-		const idle = [...this.live].filter(([id, l]) => id !== keep && l.acp?.warmed && !l.running && !l.compacting && !l.pendingPrompt
-			&& !l.deferred?.length && !(this.activeSends.get(id) ?? 0) && !this.terminalImports.has(id));
-		const over = idle.length - (ACP_WARM_MAX - 1);
+	private trimWarmAcp(keep?: string): void {
+		const idle = [...this.live].filter(([id, l]) => id !== keep && l.acp?.warmed && this.evictable(id, l));
+		const over = idle.length + (keep === undefined ? 0 : 1) - ACP_WARM_MAX;
 		if (over <= 0) return;
 		idle.sort(([, a], [, b]) => a.lastActive - b.lastActive);
 		for (const [id] of idle.slice(0, over)) this.dispose(id);
@@ -4911,12 +4918,13 @@ export class SessionManager {
 		const name = input.role.replace(/\.md$/, "");
 		const pol = this.delegatePolicy();
 		const resolveRole = () => {
-			const defs = loadSubagents(rec.cwd, this.home, this.disabledSubagents());
+			const disabled = this.disabledSubagents();
+			const defs = loadSubagents(rec.cwd, this.home, disabled);
 			let def = defs.get(name);
 			if (!def && pol.roles === "any") {
 				// Free role: a name with no file is a general read-only subagent. A role file that exists but is switched off stays refused.
 				if (!SUBAGENT_NAME.test(name)) throw badRequest(`subagent role "${input.role}": role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)`);
-				if (loadSubagents(rec.cwd, this.home).has(name)) throw notFound(`subagent role "${input.role}" is switched off in the settings`);
+				if (disabled.length && loadSubagents(rec.cwd, this.home).has(name)) throw notFound(`subagent role "${input.role}" is switched off in the settings`);
 				def = freeRole(name);
 			}
 			if (!def) throw notFound(`subagent role "${input.role}"; available: ${[...defs.keys()].join(", ") || "none (add files to ~/.agents/subagents or .agents/subagents, or switch a role on in the settings)"}`);
@@ -5776,7 +5784,15 @@ export class SessionManager {
 		const spent = (id: string) => !!deps.failover?.spentUntil(id)
 			|| modelLimitReached(deps.quotaReading?.(id), agent, value)
 			|| (distribute && !!this.excludedModel(provider, value ? `${id}/${value}` : id));
-		const pending = (id: string) => [...this.startingCli.values()].filter(profile => profile === id).length;
+		// Count reservations once per selection, including concurrent delegate starts.
+		let counts: Map<string, number> | undefined;
+		const pending = (id: string) => {
+			if (!counts) {
+				counts = new Map();
+				for (const profile of this.startingCli.values()) counts.set(profile, (counts.get(profile) ?? 0) + 1);
+			}
+			return counts.get(id) ?? 0;
+		};
 		const pick = deps.profiles.pickAccount(agent, value, { ...opts, spent, distribute, after, pending });
 		if (!pick) throw badRequest("no account of this agent CLI can run this model now (signed out, used up or switched off)");
 		return value ? `${pick.id}/${value}` : pick.id;
@@ -5905,21 +5921,28 @@ export class SessionManager {
 		this.live.delete(id);
 	}
 
+	private evictable(id: string, live: Live): boolean {
+		return !live.running && !live.compacting && !live.pendingPrompt && !live.pendingDelegates?.size && !live.deferred?.length
+			&& !live.agent.hasQueuedMessages() && !live.acp?.preparing && !live.acp?.finishing && live.acpMove === undefined
+			&& !this.activeSends.has(id) && !this.terminalImports.has(id) && !this.rewinding.has(id) && !this.activeBtw.has(id)
+			&& !this.questions?.list(id).length && !this.bgBash.hasRunning(id) && !this.deriving.has(id)
+			&& !this.goals?.isActive(id) && !this.store.clearPending(id);
+	}
+
 	private evictIdle(): void {
 		const now = Date.now();
 		this.pruneRecentSends(now);
-		for (const [id, live] of this.live) {
-			if (
-				!live.running &&
-				!live.compacting &&
-				!live.deferred?.length &&
-				!live.agent.hasQueuedMessages() &&
-				(this.activeSends.get(id) ?? 0) === 0 && !this.terminalImports.has(id) &&
-				now - live.lastActive > IDLE_EVICT_MS
-			) {
-				this.dispose(id);
-				this.clearSessionMemory(id);
-			}
+		// A burst of completed jobs may leave many large transcripts or CLI processes.
+		// Keep the most recently used warm; trim only surplus sessions idle for a full sweep.
+		let native = 0, cli = 0;
+		const idle = [...this.live].filter(([id, live]) => this.evictable(id, live))
+			.sort((a, b) => b[1].lastActive - a[1].lastActive);
+		for (const [id, live] of idle) {
+			const age = now - live.lastActive;
+			const surplus = live.acp ? ++cli > ACP_WARM_MAX : ++native > NATIVE_WARM_MAX;
+			if (age <= IDLE_EVICT_MS && (!surplus || age < IDLE_SWEEP_MS)) continue;
+			this.dispose(id);
+			this.clearSessionMemory(id);
 		}
 		this.describer.pruneFailed(now);
 		this.suggester.pruneFailed(now);

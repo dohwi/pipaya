@@ -45,7 +45,7 @@ Only consistent per-prompt usage counters on `session/prompt` count toward billi
 3. `createAcpAgent()` resolves the profile and its launch command, then starts the CLI.
 4. If `acp_sessions` holds a CLI session id, the CLI reopens that conversation. Otherwise it starts a new one.
 5. Session updates become pi events and go through `onAgentEvent()`, like any other chat.
-6. `live.unsubscribe()` revokes the lease and ends the process. This happens on close, delete, idle eviction, shutdown and account or model changes.
+6. The idle sweep protects preparing and finishing CLI processes and sessions with pending work. A distribution decision counts starting chat and delegate reservations once per account, retaining priority order on ties. `live.unsubscribe()` revokes the lease and ends the process. This happens on close, delete, idle eviction, shutdown and account or model changes.
 
 A stop sends `session/cancel` and ends the run after at most 0.5 seconds, whether or not the CLI has confirmed it. A CLI that is still cancelling winds down behind the ended run: it keeps its account slot, the next prompt waits for it, and its process is closed 5 seconds after the stop. A stop during start-up closes the process at once.
 

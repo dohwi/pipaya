@@ -117,3 +117,24 @@ test("settings and moves share a boundary without colliding, including across hi
 	expect(rows[0]?.span).toHaveLength(5);
 	expect(rows[4]?.last).toBe(true);
 });
+
+test("appending a running step reuses settled rows and honors in-place edits, switches and markers", () => {
+	const derive = transcriptRows();
+	const items: ChatItem[] = [user(0), reply(1), user(2), reply(3)];
+	let last = derive(items, hide, true);
+	for (let i = 4; i < 10; i++) {
+		items.push(reply(i));
+		const rows = derive(items, hide, true);
+		expect(rows).toEqual(transcriptRows()(items, hide, true));
+		expect(rows[0]).toBe(last[0]!);
+		expect(rows[1]).toBe(last[1]!);
+		last = rows;
+	}
+	items[0]!.ts++;
+	items.push(reply(10));
+	expect(derive(items, hide, true)).toEqual(transcriptRows()(items, hide, true));
+	const change = { id: 1, seq: 11, at: 11, from: "a", to: "b", back: false };
+	items.push(reply(11));
+	expect(derive(items, hide, true, [change])).toEqual(transcriptRows()(items, hide, true, [change]));
+	expect(derive(items, hide, false)).toEqual(transcriptRows()(items, hide, false));
+});
