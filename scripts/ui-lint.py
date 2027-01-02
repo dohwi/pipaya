@@ -290,6 +290,8 @@ def main():
                 if not re.search(r"\.srvhead\s*\{[^{}]*position:\s*sticky\s*;", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Keep the server heading pinned above its tree"))
             if f.name == "Sidebar.svelte":
+                if not re.search(r"\.list\s*\{[^{}]*scrollbar-width:\s*none\s*;", nc) or not re.search(r"\.scroll-thumb\s*\{", nc):
+                    hits.append((str(f.relative_to(ROOT)), "rowfit", "Overlay the mouse scrollbar so sticky headers reach the sidebar edge"))
                 if not re.search(r"\.trunk\)\s*\{[^{}]*left:\s*31px;[^{}]*border-left:\s*1px solid", nc):
                     hits.append((str(f.relative_to(ROOT)), "rowfit", "Start folder guides under the folder icon, not the chevron"))
                 if not re.search(r"\.fold > \.item > \.selection::before\)\s*\{[^{}]*bottom:\s*50%;[^{}]*width:\s*8px;[^{}]*border-bottom-left-radius:", nc):
